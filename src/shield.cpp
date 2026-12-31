@@ -9,8 +9,9 @@
 //    with BarrierInfo (key 2) as a shield: the round stops on its face. ShieldLetsThrough leaves a layer's body out
 //    of the candidates when the round is slower than kPassSpeed (core = collector+0x88, velocity core+0xB90 in m/s,
 //    every BulletBase: H). In the EDF4.1 packs every speed keeps the native shield and team test (#124).
-//  - Vehicles: the stock shield has no contact with any vehicle (the heli's CheckBarrierCollision 0x64FB20 asks a
-//    flag no code sets: M). Every vehicle faster than kBlockSpeed is kept from crossing a hostile layer's face as
+//  - Vehicles: the Bearer's layers leave BarrierInfo+0xC clear. The time ship anchor barrier sets it at 0x3F9540
+//    and blocks stock helicopters (CheckBarrierCollision 0x64FB20, filter 0x656C11). For Bearers the plugin
+//    keeps every vehicle faster than kBlockSpeed from crossing a hostile layer's face as
 //    from a building's wall (the user, 2026-10-05: "it threw me back; it should be a hit like a building's"): the
 //    velocity's part across the face is gone, the rest kept, and ShieldBlock returns the speed lost for the owner's
 //    crash (the player jet: the crash a building gives, playerjet.cpp Crash). The plugin's jets and the player jet

@@ -71,7 +71,7 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 48, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 53, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
 check(img[consts['kDeleteNoopSlot']:consts['kDeleteNoopSlot'] + 3] == b'\xC2\x00\x00', 'kDeleteNoopSlot is ret 0')
@@ -195,9 +195,17 @@ for name in ('kRestMask', 'kRestTolerance', 'kStepDt', 'kAabbInitMin', 'kAabbIni
              'kHalfVec', 'kMaxU16Vec'):
     check(consts[name] < pe.OPTIONAL_HEADER.SizeOfImage, f'{name} inside the image')
 check(call_target(0xE515E1) == consts['kPoseApproxEq'], 'setBodyTransform calls kPoseApproxEq')
+check(call_target(0x11B0949) == consts['kIsActive'], 'bodyActivate tests membership before adding')
+check(struct.unpack_from('<Q', img, consts['kReader'] + 0x70)[0] ==
+      pe.OPTIONAL_HEADER.ImageBase + consts['kIsAdded'], 'reader membership slot')
 check(call_target(0xE5165F) == consts['kBodyWritePose'], 'setBodyTransform calls kBodyWritePose')
 check(call_target(0xE5167E) == consts['kSetPoseImpl'], 'setBodyTransform calls kSetPoseImpl')
 check(call_target(0xDB0F18) == consts['kBodyUpdateInv'], 'setBodyTransformImpl static branch calls kBodyUpdateInv')
+# The staged commit copies back the inverse translation and quaternion only. The caller and
+# kBodyQuaternion are already fingerprinted above. Pin the remaining helper's transform reads too.
+check(call_target(0xDE97A1) == 0x97DA80 and fnv(0x97DA80, 0x97DAF2) == 0xDBAA3D87526BE8F4,
+      'body inverse reads the four transform rows into scratch')
+check(call_target(0xDE97B2) == consts['kBodyQuaternion'], 'body inverse uses the audited quaternion writer')
 check(struct.unpack_from('<4f', img, consts['kHalfVec']) == (0.5, 0.5, 0.5, 0.5), 'half margin scale')
 check(struct.unpack_from('<4f', img, consts['kMaxU16Vec']) == (65535.0, 65535.0, 65535.0, 65535.0), 'u16 margin clamp')
 check(struct.unpack_from('<4f', img, consts['kAabbDefaultMin']) == (-1.0, -1.0, -1.0, 1.0), 'default min')

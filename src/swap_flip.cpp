@@ -30,6 +30,7 @@
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "render_transfer11.h"
 #include "swap_flip.h"
+#include "frame_pacing.h"
 #include "swap_flip_hud.h"
 #include "render_coverage.h"
 #include "edf_layout.h"
@@ -236,16 +237,22 @@ void ResolveColour(IDXGISwapChain* chain) noexcept {
 // In place of the chain's Present at 0x1118B45 (`call [rax+40h]`: the leaf stub at 0x1118B36 loads rax with
 // presentTable, whose slot 8 is this), render thread. The chain's own Present, then the counts.
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
-    if(colourHook)ResolveColour(chain);
     if(flags&DXGI_PRESENT_ALLOW_TEARING) {
         BOOL exclusive=FALSE;
         if(sync || FAILED(chain->GetFullscreenState(&exclusive,nullptr)) || exclusive)flags&=~DXGI_PRESENT_ALLOW_TEARING;
     }
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
+    // The camcorder restores its inset on the game colour. Resolve that final image for both probes.
+    if(colourHook)ResolveColour(chain);
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
     if(const SwapFlipPresentFn calls=callsPresent.load(std::memory_order_acquire))calls(chain);
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
-    coverage::Present(chain,hr==S_OK && !(flags&DXGI_PRESENT_TEST));
+    const bool presented=hr==S_OK && !(flags&DXGI_PRESENT_TEST);
+    coverage::Present(chain,presented);
+    if(presented && MeasurementSurfaceActive()) {
+        static unsigned long long frames=0;
+        if(++frames==1 || frames%600==0)Log("FLIP presented frames=%llu",frames);
+    }
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
     else if(FAILED(hr))++failedCalls;
     ++windowCalls;

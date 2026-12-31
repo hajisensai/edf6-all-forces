@@ -1320,6 +1320,42 @@ int main() {
         using namespace crew::burrow;
         using namespace crew::plume;
         Route path{};
+        // The first 24 stand on paving. Two starts stop the second round;
+        // the third reaches the end, then a shortened list must also wrap.
+        unsigned cursor=0;
+        auto scan=[&](int count) {
+            ScanRound round{};
+            round.skip=cursor;
+            int calls=0;
+            auto survey=[&](float x,float,float&) {
+                ++calls;
+                return x<24.f ? kPaving : kGrass;
+            };
+            for(int i=0;i<count && !round.stop;++i)
+                if(round.TryStart(path,{float(i),0,0},{80,0,0},1,false,survey))round.Started();
+            CHECK(round.probes==static_cast<unsigned>(calls));
+            cursor=round.NextCursor();
+            return round;
+        };
+        const auto first=scan(27);
+        CHECK(first.probes==24 && first.starts==0 && cursor==24);
+        const auto second=scan(27);
+        CHECK(second.probes==2 && second.starts==2 && path.at.x==25 && cursor==26);
+        const auto last=scan(27);
+        CHECK(last.probes==1 && last.starts==1 && path.at.x==26 && cursor==0);
+        CHECK(scan(27).probes==24 && cursor==24);
+        CHECK(scan(10).probes==0 && cursor==0);
+        // Equally high feet in one 4 m cell, one on grass and one on paving.
+        for(bool grassFirst:{false,true}) {
+            ScanRound round{};
+            auto survey=[](float x,float,float&) {return x<2.f ? kGrass : kPaving;};
+            for(bool grass:{grassFirst,!grassFirst}) {
+                const bool started=round.TryStart(path,{grass ? 1.f : 3.f,0,1},{40,0,1},1,false,survey);
+                CHECK(started==grass);
+                if(started)round.Started();
+            }
+            CHECK(round.probes==2 && round.starts==1);
+        }
         CHECK(!Start(path,{0,0,0},{40,0,0},1,-1,true));
         CHECK(!Allows(kMetal,true) && !Allows(kWater,true) && !Allows(kRock,true));
         CHECK(!Allows(kConcrete,false) && Allows(kConcrete,true));

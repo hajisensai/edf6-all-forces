@@ -8,13 +8,14 @@
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
     int worldFlushEvery=8;          // draw batches between two mid-view Flushes while the occlusion queries are read a frame late; 0: the first alone
     int sceneMeasure=0;             // with debug: 1 samples the scene draws (SCENE lines), 2 keeps the hooks in and samples nothing
-    int sceneOcclusion=0;           // main view: 0 the game's occlusion queries, 1 the same without waiting, 2 none and no depth prepass, 3 also our own test against an earlier depth; live
+    int sceneOcclusion=0;           // main view: 0 the game's occlusion queries, 1 the same without waiting, 2 none and no depth prepass, 3 also our own test against an earlier depth (needs GpuFx=1 and FrameRateCap>60 at startup and while active); live
     int sceneTerrain=0;             // 1 draws the terrain chunks with our own loop; live
     int scenePoses=0;               // 1 writes the map groups' poses into one ring buffer; live
     int perfGpuTime=0;              // with debug: 1 GPU time by pass, recording halves, ring writers (startup); 2 the same hooks idle, 1 <-> 2 live
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
     int d3dCalls=0;                 // developer: record the D3D11 calls to local files (src/d3d_calls): 1 counts, 2 also samples their time. Read once at the device creation
+    int soundAsync=1;               // measurement only: 1 sound thread, 0 inline with the same playback tokens
     int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
@@ -102,7 +103,13 @@
     bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); sampled at physics reset; on since the game tests (docs/re/havok-mt-re.md §13)
     int havokWorkers=0;             // the Havok worker pool's thread count set through the pool's own setNumThreads 0x130FF70 before a step (havok_mt.cpp); 0 the stock count (physical cores - 1, hkHardwareInfo 0x20B8470+0x18); read every step (docs/re/havok-mt-re.md §14)
     bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
+    int stepAb=0;
+    bool crowdPose=true;
+    bool heliShieldGate=true;       // skip the helicopter barrier query until the first time ship anchor barrier is constructed in this process (heli_shield_gate.cpp)
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
+    bool poseCommitAudit=false;     // audit captured poses at the next registration or flush and again at window close; sampled per update window
+    bool objectCommitFold=true;     // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
+    bool slot5Work=true;
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
     bool bulletBlocks=true;         // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
@@ -566,6 +573,9 @@
     bool npcGoals=true;             // ...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: src/npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live
     float npcGoalLeash=120.0f;      // ...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
+    bool unitDecideMT=true;
+    int unitStats=0;
+    int unitStepAudit=0;
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/re/npc-backpack-re.md)
     float npcEngageShare=0.85f;     // ...they fight at this share of their longest weapon's true reach (the stock: half, at least 25 m)
     bool npcEvade=true;             // ...crowded, they back off, side-step and roll
@@ -745,6 +755,7 @@
     n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
     n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
     n.d3dCalls=ReadInt(L"D3DCalls",static_cast<DWORD>(n.d3dCalls));
+    n.soundAsync=ReadInt(L"SoundAsync",static_cast<DWORD>(n.soundAsync));
     n.sceneWorkers=ReadInt(L"SceneWorkers",static_cast<DWORD>(n.sceneWorkers));
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
@@ -826,7 +837,13 @@
     n.havokMultithread=ReadBool(L"HavokMultithread",n.havokMultithread);
     n.havokWorkers=ReadInt(L"HavokWorkers",static_cast<DWORD>(n.havokWorkers));
     n.havokCastCull=ReadBool(L"HavokCastCull",n.havokCastCull);
+    n.stepAb=ReadInt(L"StepAb",static_cast<DWORD>(n.stepAb));
+    n.crowdPose=ReadBool(L"CrowdPose",n.crowdPose);
+    n.heliShieldGate=ReadBool(L"HeliShieldGate",n.heliShieldGate);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
+    n.poseCommitAudit=ReadBool(L"PoseCommitAudit",n.poseCommitAudit);
+    n.objectCommitFold=ReadBool(L"ObjectCommitFold",n.objectCommitFold);
+    n.slot5Work=ReadBool(L"Slot5Work",n.slot5Work);
     n.scenePool=ReadBool(L"ScenePool",n.scenePool);
     n.scenePoolHelp=ReadBool(L"ScenePoolHelp",n.scenePoolHelp);
     n.bulletBlocks=ReadBool(L"BulletBlocks",n.bulletBlocks);
@@ -1225,6 +1242,9 @@
     n.npcGoals=ReadBool(L"NpcGoals",n.npcGoals);
     n.npcGoalLeash=ReadFloat(L"NpcGoalLeash",n.npcGoalLeash);
     n.npcAiStagger=ReadBool(L"NpcAiStagger",n.npcAiStagger);
+    n.unitDecideMT=ReadBool(L"UnitDecideMT",n.unitDecideMT);
+    n.unitStats=ReadInt(L"UnitStats",static_cast<DWORD>(n.unitStats));
+    n.unitStepAudit=ReadInt(L"UnitStepAudit",static_cast<DWORD>(n.unitStepAudit));
     n.npcBackpack=ReadBool(L"NpcBackpack",n.npcBackpack);
     n.npcEngageShare=ReadFloat(L"NpcEngageShare",n.npcEngageShare);
     n.npcEvade=ReadBool(L"NpcEvade",n.npcEvade);
@@ -1374,6 +1394,7 @@
     n.perfGpuTime=static_cast<int>(FixInt("PerfGpuTime",n.perfGpuTime,0,2));
     n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
     n.d3dCalls=static_cast<int>(FixInt("D3DCalls",n.d3dCalls,0,2));
+    n.soundAsync=static_cast<int>(FixInt("SoundAsync",n.soundAsync,0,1));
     n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
     n.preloadMode=static_cast<int>(FixInt("PreloadMode",n.preloadMode,0,2));
     n.crewDelayMs=FixInt("CrewDelayMs",static_cast<int>(n.crewDelayMs),0,600000);
@@ -1415,6 +1436,7 @@
     n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
     n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
     n.havokWorkers=static_cast<int>(FixInt("HavokWorkers",n.havokWorkers,0,31));
+    n.stepAb=static_cast<int>(FixInt("StepAb",n.stepAb,0,4095));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
     n.targetGridCell=static_cast<int>(FixInt("TargetGridCell",n.targetGridCell,4,64));
     n.particleSoftCap=static_cast<int>(FixInt("ParticleSoftCap",n.particleSoftCap,0,20000));
@@ -1661,6 +1683,8 @@
     Fix("NpcFlankDeg",n.npcFlankDeg,10.0f,80.0f);
     n.npcParallelThink=static_cast<int>(FixInt("NpcParallelThink",n.npcParallelThink,0,1));
     Fix("NpcGoalLeash",n.npcGoalLeash,0.0f,1000.0f);
+    n.unitStats=static_cast<int>(FixInt("UnitStats",n.unitStats,0,60));
+    n.unitStepAudit=static_cast<int>(FixInt("UnitStepAudit",n.unitStepAudit,0,1));
     Fix("NpcEngageShare",n.npcEngageShare,0.2f,1.0f);
     Fix("NpcDangerRange",n.npcDangerRange,2.0f,100.0f);
     Fix("NpcCrowd",n.npcCrowd,0.2f,20.0f);

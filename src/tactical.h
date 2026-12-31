@@ -22,6 +22,10 @@
 #include "tactical_target.h"
 #include "tactical_team.h"
 
+namespace crew {
+namespace seatpick { struct Guns; }
+bool SeatGuns(const unsigned char*,unsigned,seatpick::Guns&) noexcept;
+}
 namespace crew::tactical {
 struct State { SRWLOCK lock;tactic::Ledger ledger;tactic::HelpBoard help; };
 inline State state{SRWLOCK_INIT,{},{}};

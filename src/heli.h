@@ -3,7 +3,7 @@
 #include <Windows.h>
 #include <cstdint>
 
-namespace enemypoints { struct FlightFilter; }
+namespace enemypoints { struct FlightFilter; struct StepPoints; }
 namespace crew {
 namespace obstacle { struct HullHit; }
 enum class SortiePass : std::uint8_t;   // jet.h (sortie_pass.inc)
@@ -45,6 +45,7 @@ void HeliFrame(unsigned char* vehicle) noexcept;   // after the stock input, NPC
 // Checks only (no patch): the flight's own code, and which of avoidance, the water probe, the rescue's seat
 // reach and board button and the delete of called helis can be used. False: no heli is flown.
 bool CheckHeliProfile() noexcept;
+int HullIndexNote(char*,std::size_t) noexcept;
 // The shot entry 0x696FD0's hook (every round of every weapon class tells FirstPersonShot after it), by its own prologue
 // check, not the heli profile: the first person installs it. The medic work in it waits for CheckHeliProfile.
 bool InstallShotEntry() noexcept;
@@ -121,6 +122,7 @@ bool VisitEnemiesOfInBox(std::int32_t team,float x0,float z0,float x1,float z1,
 // accepts, from the side's copy of this frame (enemy_points.h Nearest; every gunner seat of every vehicle asks it each
 // frame): what VisitEnemies with that nearest-within-reach visitor picks. best null: none.
 using EnemyUsable=bool(*)(void* ctx,const void* object);
+const enemypoints::StepPoints* EnemyPointsThisStep(const unsigned char* vehicle) noexcept;
 bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float reach,EnemyUsable usable,void* ctx,
                           const void*& best,float& bestDist) noexcept;
 bool VisitLockPoints(EnemyVisitor visit,void* ctx) noexcept;   // every valid lock point, whatever its side (impact.cpp)

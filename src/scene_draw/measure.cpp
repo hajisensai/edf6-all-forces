@@ -25,7 +25,7 @@ using MeshFn=void(__fastcall*)(unsigned char*,unsigned char*,int,std::uint8_t,vo
 using ModelFn=void(__fastcall*)(void*,void*,int,void*,void*,std::uint8_t);
 using RefFn=void(__fastcall*)(void*,void*,int,int,std::uint8_t,void*);
 using GroupFn=void(__fastcall*)(void*,void*,int,void*,void*,int);
-using PoseFn=void(__fastcall*)(void*,void*,int,int,const void*);
+using PoseFn=void*(__fastcall*)(void*,void*,int,int,const void*);
 using SubmitFn=void(__fastcall*)(void*,void*,int);
 using FrameFn=void(__fastcall*)(void*);
 
@@ -200,7 +200,7 @@ void __fastcall GroupHook(void* scratch,void* group,int pass,void* ctx,void* poo
     nextGroup[Site](scratch,group,pass,ctx,pool,drawn);
     mapPass=outer;
 }
-void __fastcall PosesHook(void* target,void* ctx,int first,int count,const void* data) {
+void* __fastcall PosesHook(void* target,void* ctx,int first,int count,const void* data) {
     if(Sampled() && count>0 && data) {
         auto& s=*sampler;
         auto& m=s.map[mapPass];
@@ -214,7 +214,7 @@ void __fastcall PosesHook(void* target,void* ctx,int first,int count,const void*
         case PoseHistory::Match::fresh: break;
         }
     }
-    nextPoses(target,ctx,first,count,data);
+    return nextPoses(target,ctx,first,count,data);
 }
 
 double Share(std::uint64_t part,std::uint64_t whole) noexcept {return whole ? 100.0*double(part)/double(whole) : 0.0;}

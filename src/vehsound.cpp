@@ -158,6 +158,7 @@ struct Vehicle {
     float burstCalibre;                   // mm: the last report's
 };
 Vehicle vehicles[kVehicles]{};
+const void* keys[kVehicles]{};   // vehicles[i].ref.obj, packed: most lookups of a full table end in a miss
 // Each vehicle's past (vehicles[i]'s), for the speed of sound, 46 KB each: on the heap from the first engine heard,
 // not in the image (2.2 MB of .data committed for every player otherwise: tests/plugin_image_size_guard.py).
 LazyRows<engine::Trail,kVehicles> trails;
@@ -351,16 +352,18 @@ void Release(Vehicle& s,unsigned char* v) noexcept {
 void Forget(Vehicle& s) noexcept {
     CloseLoops(s);
     s=Vehicle{};
+    keys[&s-vehicles]=nullptr;
 }
-Vehicle* EntryFor(unsigned char* v,ULONGLONG ms,bool make) noexcept {
+Vehicle* EntryFor(unsigned char* v,bool make) noexcept {
     Vehicle* free=nullptr;
-    for(auto& s:vehicles) {
-        if(s.ref.Is(v))return &s;
-        if(!free && (!s.ref || ms-s.seen>kStaleMs))free=&s;
+    for(int i=0;i<kVehicles;++i) {
+        if(keys[i]==v && vehicles[i].ref.Is(v))return &vehicles[i];
+        if(!keys[i] && !free)free=&vehicles[i];
     }
     if(!free || !make)return nullptr;
     Forget(*free);
     free->ref=ObjRef::Of(v);
+    keys[free-vehicles]=v;
     free->ground=Ground(v);
     free->body=free->ground ? BodyOfVehicle(v) : Body::none;
     // The 403's machine gun turret and the Titan's second guns have their own move / stop pair after the main one's.
@@ -797,7 +800,7 @@ void Frame(ULONGLONG ms) noexcept {
 void Step(unsigned char* v) noexcept {
     const ULONGLONG ms=stepMs,frame=GameFrame();
     if(frameDone!=frame){frameDone=frame;Frame(ms);}
-    Vehicle* const s=EntryFor(v,ms,true);
+    Vehicle* const s=EntryFor(v,true);
     if(!s)return;
     float frames=1.0f;
     if(s->frame && frame>s->frame) {
@@ -851,7 +854,7 @@ void VehicleSoundAt(unsigned char* v,ULONGLONG ms) noexcept {
         // switched off, the stock ones: never a stock sound silenced with nothing in its place.
         const bool on=Cfg().enabled && Cfg().vehicleSound && !v[kDead] && audio::ClipsReady() && SoundListening();
         if(!on) {
-            if(Vehicle* s=EntryFor(v,stepMs,false)){Release(*s,v);s->ref=ObjRef{};}
+            if(Vehicle* s=EntryFor(v,false)){Release(*s,v);s->ref=ObjRef{};keys[s-vehicles]=nullptr;}
             return;
         }
         Step(v);

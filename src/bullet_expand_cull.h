@@ -49,6 +49,7 @@ void FlushBulletCullStats() noexcept;
 // Called by the batch step around the stock step: begin(container) before it, end() after it, also when it throws.
 // Null (the default): nothing to call. Set at load, before the first step.
 struct BulletStepHooks { void (*begin)(void* container); void (*end)() noexcept; };
+bool BulletBatchInstalled() noexcept;   // Load thread: the batch call at 0x704ED4 is ours, independent of settle.
 void SetBulletStepHooks(const BulletStepHooks* hooks) noexcept;   // static lifetime
 
 bool InstallBulletExpandCull() noexcept;

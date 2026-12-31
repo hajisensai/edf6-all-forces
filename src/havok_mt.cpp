@@ -3,6 +3,7 @@
 // 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
 // 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/re/havok-mt-re.md §1、§3、§11。
 #include "havok_mt.h"
+#include "step_ab_wait.h"
 #include "creep_probe.h"
 #include "object_update_mt.h"
 #include "edf/step_prefetch.h"
@@ -49,6 +50,8 @@ struct WorldCost {
     std::atomic<long long> ticks{0};
 };
 WorldCost worldCost[kWorldTaskCount];
+// Period reports drain worldCost independently of physics step boundaries.
+std::atomic<long long> postSolveTicks{0};
 
 template<std::size_t I>
 std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept {
@@ -65,6 +68,7 @@ std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept
         QueryPerformanceCounter(&end);
         auto& cost=worldCost[I];
         cost.ticks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
+        if constexpr(I==2)postSolveTicks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
         if(GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))
             cost.workers.fetch_add(1,std::memory_order_relaxed);
         cost.samples.fetch_add(1,std::memory_order_relaxed);
@@ -362,7 +366,10 @@ bool RunHavokRows(rowbatch::Function fn,void* context,unsigned rows,unsigned* wo
     rowbatch::Row entries[16]{};
     unsigned workers=0;
     rowbatch::Prepare(fn,context,entries,rows);
-    rowbatch::Dispatch(pool.physics,entries,rows);
+    {
+        const stepab::Blocked waiting;
+        rowbatch::Dispatch(pool.physics,entries,rows);
+    }
     const auto caller=GetCurrentThreadId();
     bool ok=true;
     for(unsigned i=0;i<rows;++i) {
@@ -418,7 +425,10 @@ bool Run(const void* system,Sample* samples,unsigned count) noexcept {
     const bool compare=Cfg().debug && (Cfg().perfProbe>=2 || (++sequence&63)==1);
     LARGE_INTEGER t{},u{};
     if(measure)QueryPerformanceCounter(&t);
-    rowbatch::Dispatch(physics,rows,kTasks);
+    {
+        const stepab::Blocked waiting;
+        rowbatch::Dispatch(physics,rows,kTasks);
+    }
     if(measure)QueryPerformanceCounter(&u);
     const auto caller=GetCurrentThreadId();
     for(unsigned i=0;i<kTasks;++i) {
@@ -465,6 +475,12 @@ void Report(double tickMs) noexcept {
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_LandshipGroundV1(
     const void* system,landship::terrain::Sample* samples,unsigned count) noexcept {
     return terrainbatch::Run(system,samples,count);
+}
+
+bool PostSolveTicks(long long& ticks) noexcept {
+    if(!probeOn || !timeWorldTasks.load(std::memory_order_relaxed))return false;
+    ticks=postSolveTicks.load(std::memory_order_relaxed);
+    return true;
 }
 
 // Report from the game thread outside the native graph. These totals

@@ -2,6 +2,7 @@
 #include "../render_coverage.h"
 #include "../gpu_mark.h"
 #include "gpufx_gpu.h"
+#include "gpufx_ray_srv.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "../config.h"
 #include "../plugin_log.h"
@@ -1700,6 +1701,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11VertexShader> hazeVs;
     ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
     rays::Bridge rayBridge[2];
+    rays::HdrRaySrvCache raySources;
     ComPtr<ID3D11RenderTargetView> cloudTarget;
     ComPtr<ID3D11ShaderResourceView> cloudView;
     static constexpr UINT cloudW=640,cloudH=360;
@@ -2207,7 +2209,9 @@ void Renderer::Reset() noexcept {
     impl_.reset();
 }
 void Renderer::RetireRayScene(bool changed) noexcept {
-    if(impl_)for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
+    if(!impl_)return;
+    if(changed)impl_->raySources.Clear();
+    for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
 }
 
 const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
@@ -2261,6 +2265,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     targets[0]->GetResource(&colorResource);
     if(FAILED(colorResource.As(&color)))return refuse("colour target is not a 2D texture");
     D3D11_TEXTURE2D_DESC cd{};color->GetDesc(&cd);
+    s.raySources.ObserveSize(cd.Width,cd.Height);
     D3D11_TEXTURE2D_DESC dd{};depth->GetDesc(&dd);
     st.width=cd.Width;st.height=cd.Height;st.colorFormat=static_cast<unsigned>(rtvDesc.Format);
     st.depthFormat=depthViewFormat;st.samples=cd.SampleDesc.Count;
@@ -2520,27 +2525,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                          bridge.Error()==S_FALSE ? rays::Composition::startup : rays::Composition::busy;
             if(packed) {
                 ComPtr<ID3D11ShaderResourceView> shared;
-                if(cd.BindFlags&D3D11_BIND_SHADER_RESOURCE) {
-                    // Cache the per-texture HDR SRV in COM private data so we do not
-                    // allocate/destroy an ID3D11ShaderResourceView every single frame.
-                    static constexpr GUID kHdrRaySrv={0x6a9d2341,0x7bc2,0x49ef,{0x91,0x0c,0x34,0x8a,0xde,0x11,0x67,0x2f}};
-                    UINT srvBytes=sizeof(ID3D11ShaderResourceView*);
-                    if(SUCCEEDED(color->GetPrivateData(kHdrRaySrv,&srvBytes,shared.GetAddressOf())) &&
-                       srvBytes==sizeof(ID3D11ShaderResourceView*) && shared) {
-                        D3D11_SHADER_RESOURCE_VIEW_DESC existing{};
-                        shared->GetDesc(&existing);
-                        if(existing.Format!=rtvDesc.Format || existing.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D ||
-                           existing.Texture2D.MipLevels!=1 || existing.Texture2D.MostDetailedMip!=rtvDesc.Texture2D.MipSlice)
-                            shared.Reset();
-                    }
-                    if(!shared) {
-                        D3D11_SHADER_RESOURCE_VIEW_DESC source{};
-                        source.Format=rtvDesc.Format;source.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
-                        source.Texture2D.MipLevels=1;source.Texture2D.MostDetailedMip=rtvDesc.Texture2D.MipSlice;
-                        if(SUCCEEDED(s.device->CreateShaderResourceView(color.Get(),&source,&shared)) && shared)
-                            (void)color->SetPrivateDataInterface(kHdrRaySrv,shared.Get());
-                    }
-                }
+                if((cd.BindFlags&D3D11_BIND_SHADER_RESOURCE))
+                    shared=s.raySources.Get(s.device.Get(),color.Get(),rtvDesc);
                 if(!shared && s.PrepareScene(cd,rtvDesc)) {
                     crew::coverage::Host11(crew::coverage::HostStage::effects,context).CopyResource(s.sceneCopy.Get(),color.Get());
                     shared=s.sceneView;

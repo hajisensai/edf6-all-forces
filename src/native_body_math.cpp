@@ -12,8 +12,11 @@
 //     and inlines stock hknpWorld body-property lookups.
 // 10. Cling contact callback (0x6DAC10) deduplicates the double 0x11AD2E0 lookup and inlines stock hknpWorld property reads.
 #include "native_body_math.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "scene_draw/view_events.h"
+#include "scene_draw/measure.h"
 #include <d3d11.h>
 #include <intrin.h>
 #include <algorithm>
@@ -691,6 +694,65 @@ bool InstallLockConeFastPath() noexcept {
 constexpr unsigned kOcclQueryFn=0x1631790,kOcclQueryEnd=0x16318E4,kOcclQueryCall=0x11E4244;
 using StockOcclQueryFn=bool(__fastcall*)(unsigned char*,void* const*,unsigned char*,std::uint64_t*,std::uint8_t);
 std::atomic<bool> umbraLatentInstalled{false};
+std::atomic<bool> sceneReady{false};
+
+struct SceneView {
+    unsigned char* commander;
+    int mode;
+    bool replacePrepass=false;
+    bool opaqueStarted=false;
+};
+thread_local std::vector<SceneView> sceneViews;
+thread_local int recordingMode=-1;
+thread_local int queuedMode=-1;
+
+int EffectiveSceneOcclusion(bool beginView=false) noexcept {
+    if(!sceneReady.load(std::memory_order_acquire))return 0;
+    if(!beginView) {
+        if(recordingMode>=0)return recordingMode;
+        if(!sceneViews.empty())return sceneViews.back().mode;
+    }
+    const auto& cfg=Cfg();
+    return cfg.enabled && cfg.frameRateCap ? cfg.sceneOcclusion : 0;
+}
+
+// 11B6B14 resolves visibility on the producer. 11B5AF9 processes it later on the
+// render thread. Keep the snapshot with this command, even for two queued views
+// of the same camera. Both copy routines skip padding +18..+1F between the three
+// pointers and the aligned view block. Only the type-0 producer writes this byte.
+using RecordViewFn=void(__fastcall*)(void*,void*,void*);
+using CopyViewFn=void*(__fastcall*)(unsigned char*,const unsigned char*);
+void __fastcall RecordMainView(void* world,void* queue,void* view) {
+    const int saved=recordingMode;
+    recordingMode=EffectiveSceneOcclusion(true);
+    __try {
+        reinterpret_cast<RecordViewFn>(image+0x11B6AA0)(world,queue,view);
+    } __finally {
+        recordingMode=saved;
+    }
+}
+void* __fastcall QueueMainView(unsigned char* dst,const unsigned char* src) {
+    auto* const result=reinterpret_cast<CopyViewFn>(image+0x11B41F0)(dst,src);
+    dst[0x18]=static_cast<unsigned char>(EffectiveSceneOcclusion());
+    return result;
+}
+void* __fastcall ReadQueuedView(unsigned char* dst,const unsigned char* src) {
+    auto* const result=reinterpret_cast<CopyViewFn>(image+0x11B51F0)(dst,src);
+    queuedMode=edf::At<int>(dst,0x24)==0 && sceneReady.load(std::memory_order_acquire) ? src[0x18] : -1;
+    return result;
+}
+void SceneViewEdge(void*,unsigned char* commander,bool begin) noexcept {
+    if(!begin) {
+        sceneViews.pop_back();
+        return;
+    }
+    const int mode=queuedMode>=0 ? queuedMode : EffectiveSceneOcclusion(true);
+    queuedMode=-1;
+    sceneViews.push_back({commander,mode});
+}
+bool ReplacePrepass(unsigned pass) noexcept {
+    return pass==1 && !sceneViews.empty() && sceneViews.back().replacePrepass;
+}
 
 bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* queryWrap,unsigned char* renderCtx,
                                        std::uint64_t* outPixels,std::uint8_t wait) noexcept {
@@ -718,6 +780,7 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
     if(hr==S_OK)return true;
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     if(!wait)return false;
+    if(EffectiveSceneOcclusion()==1){*outPixels=100;return true;}
 
     const ULONGLONG waitBudgetMs=umbraLatentInstalled.load(std::memory_order_relaxed) ? 2ull : 1000ull;
     const ULONGLONG deadline=GetTickCount64()+waitBudgetMs;
@@ -755,12 +818,35 @@ bool InstallOcclusionQueryFastPath() noexcept {
 //     CONSERVATIVE_LATENT_QUERIES (0x84) whenever occlusion culling (0x02) is active lets Umbra read previous-frame
 //     queries with zero GPU stall while conservative expansion suppresses fast-camera pop-in.
 constexpr unsigned kUmbraSetPropsThunk=0x12D611C;
-constexpr unsigned kUmbraSetPropsCalls[]={0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526};
+constexpr unsigned kMainSetPropsCall=0x11B6B14;
+constexpr unsigned kUmbraSetPropsCalls[]={0x11B6800,kMainSetPropsCall,0x11B6FF9,0x11B71C4,0x11D4526};
 using UmbraSetPropsFn=void(__fastcall*)(void*,unsigned);
 
 void __fastcall SetUmbraCameraPropertiesFast(void* camera,unsigned props) noexcept {
     if(props&0x02u)props|=0x84u;
     reinterpret_cast<UmbraSetPropsFn>(image+kUmbraSetPropsThunk)(camera,props);
+}
+
+void __fastcall SetMainCameraPropertiesFast(void* camera,unsigned props) noexcept {
+    if(EffectiveSceneOcclusion()>=2)props&=~0x86u;
+    SetUmbraCameraPropertiesFast(camera,props);
+}
+
+bool SkipMainPrepass(unsigned char* commander,unsigned command) noexcept {
+    if((command!=4 && command!=1) || sceneViews.empty())return false;
+    auto& view=sceneViews.back();
+    if(view.commander!=commander || EffectiveSceneOcclusion()<2 || edf::At<int>(commander,0xE4)!=0)return false;
+    // Several command-4 batches still lead to just one opaque traversal. With
+    // occlusion disabled Umbra may omit command 4 entirely; command 1 is the
+    // last opportunity to arm the same work. Never append on a second traversal.
+    view.replacePrepass=!view.opaqueStarted;
+    if(command==1) {
+        view.opaqueStarted=true;
+        return false;
+    }
+    // The skipped draw normally empties this list before the next collection.
+    edf::Put(commander,0x70,std::uint64_t{0});
+    return true;
 }
 
 bool InstallUmbraLatentQueries() noexcept {
@@ -775,8 +861,9 @@ bool InstallUmbraLatentQueries() noexcept {
     unsigned patched=0;
     for(const unsigned site:kUmbraSetPropsCalls) {
         bool changed=false;
+        const auto hook=site==kMainSetPropsCall ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
         if(edf::RedirectCall(image+site,image+kUmbraSetPropsThunk,
-                             reinterpret_cast<void*>(&SetUmbraCameraPropertiesFast),changed) && changed)
+                             reinterpret_cast<void*>(hook),changed) && changed)
             ++patched;
     }
     if(patched!=sizeof(kUmbraSetPropsCalls)/sizeof(kUmbraSetPropsCalls[0]))return false;
@@ -819,7 +906,9 @@ void __fastcall BillboardDrawSlot02Fast(unsigned char* self,void* renderCtx,unsi
         if(edf::At<std::uint64_t>(self,0x28)==0)return;
         if(deferredBillboards.Push(self))return;
     } else if(pass==1u) {
-        if(deferredBillboards.Take(self)) {
+        // Without pass 0 there is no deferred entry to refresh the camera-facing vertices.
+        const bool deferred=deferredBillboards.Take(self);
+        if(deferred || ReplacePrepass(pass)) {
             auto* const begin=edf::At<unsigned char*>(self,0x18);
             const auto count=edf::At<std::uint64_t>(self,0x28);
             const auto cs=reinterpret_cast<BillboardCsFn>(image+kBillboardCsFn);
@@ -842,6 +931,101 @@ bool InstallBillboardPass0Dedup() noexcept {
     auto** const slot=reinterpret_cast<void**>(image+kBillboardDrawSlot);
     if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBillboardDrawFn)return false;
     return edf::PatchVtableSlot(slot,image+kBillboardDrawFn,reinterpret_cast<void*>(&BillboardDrawSlot02Fast));
+}
+
+// Commander submits bit-28 nodes at 11E255C, drains batched nodes at 11E2572,
+// then 11E2589 -> Map +38 -> 170FED draws the two leaf renderers. The normal
+// group reset is later (11E3A6C -> Map +58 -> 1716A0), not between passes 0/1.
+void __fastcall CollectTreeCard(unsigned char* tree,void* context,unsigned pass,void* view) {
+    if(pass!=0 && !ReplacePrepass(pass))return;
+    const auto collect=edf::At<BillboardDrawFn>(edf::At<void*>(tree,0),0x30);
+    collect(tree,context,0,view);
+}
+using CollectLeavesFn=void(__fastcall*)(void*,unsigned,float,void*);
+void __fastcall CollectTreeLeaves(void* tree,unsigned lod,float fraction,unsigned pass) {
+    if(pass==0 || pass==3 || ReplacePrepass(pass))
+        reinterpret_cast<CollectLeavesFn>(image+0x178010)(tree,lod,fraction,nullptr);
+}
+void __fastcall ComputeTreeLeaves(unsigned char* group,void* context,void* camera,unsigned pass) {
+    if(pass==0 || pass==3 || ReplacePrepass(pass))
+        reinterpret_cast<BillboardCsFn>(image+0x16B370)(group,context,camera);
+}
+void __fastcall CollectGrass(unsigned char* block,void* context,unsigned pass,void* view) {
+    // The entire GrassBlock slot is pass-0-only. Keep its distance checks and
+    // 16778F submission (also used by terrain destruction) in the native body.
+    reinterpret_cast<BillboardDrawFn>(image+0x167620)(block,context,ReplacePrepass(pass) ? 0 : pass,view);
+}
+
+// Replace a complete condition + call at an existing Win64 call boundary.
+// The prefix only moves arguments into volatile registers. The original
+// function still owns its stack, unwind information, LOD tests and loop.
+bool PatchTreeCall(unsigned site,unsigned end,void* hook,std::initializer_list<unsigned char> args) noexcept {
+    const auto size=end-site;
+    if(size>edf::kMostRedirectBytes || size<args.size()+5)return false;
+    unsigned char stock[edf::kMostRedirectBytes],code[edf::kMostRedirectBytes];
+    std::memcpy(stock,image+site,size);
+    std::copy(args.begin(),args.end(),code);
+    auto* const thunk=edf::AllocateNearThunk(image+site,hook);
+    if(!thunk)return false;
+    if(edf::BuildRedirect(image+site+args.size(),size-args.size(),thunk,edf::Branch::kCall,code+args.size()) &&
+       edf::PatchCode(image+site,stock,code,size))return true;
+    VirtualFree(thunk,0,MEM_RELEASE);
+    return false;
+}
+const char* InstallTreePasses() noexcept {
+    if(!NativeCodeMatches(0x17A020,0x17A155,0xE4C7AA60D0438940ull))return "tree collection";
+    if(!NativeCodeMatches(0x17A170,0x17A605,0xE1046E6129582EC7ull))return "skinned tree collection";
+    if(!NativeCodeMatches(0x16CB10,0x16CCF5,0x9B734236849E9A1Full) ||
+       !edf::Readable(image+0x178FB88,sizeof(void*)) || edf::At<void*>(image,0x178FB88)!=image+0x16CB10)
+        return "leaf draw";
+    if(!NativeCodeMatches(0x167620,0x1677DF,0xF11FB475189CA1B6ull))return "grass collection";
+    auto* const card=reinterpret_cast<void*>(&CollectTreeCard);
+    if(!PatchTreeCall(0x17A0E1,0x17A0EC,card,{}))return "17A0E1";
+    if(!PatchTreeCall(0x17A249,0x17A257,card,{0x49,0x8B,0xCE}))return "17A249"; // tree from r14
+    // Keep edx (LOD) and xmm2 (fraction), supply the pass from edi in r9d.
+    if(!PatchTreeCall(0x17A112,0x17A123,reinterpret_cast<void*>(&CollectTreeLeaves),
+                      {0x44,0x8B,0xCF}))return "17A112";
+    // Inside the original 0xA8 loop, after +38 and before +A0. The four
+    // arguments are group (rbx-16), context (rsi), camera (r14), pass (ebp).
+    if(!PatchTreeCall(0x16CC1B,0x16CC33,reinterpret_cast<void*>(&ComputeTreeLeaves),
+                      {0x48,0x8D,0x4B,0xF0,0x48,0x8B,0xD6,0x4D,0x8B,0xC6,0x44,0x8B,0xCD}))return "16CC1B";
+    auto** const grass=reinterpret_cast<void**>(image+0x178CED0);
+    if(!edf::Readable(grass,sizeof(void*)) ||
+       !edf::PatchVtableSlot(grass,image+0x167620,reinterpret_cast<void*>(&CollectGrass)))return "grass block slot";
+    return nullptr;
+}
+
+bool InstallSceneCall(unsigned site,unsigned stock,void* hook) noexcept {
+    bool changed=false;
+    return edf::Readable(image+site,5) && image[site]==0xE8 &&
+           edf::RedirectCall(image+site,image+stock,hook,changed) && changed;
+}
+
+const char* InstallSceneViews() noexcept {
+    if(!scenedraw::ViewsInstalled())return "ProcessView/WorldCommand";
+    if(const char* failure=InstallTreePasses())return failure;
+    if(!NativeCodeMatches(0x11B41F0,0x11B43CC,0xDBD1115950D74CD6ull) ||
+       !NativeCodeMatches(0x11B51F0,0x11B5409,0xCBC0BD0EC566A7B3ull))return "view command layout";
+    if(!InstallSceneCall(0x1198656,0x11B6AA0,reinterpret_cast<void*>(&RecordMainView)))return "record view";
+    if(!InstallSceneCall(0x11B6DDA,0x11B41F0,reinterpret_cast<void*>(&QueueMainView)))return "queue view";
+    if(!InstallSceneCall(0x11B5ABD,0x11B51F0,reinterpret_cast<void*>(&ReadQueuedView)))return "read view";
+    if(!scenedraw::AddViewEdge(&SceneViewEdge))return "view edges";
+    scenedraw::SkipFn empty=nullptr;
+    if(!scenedraw::onSkip.compare_exchange_strong(empty,&SkipMainPrepass))return "command callback";
+    return nullptr;
+}
+
+// The latent-query optimization has its own lifetime. Even a redirect which
+// wrote successfully but failed to restore protection must leave mode 0 active.
+unsigned InstallSceneOcclusion() noexcept {
+    const bool query=InstallOcclusionQueryFastPath();
+    const bool cameras=InstallUmbraLatentQueries();
+    const bool billboard=InstallBillboardPass0Dedup();
+    const char* const failure=!query ? "query" : !cameras ? "camera properties" :
+                              !billboard ? "billboard draw" : InstallSceneViews();
+    if(failure)Log("SceneOcclusion disabled: %s",failure);
+    else sceneReady.store(true,std::memory_order_release);
+    return query+cameras+billboard+(failure==nullptr);
 }
 
 // ---- Shared stock hknpWorld reader + body property map inline reader (0xDAC200, 0xDAC070, 0xDAB360, 0xE3E770) ----
@@ -1224,11 +1408,9 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallEmptyBodySignalGate();
     installed+=InstallEarlyProxyBodyPrefetch();
     installed+=InstallLockConeFastPath();
-    installed+=InstallOcclusionQueryFastPath();
+    installed+=InstallSceneOcclusion();
     installed+=InstallBulletCollectorFastPath();
     installed+=InstallClingContactFastPath();
-    installed+=InstallUmbraLatentQueries();
-    installed+=InstallBillboardPass0Dedup();
     return installed;
 }
 }

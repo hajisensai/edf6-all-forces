@@ -40,7 +40,7 @@ const char* TableId(bool merman,unsigned index) noexcept {
             }
         }
     };
-    static const Ids ids;
+    static const Ids& ids=*new Ids;   // on first use, not in the image (plugin_image_size_guard)
     return index<kMaxCatalogue ? (merman ? ids.merman[index].text : ids.monster[index].text) : nullptr;
 }
 struct DeiroiLabels {

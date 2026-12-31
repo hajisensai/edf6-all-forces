@@ -1,13 +1,18 @@
 // A real inline-ray integration test. The occluder behind the camera cannot
 // appear in scene depth. Only the hardware traversal can find it.
 #include "gpufx/gpufx_rays.h"
+#include "gpufx/gpufx_ray_srv.h"
 #include "gpufx/gpufx_world_actors.h"
 #include "gpufx_detail_fixture.h"
 #include "gpufx/gpufx_world_detail_worker.h"
 #include <Windows.h>
 #include <d3d11.h>
+#ifdef EDF6_RAYS_TEST
+#include <d3d12.h>
+#endif
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +20,99 @@
 using namespace crew::gpufx::rays;
 using Microsoft::WRL::ComPtr;
 namespace {
+// D3D11 may intern identical views, so count calls, not just distinct pointers.
+struct CountingDevice {
+    ID3D11Device* device;
+    unsigned creates=0;
+    HRESULT CreateShaderResourceView(ID3D11Resource* texture,const D3D11_SHADER_RESOURCE_VIEW_DESC* desc,
+                                     ID3D11ShaderResourceView** out) noexcept {
+        ++creates;
+        return device->CreateShaderResourceView(texture,desc,out);
+    }
+};
+
+struct Lifetime final : IUnknown {
+    inline static std::atomic<unsigned> destroyed{0};
+    std::atomic<ULONG> refs{1};
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;
+        *out=nullptr;
+        if(iid!=__uuidof(IUnknown))return E_NOINTERFACE;
+        *out=static_cast<IUnknown*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {return ++refs;}
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left=--refs;
+        if(!left)delete this;
+        return left;
+    }
+    ~Lifetime() {++destroyed;}
+};
+
+bool RaySrvCache() {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                &device,nullptr,&context)))return false;
+    CountingDevice counted{device.Get()};
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=64;desc.Height=32;desc.ArraySize=1;desc.MipLevels=2;
+    desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R16G16B16A16_TYPELESS;
+    desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+    rtv.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;rtv.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+    auto texture=[&] {
+        ComPtr<ID3D11Texture2D> t;
+        if(FAILED(device->CreateTexture2D(&desc,nullptr,&t)))return t;
+        static constexpr GUID tag={0x4fa25cd6,0xae23,0x4fae,{0xac,0x81,0xe2,0x0a,0x29,0xb6,0x2c,0x59}};
+        ComPtr<IUnknown> observer;
+        observer.Attach(new Lifetime);
+        if(FAILED(t->SetPrivateDataInterface(tag,observer.Get())))t.Reset();
+        return t;
+    };
+    Lifetime::destroyed=0;
+    HdrRaySrvCache cache;
+    cache.ObserveSize(desc.Width,desc.Height);
+    for(unsigned i=0;i<100;++i) {
+        auto t=texture();
+        if(!t || !cache.Get(&counted,t.Get(),rtv))return false;
+        cache.ObserveSize(desc.Width,desc.Height);
+        if(!cache.Get(&counted,t.Get(),rtv) || counted.creates!=i+1)return false;
+    }
+    context->Flush();
+    const unsigned evicted=Lifetime::destroyed.load();
+    cache.Clear();
+    context->Flush();
+    std::printf("WARP HDR: creates=%u for 200 requests, destroyed before clear=%u after clear=%u/100\n",
+                counted.creates,evicted,Lifetime::destroyed.load());
+    if(evicted!=96 || Lifetime::destroyed!=100)return false;
+
+    // Two views alternating between two buffers each, then two other views of the same texture.
+    ComPtr<ID3D11Texture2D> targets[4];
+    for(auto& t:targets)if(!(t=texture()))return false;
+    for(int pass=0;pass<2;++pass)for(auto& t:targets) {
+        cache.ObserveSize(desc.Width,desc.Height);
+        if(!cache.Get(&counted,t.Get(),rtv))return false;
+    }
+    if(counted.creates!=104)return false;
+    for(int i=0;i<2;++i) {
+        if(!i)rtv.Texture2D.MipSlice=1;
+        else rtv.Format=DXGI_FORMAT_R16G16B16A16_UNORM;
+        auto view=cache.Get(&counted,targets[3].Get(),rtv);
+        if(!view)return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC actual{};
+        view->GetDesc(&actual);
+        if(actual.Format!=rtv.Format || actual.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D ||
+           actual.Texture2D.MipLevels!=1 || actual.Texture2D.MostDetailedMip!=1)return false;
+    }
+    for(auto& t:targets)t.Reset();
+    cache.ObserveSize(desc.Width,desc.Height+1);
+    context->Flush();
+    return counted.creates==106 && Lifetime::destroyed==104;
+}
+
 float Half(unsigned short bits) {
     const int exponent=(bits>>10)&31;
     const float fraction=static_cast<float>(bits&1023)/1024.f;
@@ -454,6 +552,42 @@ struct Runner {
         std::puts("DXR three-page residency, exact radiance, placement reuse and retirement passed");
         return 0;
     }
+#ifdef EDF6_RAYS_TEST
+    bool retirement() {
+        // Keep one blocked submission across another bridge's destruction.
+        // Observe release of an actual DXR texture, not merely a list counter.
+        static constexpr GUID tag={0xa2dd39e0,0x813b,0x44b2,{0x90,0x2e,0x8c,0xb3,0xa7,0xe9,0xad,0x6a}};
+        static bool removed=false;
+        const unsigned base=Lifetime::destroyed.load();
+        ComPtr<ID3D12Fence> stalled,failed;
+        auto submit=[&](Bridge& bridge,bool unsignalled,ID3D12Fence** control) {
+            if(!starts(bridge,c.Get()) || !ready(bridge))return false;
+            ComPtr<IUnknown> observer;observer.Attach(new Lifetime);
+            auto* rt=bridge.Prepare(c.Get());
+            if(!rt || FAILED(bridge.PreparedTarget()->SetPrivateDataInterface(tag,observer.Get())))return false;
+            const float packed[]={.36f,.36f,.36f,10.f};
+            c->ClearRenderTargetView(rt,packed);
+            Camera sample=camera;sample.additional=0;
+            return bridge.Trace(sample,nullptr,true) && bridge.InjectRetirement(control,unsignalled,&removed);
+        };
+        {
+            Bridge eye;
+            if(!submit(eye,false,&stalled))return false;
+        }
+        gpu.RetireScene(false);
+        if(Lifetime::destroyed!=base)return false;
+        Bridge replacement;
+        if(!submit(replacement,true,&failed) || FAILED(failed->Signal(1)))return false;
+        replacement.Reset();
+        gpu.RetireScene(false);
+        if(Lifetime::destroyed!=base || FAILED(stalled->Signal(1)))return false;
+        gpu.Prepare(c.Get());
+        if(Lifetime::destroyed!=base+1)return false;
+        removed=true;
+        gpu.RetireScene(false);
+        return Lifetime::destroyed==base+2;
+    }
+#endif
     // One part of it a run (CMakeLists.txt): on the processor alone all of them together take longer than a test may.
     enum class Part { core,actors,geometry,startup };
     int run(Part part) {
@@ -613,12 +747,21 @@ struct Runner {
            !gpu.History() || gpu.History()->time!=camera.time || gpu.Input()==second.Input())return 16;
         second.Reset();
         if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 17;
+#ifdef EDF6_RAYS_TEST
+        if(!retirement())return 25;
+        std::puts("DXR retirement: stalled fence, normal completion and unsignalled device removal passed");
+#endif
         std::puts("DXR cold start, cancellation, reset and split views passed");
         return 0;
     }
 };
 }
 int main(int argc,char** argv) {
+    const bool srvOnly=argc==2 && !std::strcmp(argv[1],"--srv-cache");
+    if(srvOnly || (argc==2 && !std::strcmp(argv[1],"core"))) {
+        if(!RaySrvCache()){std::puts("WARP HDR SRV cache failed");return 1;}
+        if(srvOnly)return 0;
+    }
     const bool residency=argc==2 && !std::strcmp(argv[1],"--residency");
     const bool growth=argc==2 && !std::strcmp(argv[1],"--growth");
     const bool adaptive=argc==2 && !std::strcmp(argv[1],"--adaptive");

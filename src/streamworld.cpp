@@ -96,6 +96,7 @@
 #include "scene_object.h"
 #include "layout.h"
 #include "soldier_identity.h"
+#include "step_ab.h"
 #include "team_walk.h"
 #include "thread_watch.h"
 #include "heap_census.h"
@@ -322,9 +323,11 @@ std::atomic<std::uint32_t> parkedBody[sw::kFleetPoolSlots];
     for(auto& id:parkedBody)id.store(kNoParkedBody,std::memory_order_relaxed);
     return true;
 }();
+std::atomic<bool> farStale{true};
 void NoteParked(int slot) noexcept {   // writer holds lock
     const Block& b=blocks[slot];
     parkedBody[slot].store(b.resolved && !b.live ? b.bodyId : kNoParkedBody,std::memory_order_release);
+    farStale.store(true,std::memory_order_release);
 }
 // Writer holds the streaming lock when publishing. Readers confirm the
 // current slot and key under that lock. Recycled slots and hash collisions
@@ -1037,10 +1040,10 @@ void PlaceLeaf(Leaf& l,const float* box,const float* world,const float* obb) noe
     std::memcpy(l.chunk+kChunkObb,obb,sizeof l.obb0);
     PlaceUmbra(l.chunk);
 }
-void ShowFar(int n,int k,bool show) noexcept {
+bool ShowFar(int n,int k,bool show) noexcept {
     FarSlot& f=farSlots[n];
     Leaf& l=blocks[GroundSlots()+n].leaves[static_cast<std::size_t>(k)];
-    if(f.shown[k]==show || !l.pub)return;
+    if(f.shown[k]==show || !l.pub)return false;
     f.shown[k]=show;
     if(show) {
         PlaceLeaf(l,f.box[k],f.world[k],f.obb[k]);
@@ -1049,6 +1052,7 @@ void ShowFar(int n,int k,bool show) noexcept {
         InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.parked);
         PlaceLeaf(l,l.box0,l.world0,l.obb0);
     }
+    return true;
 }
 bool PublishFar(int n,Built& built) noexcept {
     FarSlot& f=farSlots[n];
@@ -1079,9 +1083,11 @@ bool PublishFar(int n,Built& built) noexcept {
         l.pub=std::move(built.image[k]);
     }
     f.at=built.tile;f.have=true;++f.builds;
+    farStale.store(true,std::memory_order_release);
     return true;
 }
 bool KeyLive(const sw::BlockKey& k) noexcept;
+int ShowFarLeaves() noexcept;
 // The far tiles round the player: asked for when it has gone far enough, taken when built, each leaf shown where no finer
 // ground is. `px`, `pz` world.
 void FarTick(double px,double pz) noexcept {
@@ -1112,6 +1118,18 @@ void FarTick(double px,double pz) noexcept {
         b.ready.reset();
         break;
     }
+    if(farStale.exchange(false,std::memory_order_acq_rel) || !(Cfg().slot5Work && stepab::On(stepab::Item::slot5)))ShowFarLeaves();
+    else if(Cfg().debug) {
+        static int skipped=0;
+        if(++skipped==60) {
+            skipped=0;
+            const int changed=ShowFarLeaves();
+            if(changed && logs<kMostLogs){++logs;Log("STREAMWORLD far cover stale: %d leaves",changed);}
+        }
+    }
+}
+int ShowFarLeaves() noexcept {
+    int changed=0;
     // the blocks a 32 m tile shows (its leaves, a block each), whatever covers them in turn
     const auto finer=[&](const sw::BlockKey& k) {
         for(int n=0;n<surface::kFarMid;++n) {
@@ -1136,13 +1154,15 @@ void FarTick(double px,double pz) noexcept {
                     const sw::BlockKey q{a.x+i,a.z+j};
                     covered=std::binary_search(live.begin(),live.end(),q) || (n>=surface::kFarMid && finer(q));
                 }
-            ShowFar(n,k,!covered);
+            if(ShowFar(n,k,!covered))++changed;
         }
     }
+    return changed;
 }
 void FarForget() noexcept {
     for(FarSlot& f:farSlots)f=FarSlot{};
     farCentred=false;
+    farStale.store(true,std::memory_order_release);
 }
 
 // Everything back as the map made it: blocks parked, the plan and the builds dropped.
@@ -4809,7 +4829,10 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         NoteParked(k);
         b.gen=gen;
         planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
-        if(k>=GroundSlots()){farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;}
+        if(k>=GroundSlots()) {
+            farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;
+            farStale.store(true,std::memory_order_release);
+        }
         if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;SetWorldDatum(0.f);}
     }
     ReleaseSRWLockExclusive(&lock);

@@ -35,6 +35,7 @@
 #include "memory.h"
 #include "scene.h"
 #include "tactical.h"
+#include "seat_pick_logic.h"
 #include "vehicle_candidates.h"
 #include "weapon_mount.h"
 #include "edf/weapon.h"
@@ -45,6 +46,7 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace crew {
 namespace {
@@ -62,9 +64,12 @@ constexpr std::size_t kCheckReach=0xE04,kWeighted=0x4A0;
 constexpr std::size_t kObjPos=0x90,kObjState=0x39C,kObjWeight=0x47C,kObjBones=0x368,kObjBoneCount=0x378,kObjKind=0x08;
 constexpr int kMaxEnemies=128;   // enemies a walk keeps (the nearest by score; more than any map holds near a vehicle)
 constexpr int kTries=8;          // the best ranked put to the stock check (each casts its rays)
-constexpr int kMostGuns=8;       // seat 0's weapons judged (a seat holds at most 16; the stock lays its first)
-constexpr std::uint64_t kMostMuzzles=16;
-constexpr float kStraight=0.05f;   // rad: an elevation within it of the line's is a straight shot (its line judged)
+using seatpick::Gun;
+using seatpick::Guns;
+using seatpick::Dot;
+using seatpick::Verdict;
+using seatpick::kMostGuns;       // seat 0's weapons judged (a seat holds at most 16; the stock lays its first)
+constexpr std::uint64_t kMostGunMuzzles=16;
 constexpr float kLineStart=6.0f;   // m: the friend line judged from this far toward the target (past the vehicle's own
                                    // crew and hull, which the friend lists hold too)
 
@@ -137,10 +142,6 @@ void PrefetchLockPoints(const tactic::VehicleCandidates<kMaxEnemies>& candidates
 // across the vehicle's ground (not judged without a pivot: a gun the pitch axis does not turn, or one not read); the yaw
 // axis' stops and angle when that axis turns it (azimuth: the axis' angle toward the vehicle's +x, row 0, as launcher.cpp
 // AxisLoftWant heads it; the gun's own heading `heading` the same way).
-struct Gun { const unsigned char* w;float muzzle[3],dir[3],pivot[3];double speed,drop;tactic::Mount mount;int rounds;float yawAngle,heading; };
-struct Guns { int n;Gun g[kMostGuns];float right[3],up[3],ahead[3]; };
-inline float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
-
 void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
     out.n=0;
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
@@ -161,9 +162,9 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
     for(std::uint64_t k=0;k<count && out.n<kMostGuns;++k) {
         if(!Readable(holders[k],kHolderWeapon+8))continue;
         const auto w=At<const unsigned char*>(holders[k],kHolderWeapon);
-        if(!w || !stepobj::Reads(w,edf::kWeaponMatrix+0x40))continue;
+        if(!w || !stepobj::Reads(w,kWeaponAmmo+sizeof(std::int32_t)))continue;
         Gun& gun=out.g[out.n];
-        if(!edf::MeanMuzzle(w,kMostMuzzles,gun.muzzle,gun.dir))continue;
+        if(!edf::MeanMuzzle(w,kMostGunMuzzles,gun.muzzle,gun.dir))continue;
         gun.w=w;
         gun.speed=At<float>(w,edf::kWeaponAmmoSpeed);
         const float factor=At<float>(w,edf::kWeaponAmmoGravity);
@@ -186,57 +187,20 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
         gun.yawAngle=yangle;
         gun.heading=std::atan2(Dot(gun.dir,out.right),Dot(gun.dir,out.ahead));
         gun.rounds=At<std::int32_t>(w,kWeaponAmmo);
+        gun.blast=0;gun.hurts=false;
+        if(Readable(w+tactical::kWeaponBlast,8)) {
+            gun.blast=At<float>(w,tactical::kWeaponBlast);
+            gun.hurts=w[tactical::kWeaponFriendlyDamage]!=0 && std::isfinite(gun.blast) && gun.blast>0;
+        }
         ++out.n;
     }
 }
 
-// What seat 0's guns make of a point `p` of `enemy`: the turn (rad) of the gun nearest to laid among those that can take
-// it (none: false), and whether every gun was kept off it by its mount (not by friends): a help call's case. A gun out
-// of rounds is not asked while another has some. `gun`: the one taken (its index), `straight`: its round flies the line
-// (the friend line is judged for it), `drop`: how far the point is under its muzzle.
-struct Verdict { bool ok;bool mountBlocked;float turn;int gun;bool straight;float drop; };
-// A passenger search needs the classification only. The driver also
-// needs the winning row, turn, drop and straightness for ranking.
 template<bool Rank=true> Verdict Judge(const unsigned char* v,const Guns& guns,const float* p) noexcept {
-    if(guns.n==0)return Verdict{true,false,0.0f,-1,false,0.0f};   // no gun read: the stock check alone, as before
-    Verdict out{false,true,1e30f,-1,false,0.0f};
-    const std::int32_t team=At<std::int32_t>(v,kTeam);
-    bool loaded=false;
-    for(int i=0;i<guns.n && !loaded;++i)loaded=tactic::GunLoaded(guns.g[i].rounds);
-    for(int i=0;i<guns.n;++i) {
-        const Gun& g=guns.g[i];
-        if(loaded && !tactic::GunLoaded(g.rounds))continue;
-        const float d[3]={p[0]-g.muzzle[0],p[1]-g.muzzle[1],p[2]-g.muzzle[2]};
-        const float across=Dot(d,guns.right),up=Dot(d,guns.up),ahead=Dot(d,guns.ahead);
-        if constexpr(Rank)if(i==0 || -up>out.drop)out.drop=-up;
-        // The point's distance from the pivot across the ground: within the barrel's length the gun cannot be laid on it.
-        const float q[3]={p[0]-g.pivot[0],p[1]-g.pivot[1],p[2]-g.pivot[2]};
-        const float qa=Dot(q,guns.right),qb=Dot(q,guns.ahead);
-        const float fromPivot=std::sqrt(qa*qa+qb*qb);
-        const bool limited=g.mount.yawKnown && !tactic::FullTurn(g.mount.yawLo,g.mount.yawHi);
-        const float azimuth=limited ? tactic::AxisFor(g.yawAngle,g.heading,std::atan2(across,ahead)) : 0.0f;
-        if(tactic::HorizontalReach(g.mount,fromPivot,azimuth)!=tactic::Reach::ok)continue;
-        const float flat=std::sqrt(across*across+ahead*ahead);
-        const float elevation=[&]() noexcept {
-            if constexpr(!Rank)if(!g.mount.pitchKnown)return 0.0f;
-            float e=0.0f,frames=0.0f;
-            if(g.speed>0.0 && edf::BallisticArc(flat,up,g.speed,g.drop,false,e,frames))return e;
-            return tactic::LineElevation(up,flat);
-        }();
-        if(tactic::PitchReach(g.mount,elevation)!=tactic::Reach::ok)continue;
-        out.mountBlocked=false;
-        if(tactical::BlastAmongFriendsAt(v,team,g.w,p))continue;
-        if constexpr(!Rank) {out.ok=true;return out;}
-        const float len=std::sqrt(Dot(d,d));
-        const float c=len>0.01f ? Dot(d,g.dir)/len : 1.0f;
-        const float turn=std::acos(c<-1.0f ? -1.0f : c>1.0f ? 1.0f : c);
-        out.ok=true;
-        if(turn<out.turn) {
-            out.turn=turn;out.gun=i;
-            out.straight=std::fabs(elevation-tactic::LineElevation(up,flat))<kStraight;
-        }
-    }
-    return out;
+    const auto team=At<std::int32_t>(v,kTeam);
+    return seatpick::Judge<Rank>(guns,p,[&](const Gun& gun,const float* aim) noexcept {
+        return tactical::BlastAmongFriendsAt(v,team,gun.w,aim);
+    });
 }
 
 // --- The held target of each vehicle ---
@@ -351,20 +315,37 @@ struct SeatGunsCache {
     Guns guns{};
 };
 SeatGunsCache seatGunsCache{};
+void CacheSeat(const unsigned char* v,unsigned seat) noexcept {
+    const ULONGLONG now=GameFrame();
+    if(seatGunsCache.frame!=now || seatGunsCache.v!=v || seatGunsCache.seat!=seat) {
+        seatGunsCache.guns=Guns{};
+        ReadGuns(v,seat,seatGunsCache.guns);
+        seatGunsCache.v=v;
+        seatGunsCache.seat=seat;
+        seatGunsCache.frame=now;
+    }
+}
 }  // namespace
+
+#ifdef EDF6_SEAT_PICK_TEST
+std::vector<unsigned char> SeatCacheBytes() {
+    const auto* p=reinterpret_cast<const unsigned char*>(&seatGunsCache);
+    return {p,p+sizeof seatGunsCache};
+}
+#endif
+
+bool SeatGuns(const unsigned char* v,unsigned seat,seatpick::Guns& out) noexcept {
+    __try {
+        ReadGuns(v,seat,out);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 
 // A gunner seat's say on a point (npcai.cpp NpcGunnersInput, the same rule as seat 0's here).
 // Caches ReadGuns per (vehicle, seat, GameFrame) so scanning N candidate enemies reads the seat's guns once per step.
 tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p,bool worldReady) noexcept {
-    const ULONGLONG now=GameFrame();
     __try {
-        if(seatGunsCache.frame!=now || seatGunsCache.v!=v || seatGunsCache.seat!=seat) {
-            seatGunsCache.guns=Guns{};
-            ReadGuns(v,seat,seatGunsCache.guns);
-            seatGunsCache.v=v;
-            seatGunsCache.seat=seat;
-            seatGunsCache.frame=now;
-        }
+        CacheSeat(v,seat);
         // A late friend check can build the shared world on first use.
         // Do not shorten a visit while that side effect is still possible.
         const Verdict verdict=worldReady ? Judge<false>(v,seatGunsCache.guns,p) : Judge(v,seatGunsCache.guns,p);
