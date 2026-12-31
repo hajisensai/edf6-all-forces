@@ -239,6 +239,13 @@ def one_build() -> None:
           f'one build: the seconds before the pause stay, the clock stands, it goes on after it ({spans})')
     a, b = marks['windows']['cpu']
     check(abs((b - a) * 1000 - total) < 300 and files == ['cpu.txt'], 'the files are those of the longest stretch, and it is what `cpu` says')
+    w = World(burst(47, 70))  # pause confirmed at 50, exactly as communicate returns normally
+    marks = {}
+    with tempfile.TemporaryDirectory() as d, w.around():
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
+    spans = [[a - zero, b - zero] for a, b in marks['windows'].get('spans', [])]
+    check(len(spans) == 2 and spans[0] == [30, 47] and spans[1][0] >= 70 and spans[1][1]-spans[1][0] == 3,
+          f'pause during final communicate: exclude the whole busy tail and complete the missing seconds ({spans})')
     w = World(burst(5, 1e9), limit=60)
     marks = {}
     with tempfile.TemporaryDirectory() as d, w.around():

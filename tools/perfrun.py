@@ -305,6 +305,7 @@ def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_g
     files cover, 'clean' that up to where the load began (None: nothing whole), the machine's cores."""
     os.makedirs(out, exist_ok=True)
     stop = os.path.join(out, 'stop')
+    pauses = busy.pauses if busy else 0
     # pid_<pid>_ exactly: pid_<pid>* would take in every process whose id starts with the game's
     gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
                             str(seconds), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],
@@ -317,18 +318,22 @@ def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_g
     before = machine_times()
     sampler = subprocess.Popen([SAMPLER, str(pid), str(seconds), '0', os.path.join(out, 'cpu.txt'), stop],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    pauses = busy.pauses if busy else 0
     cut = None
     while True:
         try:
             _, said = sampler.communicate(timeout=0.25 if busy else None)
-            break
+            finished = True
         except subprocess.TimeoutExpired:
-            if cut is None and busy and (busy.pauses != pauses or busy.over):
-                cut = busy.clock() - busy.since if busy.pauses != pauses else 0.0   # how long ago the load began
-                cut = time.time() - cut
+            finished = False
+        # A pause may be confirmed during the final poll, even with no timeout.
+        if cut is None and busy and (busy.pauses != pauses or busy.over):
+            age = busy.clock() - busy.since if busy.pauses != pauses else 0.0
+            cut = time.time() - age
+            if not finished:
                 with open(stop, 'w', encoding='utf-8'):
                     pass
+        if finished:
+            break
     after = machine_times()
     wall = _sampler_window(said)
     span: dict = {'wall': wall, 'clean': None, 'cut': cut is not None}
