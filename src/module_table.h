@@ -13,6 +13,7 @@
 #include "native_body_math.h"
 #include "native_bone_update.h"
 #include "target_grid.h"
+#include "lock_walk.h"
 #include "bullet_expand_cull.h"
 #include "bullet_step.h"
 #include "particle_throttle.h"
@@ -193,6 +194,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
+    M(kLockWalk,"lock walk",kLoadOnly) \
     M(kBulletExpandCull,"bullet expand cull",kLoadOnly) \
     M(kBulletStep,"bullet step",kLoadOnly) \
     M(kParticleThrottle,"particle throttle",kLoadOnly) \
@@ -478,6 +480,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
+    {IP::kBeforeAppInit,Id::kLockWalk,&Install<&InstallLockWalk>},
     {IP::kBeforeAppInit,Id::kBulletExpandCull,&Install<&InstallBulletExpandCull>},   // bullets' group expansion: only the parts their sweep reaches (bullet_expand_cull.cpp)
     {IP::kBeforeAppInit,Id::kBulletStep,&Install<&InstallBulletStep>},
     {IP::kBeforeAppInit,Id::kParticleThrottle,&Install<&InstallParticleThrottle>},   // high-load decimation and cap for pure visual particles (particle_throttle.cpp)
