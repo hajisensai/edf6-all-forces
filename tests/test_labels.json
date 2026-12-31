@@ -12797,6 +12797,13 @@
    ],
    "scripts": []
   },
+  "streamworld_parked_guard": {
+   "labels": [
+    "guards",
+    "plugin-core"
+   ],
+   "scripts": []
+  },
   "streamworld_pressure": {
    "labels": [
     "plugin-core",

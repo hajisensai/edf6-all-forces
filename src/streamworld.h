@@ -38,6 +38,8 @@ bool StreamWorldPlacedAt(double wx,double wz) noexcept;
 bool StreamWorldForecastHeight(float localX,float localZ,float& currentY) noexcept;
 bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY,int& surface) noexcept;
 bool StreamWorldRouteReady(const float* local,bool* blockReady=nullptr) noexcept;
+// Lock-free: a ground ray may already hold the streaming lock.
+bool StreamWorldParkedBody(std::uint32_t body) noexcept;
 bool StreamWorldNativeRoute(const float* local) noexcept;
 namespace streamworld::fringe { class Landscape; }
 std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading() noexcept;

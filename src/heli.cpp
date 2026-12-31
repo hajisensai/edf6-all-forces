@@ -62,6 +62,7 @@
 #include "mapcmd.h"
 #include "scopereticle.h"
 #include "map_floor.h"
+#include "streamworld.h"
 #include "body506.h"
 #include "heliaim.h"
 #include "heli_wt.h"
@@ -4668,7 +4669,8 @@ float FloorHit(const float* from,const float* to,float* hit,float* normal) noexc
 float GroundHit(const float* from,const float* to,float* hit,float* normal) noexcept {
     return mapfloor::FixedHit(from,to,
         [](const float* a,const float* b,float* p,float* n,std::uint32_t* body){ return CastRay(a,b,p,false,nullptr,kMapLayer,n,body); },
-        &BodyKind,hit,normal);
+        [](std::uint32_t id) noexcept {return StreamWorldParkedBody(id) ? mapfloor::Body::moving : BodyKind(id);},
+        hit,normal);
 }
 }  // namespace
 void LearnMapNormals(const float* standing) noexcept {

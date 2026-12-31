@@ -80,6 +80,7 @@
 #include "memory.h"
 #include "online_authority.h"
 #include "playarea.h"
+#include "streamworld.h"
 #include "sazabi_sound.h"
 #include "sazabi.h"
 #include "seat_turret.h"
@@ -1043,6 +1044,7 @@ underground::Sample SampleUnderground(const unsigned char* obj,bool isHuman,ULON
     underground::Sample s{};
     const float* p=reinterpret_cast<const float*>(obj+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return s;
+    if(!StreamWorldRouteReady(p))return s;   // an unpublished floor cannot rule out a bridge or a cave
     s.object=obj;
     s.pos[0]=p[0];s.pos[1]=p[1];s.pos[2]=p[2];
     s.valid=true;
