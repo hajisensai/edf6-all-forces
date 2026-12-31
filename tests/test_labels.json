@@ -2249,6 +2249,16 @@
    ],
    "scripts": []
   },
+  "crowd_pose": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "cull_queue": {
    "labels": [
     "plugin-core",
@@ -11988,6 +11998,25 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "step_ab": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "step_ab_report": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/step_ab_report_test.py"
+   ]
   },
   "step_fresh": {
    "labels": [

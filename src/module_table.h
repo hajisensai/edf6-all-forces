@@ -98,6 +98,8 @@
 #include "havok_mt.h"
 #include "texture_pool.h"
 #include "object_update_mt.h"
+#include "crowd_pose.h"
+#include "step_ab.h"
 #include "scene_pool.h"
 #include "floatgun.h"
 #include "firstperson.h"
@@ -259,6 +261,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
     M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
+    M(kCrowdPose,"crowd pose",nullptr) \
     M(kNanWriter,"nan writer",kLoadOnly) \
     M(kClingHitGuard,"cling hit guard",kLoadOnly) \
     M(kScenePool,"scene pool",kLoadOnly) \
@@ -546,6 +549,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
+    {IP::kFeatures,Id::kCrowdPose,&Install<&crowdpose::Install>},
     {IP::kFeatures,Id::kNanWriter,&Install<&nanwatch::InstallNanWriter>},   // Debug=1: the 14 callers of the body place write checked for NaN (nan_watch.h, #148)
     {IP::kFeatures,Id::kClingHitGuard,&Install<&clinghit::InstallClingHitGuard>},   // the Cling controller takes no ground hit with a NaN point / normal (cling_hit.h, #148)
     {IP::kFeatures,Id::kScenePool,&Install<&InstallScenePool>},   // the stock xgs job pool's batches on the plugin's pool (ini ScenePool; scene_pool.cpp)
@@ -665,6 +669,7 @@ constexpr ResetEntry kResets[]={
     {RP::kReleaseHolds,Id::kEnemyControlNativePvp,[]() noexcept {
         if(!EnemyControlNativePvpReset())Log("ENEMY CONTROL pending native ownership restore retained across mission reset");}},
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
+    {RP::kMissionState,Id::kCrowdPose,&Call<&stepab::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
