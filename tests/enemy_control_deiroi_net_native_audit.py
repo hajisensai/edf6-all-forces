@@ -306,7 +306,7 @@ def run(path: Path) -> None:
     main_set = compact_main.rfind("Fn<MainSetFn>(0x3211C0)(machine,callback,data);")
     main_push = compact_main.find("Push(*stream,event);")
     check(0 <= main_set < main_push and
-          "if(!stream->authority||stream->offline||!Current(stream->root)||stream->faulted)return;" in compact_main,
+          "if(!stream->authority||stream->offline||!Current(stream->root)||stream->faulted)__leave;" in compact_main,
           "authority queues only after the original main state setter; dead cleanup remains native")
     main_network = re.search(r"bool __fastcall MainNetwork\([^\n]+\)\s*\{(.*?)\n\}", text, re.S)
     check(main_network is not None, "root-main network-active wrapper is present")

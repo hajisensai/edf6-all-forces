@@ -284,11 +284,11 @@ void Received(unsigned char* v,const void* block,std::size_t size) noexcept {
         AcquireSRWLockExclusive(&lock);
         __try {
             Vehicle* const x=Take(v,GameMs());
-            if(!x)return;
+            if(!x)__leave;
             auto* const gate=gates.For({x->ref.obj,x->ref.ctrl,0},[](const void* obj,const void* ctrl) noexcept {
                 return Readable(obj,kSelfCtrl+8) && ObjRef{obj,ctrl}.Is(obj);
             });
-            if(!gate || !gate->Admit(s.head,true,false,-1))return;
+            if(!gate || !gate->Admit(s.head,true,false,-1))__leave;
             const ULONGLONG now=GameMs();
             for(int n=0;n<kMostTurrets;++n) {
                 if(!(s.trained&(1u<<n)))continue;
@@ -346,7 +346,7 @@ void SeatTurretsPose(unsigned char* v) noexcept {
         AcquireSRWLockExclusive(&lock);
         __try {
             Vehicle* const x=Find(v);
-            if(!x || x->bones!=At<const void*>(v+kModelInst506,kInstBones506))return;   // the frame rigs it again first
+            if(!x || x->bones!=At<const void*>(v+kModelInst506,kInstBones506))__leave;   // the frame rigs it again first
             for(int n=0;n<x->count;++n) {
                 Turret& t=x->t[n];
                 float yaw[16],gun[16];

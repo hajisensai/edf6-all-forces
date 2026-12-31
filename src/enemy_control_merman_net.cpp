@@ -426,46 +426,46 @@ void BeamStep(void* bullet,void* dt) {
         // A closing role must not revive an old untracked beam. Native stop
         // and tail retraction still execute through the real consumer.
         if(Readable(bullet,0xC38,true))crew::Put<unsigned>(bullet,0xC34,At<unsigned>(bullet,0xC34)&~0x2000u);
-        InvokeOriginalNativeBeamStep(bullet,dt);return;
+        InvokeOriginalNativeBeamStep(bullet,dt);__leave;
     }
-    if(!BeamCurrent(*b) || b->stepping){s->faulted=true;return;}
-    if(b->stopped){InvokeOriginalNativeBeamStep(bullet,dt);return;}
-    if(b->ref.object[0x18]&4u){if(s->authority)ScanBeams(*s);else s->faulted=true;return;}
+    if(!BeamCurrent(*b) || b->stepping){s->faulted=true;__leave;}
+    if(b->stopped){InvokeOriginalNativeBeamStep(bullet,dt);__leave;}
+    if(b->ref.object[0x18]&4u){if(s->authority)ScanBeams(*s);else s->faulted=true;__leave;}
     b->stepping=true;
     __try {
         const auto before=At<unsigned>(bullet,0xC34);
         const bool wanted=s->waitingHeld && s->waiting.spawn==b->spawn;
         const bool stop=s->aborting || (s->authority && (s->quiescing || s->faulted)) || (!s->authority && wanted && s->waiting.kind==EventKind::stop);
         float input[16]{},output[16]{};bool consumed=false;
-        if(At<unsigned>(bullet,0xC30)!=1){s->faulted=true;return;}if(before&0x4000u){if(s->authority || s->aborting){if(s->aborting || QueueBeam(*s,*b,EventKind::stop))b->stopped=true;}else s->faulted=true;InvokeOriginalNativeBeamStep(bullet,dt);return;}if((before&1u) && !stop){if(!s->authority)s->faulted=true;InvokeOriginalNativeBeamStep(bullet,dt);return;}
+        if(At<unsigned>(bullet,0xC30)!=1){s->faulted=true;__leave;}if(before&0x4000u){if(s->authority || s->aborting){if(s->aborting || QueueBeam(*s,*b,EventKind::stop))b->stopped=true;}else s->faulted=true;InvokeOriginalNativeBeamStep(bullet,dt);__leave;}if((before&1u) && !stop){if(!s->authority)s->faulted=true;InvokeOriginalNativeBeamStep(bullet,dt);__leave;}
         if(stop)crew::Put<unsigned>(bullet,0xC34,before&~0x2000u);
         else if(!s->authority) {
             auto* matrix=At<float*>(bullet,0xB20);auto* muzzle=Muzzle(s->parts[b->part],b->muzzle);
-            if(!muzzle || !b->detached || matrix!=b->persistent || !Readable(matrix,64,true)){s->faulted=true;return;}
+            if(!muzzle || !b->detached || matrix!=b->persistent || !Readable(matrix,64,true)){s->faulted=true;__leave;}
             const auto* accepted=wanted && s->waiting.kind==EventKind::refresh ? s->waiting.sample.muzzleMatrix : b->input;
-            std::memcpy(matrix,accepted,64);if(!RefreshAccepted(bullet)){s->faulted=true;return;}
+            std::memcpy(matrix,accepted,64);if(!RefreshAccepted(bullet)){s->faulted=true;__leave;}
         }
         const auto flags=At<unsigned>(bullet,0xC34);
         consumed=!stop && !(flags&1u) && (flags&0x6000u)==0x2000u && ConsumerGate(bullet) && MatrixAt(At<const void*>(bullet,0xB20),input);
         InvokeOriginalNativeBeamStep(bullet,dt);
         const auto after=At<unsigned>(bullet,0xC34);
-        if(after&0x4000u) {if(b->stopped)return;
+        if(after&0x4000u) {if(b->stopped)__leave;
             if(s->authority || s->aborting) {
-                if(!s->aborting && !QueueBeam(*s,*b,EventKind::stop))return;b->stopped=true;
+                if(!s->aborting && !QueueBeam(*s,*b,EventKind::stop))__leave;b->stopped=true;
             } else if(wanted && s->waiting.kind==EventKind::stop && stop) {b->stopped=true;s->waitingReady=true;}
             else s->faulted=true;
-            return;
+            __leave;
         }
-        if(stop){s->faulted=true;return;}
-        if(!consumed || !MatrixAt(At<const void*>(bullet,0xD30),output))return;
+        if(stop){s->faulted=true;__leave;}
+        if(!consumed || !MatrixAt(At<const void*>(bullet,0xD30),output))__leave;
         if(s->authority) {
-            if(!b->ready){s->faulted=true;return;}
+            if(!b->ready){s->faulted=true;__leave;}
             if(!b->published || std::memcmp(input,b->input,64) || std::memcmp(output,b->output,64)) {
-                if(!QueueBeam(*s,*b,EventKind::refresh,input,output))return;b->published=true;
+                if(!QueueBeam(*s,*b,EventKind::refresh,input,output))__leave;b->published=true;
             }
             std::memcpy(b->input,input,64);std::memcpy(b->output,output,64);
         } else if(wanted && s->waiting.kind==EventKind::refresh) {
-            if(std::memcmp(output,s->waiting.sample.matrix,64)){s->faulted=true;return;}
+            if(std::memcmp(output,s->waiting.sample.matrix,64)){s->faulted=true;__leave;}
             std::memcpy(b->input,input,64);std::memcpy(b->output,output,64);s->waitingReady=true;
         }
     } __finally {b->stepping=false;}
@@ -618,16 +618,17 @@ Result ContinuePendingPost(Stream& s) {
     if(!Parts(s))return Result::pending;
     const auto& e=s.postEvent;auto& p=s.parts[e.part];auto* muzzle=Muzzle(p,e.muzzle);
     if(!PostReady(p,muzzle,e) || !IdDestinationReady(e.id))return Result::pending;
-    bool linked=false,completed=false;
+    bool linked=false,completed=false;Result result=Result::failed;
     __try {
-        if(!Post(s,e,s.postBullet.object,s.postNode,&linked)){s.faulted=true;return Result::failed;}
-        s.postCommitted=true;if(!FinishPostReference(s,false)){s.faulted=true;return Result::failed;}
+        if(!Post(s,e,s.postBullet.object,s.postNode,&linked)){s.faulted=true;__leave;}
+        s.postCommitted=true;if(!FinishPostReference(s,false)){s.faulted=true;__leave;}
         s.receipts[e.serial%kQueued]={e.serial,s.postHash};s.applied=e.serial;
-        s.postPending=false;s.postEvent={};s.postHash=0;completed=true;return Result::applied;
+        s.postPending=false;s.postEvent={};s.postHash=0;completed=true;result=Result::applied;
     } __finally {
         if(linked)s.postNode=nullptr;
         if(!completed && s.postHeld)FinishPostReference(s,true);
     }
+    return result;
 }
 Result Apply(const NativeLease& l,const void* bytes,std::size_t size) noexcept {
     __try {
@@ -637,7 +638,8 @@ Result Apply(const NativeLease& l,const void* bytes,std::size_t size) noexcept {
         if(e.serial<=s->applied){const auto& r=s->receipts[e.serial%kQueued];return r.serial==e.serial && r.hash==hash ? Result::applied : Result::failed;}
         if(s->postPending) {
             if(e.serial!=s->postEvent.serial || hash!=s->postHash)return Result::failed;
-            s->executing=true;__try {return ContinuePendingPost(*s);}__finally {s->executing=false;}
+            Result posted=Result::failed;s->executing=true;__try {posted=ContinuePendingPost(*s);}__finally {s->executing=false;}
+            return posted;
         }
         if(!NativeProjectileJournalEmpty(s->journal) || s->postHeld || s->postNode)return Result::failed;
         if(e.serial!=s->applied+1)return Result::failed;if(e.kind!=EventKind::birth){const auto result=ApplyBeam(*s,e,hash);if(result==Result::failed)s->faulted=true;return result;}
@@ -647,19 +649,20 @@ Result Apply(const NativeLease& l,const void* bytes,std::size_t size) noexcept {
             reinterpret_cast<float*>(muzzle+0x70),e.sample))return Result::pending;
         // Reserve the native weak-list node before any factory mutation.
         auto* node=Fn<void*(__fastcall*)(std::size_t)>(0x12D85B0)(0x20);if(!node)return Result::pending;
-        s->postPending=true;s->postEvent=e;s->postHash=hash;s->postNode=node;s->executing=true;
+        s->postPending=true;s->postEvent=e;s->postHash=hash;s->postNode=node;s->executing=true;Result result=Result::failed;
         __try {
             const auto outcome=ReplayNativeProjectileOutcomeInPlace(s->journal,l,At<void*>(p.battery.object,0x2F0),p.battery.object+0x300,reinterpret_cast<float*>(muzzle+0x70),e.sample);
-            auto* bullet=static_cast<unsigned char*>(outcome.created);if(!bullet){s->faulted=true;return Result::failed;}
+            auto* bullet=static_cast<unsigned char*>(outcome.created);if(!bullet){s->faulted=true;__leave;}
             // Native creation is irreversible even when descriptor cleanup is
             // pending. Own and detach a persistent beam before that result can
             // be hidden behind the cleanup gate or the battery can be released.
-            if(!Readable(bullet,0x38)){s->faulted=s->cleanupUncertain=true;return Result::failed;}
+            if(!Readable(bullet,0x38)){s->faulted=s->cleanupUncertain=true;__leave;}
             s->postBullet={bullet,At<unsigned char*>(bullet,0x30)};s->postHeld=Pin(s->postBullet);
-            if(!s->postHeld || !TrackBeam(*s,e,s->postBullet)){s->faulted=s->cleanupUncertain=true;return Result::failed;}
-            if(!outcome.cleanupComplete){if(s->journal.uncertain){s->faulted=true;return Result::failed;}return Result::pending;}
-            return ContinuePendingPost(*s);
+            if(!s->postHeld || !TrackBeam(*s,e,s->postBullet)){s->faulted=s->cleanupUncertain=true;__leave;}
+            if(!outcome.cleanupComplete){if(s->journal.uncertain){s->faulted=true;__leave;}result=Result::pending;__leave;}
+            result=ContinuePendingPost(*s);
         } __finally {s->executing=false;}
+        return result;
     } __except(EXCEPTION_EXECUTE_HANDLER){if(auto* s=Find(l))s->faulted=true;return Result::failed;}
 }
 bool Quiesce(const NativeLease& l) noexcept {if(auto* s=Find(l)){s->quiescing=true;ScanBeams(*s);}return true;}

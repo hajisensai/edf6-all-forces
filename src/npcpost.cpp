@@ -374,15 +374,15 @@ bool EnsureMechAimShapes(unsigned char* v) noexcept {
       __try {
         ifcmodel::Find find{L"begaruta_aiming_shape",-1};
         ifcmodel::Visitor(image,ifcmodel::kVariantFind,root)(v+0x100,&find);
-        if(find.index<0)return absent(); // an older Begaruta really has no locator declaration
+        if(find.index<0){ready=absent();__leave;} // an older Begaruta really has no locator declaration
         ifcmodel::Get get{&value,find.index};
         ifcmodel::Visitor(image,ifcmodel::kVariantGet,root)(v+0x100,&get);
-        if(value.tag>=ifcmodel::kVariantAlternatives)return false;
+        if(value.tag>=ifcmodel::kVariantAlternatives)__leave;
         unsigned char type=0;
         ifcmodel::Visitor(image,0x17A1CE0,value.tag)(&value,&type);
         std::int32_t count=1;
         if(type==3)ifcmodel::Visitor(image,0x179EEF0,value.tag)(&value,&count);
-        if(count<=0 || count>static_cast<std::int32_t>(edf::kMaxSeats))return false;
+        if(count<=0 || count>static_cast<std::int32_t>(edf::kMaxSeats))__leave;
         MechShape staged[edf::kMaxSeats]{};
         for(std::int32_t i=0;i<count;++i) {
             const MechVariant* entry=&value;
@@ -392,15 +392,15 @@ bool EnsureMechAimShapes(unsigned char* v) noexcept {
                 ifcmodel::Visitor(image,ifcmodel::kVariantGet,value.tag)(&value,&pick);
                 entry=&child;
             }
-            if(!ResolveMechShape(v,*entry,staged+i))return false;
+            if(!ResolveMechShape(v,*entry,staged+i))__leave;
         }
         MechShape* data=nullptr;std::size_t previous=0;
-        if(!MechShapeVector(v,&data,&previous))return false;
-        if(previous==static_cast<std::size_t>(count) && !std::memcmp(data,staged,sizeof(MechShape)*count))return true;
+        if(!MechShapeVector(v,&data,&previous))__leave;
+        if(previous==static_cast<std::size_t>(count) && !std::memcmp(data,staged,sizeof(MechShape)*count)){ready=true;__leave;}
         if(previous!=static_cast<std::size_t>(count)) {
             using ResizeFn=void(__fastcall*)(void*,std::size_t);
             reinterpret_cast<ResizeFn>(image+kMechResizeShapes)(v+kMechAimShapes,static_cast<std::size_t>(count));
-            if(!MechShapeVector(v,&data,&previous) || previous!=static_cast<std::size_t>(count))return false;
+            if(!MechShapeVector(v,&data,&previous) || previous!=static_cast<std::size_t>(count))__leave;
         }
         std::memcpy(data,staged,sizeof(MechShape)*count);ready=true;
       } __finally {ReleaseMechVariant(child);ReleaseMechVariant(value);}
