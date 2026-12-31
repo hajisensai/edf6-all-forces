@@ -3067,6 +3067,7 @@ target_compile_options(allclass_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks allclass_test)
 add_test(NAME allclass COMMAND allclass_test)
 add_test(NAME allclass_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" allclass_guard)
+add_test(NAME bullet_step_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" bullet_step_guard)
 add_test(NAME allclass_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/allclass_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(allclass_native PROPERTIES SKIP_RETURN_CODE 77)
 # CRI File System's loader pool (src/fsbudget.cpp; docs/re/cri-fs-loaders-re.md): the init sites, the config field and the
