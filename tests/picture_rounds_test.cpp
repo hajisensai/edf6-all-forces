@@ -191,8 +191,16 @@ void Invalid() {
     CHECK(!frame.Bind(Time(1,1),&m,1,[](const void*,std::size_t) noexcept {return false;},true));
     m.bytes--;CHECK(!frame.Bind(Time(1,1),&m,1,OK,true));m.bytes++;
     Put(s.Header(1)+0x158,static_cast<const void*>(nullptr));
-    CHECK(!frame.Bind(Time(1,1),&m,1,OK,true) && frame.Stats().skipped==1);
-    s.SetStrip(1,4097);CHECK(!frame.Bind(Time(1,1),&m,1,OK,true));
+    CHECK(frame.Bind(Time(1,1),&m,1,OK,true) && frame.Stats().skipped==2);
+    CHECK(!frame.HasReceivers() && frame.Draw(1,.5f) && !s.Shadow(frame,1));
+    CHECK(frame.Stats().sampled==0);frame.Restore(1);
+    Shot other(beam);
+    s.SetStrip(1,4097);
+    Input mixed[]={m,other.Make(12)};
+    CHECK(frame.Bind(Time(2,2),mixed,2,OK,true) && frame.HasReceivers());
+    CHECK(frame.Draw(2,.5f) && !s.Shadow(frame,2) && other.Shadow(frame,2));
+    CHECK(frame.Stats().skipped==2 && frame.Stats().strips==2 && !frame.Stats().sampled);
+    frame.Restore(2);frame.Reset();
     s.SetStrip(1,4096);CHECK(frame.Bind(Time(1,1),&m,1,OK,true));frame.Restore(1);
     s.SetStrip(0,1);s.SetStrip(1,0);
     CHECK(frame.Bind(Time(2,2),&m,1,OK,true));frame.Restore(2);

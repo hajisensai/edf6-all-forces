@@ -177,16 +177,25 @@ bool Frame::Append(const Input& source,const Clock& time,Readable read,bool audi
     b.begin=start;
     storage_.resize(start+k->extent-f.first);
     FieldsOf(At(start),obj,*k);
-    for(unsigned j=0;j<2 && f.strips[j];++j) {
-        ++counts_.strips;
+    const unsigned strips=unsigned(f.strips[0]!=0)+unsigned(f.strips[1]!=0);
+    const unsigned samples=counts_.sampled;
+    counts_.strips+=strips;
+    // One receiver can own a pair of strips and a cap. If either live
+    // descriptor is invalid, leave that *entire receiver* with the game.
+    // Nothing from the rejected body or its first strip may be published.
+    const auto omit=[&]() {
+        storage_.resize(start);counts_.sampled=samples;
+        counts_.skipped+=strips;
+        return true;
+    };
+    for(unsigned j=0;j<strips;++j) {
         const auto* base=obj+f.strips[j];
         const auto n=Read<std::uint64_t>(base+0x168);
         if(!n)continue;
         const auto* points=Read<const Byte*>(base+0x158);
         const auto capacity=Read<std::uint64_t>(base+0x160);
-        if(!points || n>capacity || n>kMaxPoints || !read(points,std::size_t(n)*kPointBytes)) {
-            ++counts_.skipped;return false;
-        }
+        if(!points || n>capacity || n>kMaxPoints || !read(points,std::size_t(n)*kPointBytes))
+            return omit();
         auto& s=b.strips[j];s.begin=storage_.size();s.count=static_cast<unsigned>(n);
         const std::size_t bytes=std::size_t(n)*kPointBytes;
         storage_.resize(s.begin+bytes);
@@ -196,7 +205,7 @@ bool Frame::Append(const Input& source,const Clock& time,Readable read,bool audi
         }
         for(unsigned i=0;i<2 && i<s.count;++i) {
             s.kept[i]=Read<Point>(points+MovingEnd(s.count,false,i)*kPointBytes);
-            if(!Finite(s.kept[i])){++counts_.skipped;return false;}
+            if(!Finite(s.kept[i]))return omit();
         }
     }
     Match(p,b,time);

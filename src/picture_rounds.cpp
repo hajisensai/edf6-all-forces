@@ -256,7 +256,7 @@ void DrawRounds(float alpha) noexcept {
         Refuse("round publication");return;
     }
     s.pending=true;
-    published.store(s.frame.Stats().seen ? s.epoch : 0u,std::memory_order_release);
+    published.store(s.frame.HasReceivers() ? s.epoch : 0u,std::memory_order_release);
 }
 bool RoundsPublished(std::uint32_t epoch) noexcept {
     return epoch && published.load(std::memory_order_acquire)==epoch && Epoch()==epoch;
