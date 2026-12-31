@@ -10,11 +10,12 @@ int Edf41RoboBody(const void* object) noexcept;
 namespace crew::perfbodies {
 using edf::At;
 // BodyToObject property zero, read in the current observation only.
-inline const unsigned char* CollisionOwner(const unsigned char* world,unsigned index) noexcept {
+inline const unsigned char* CollisionOwner(const unsigned char* world,unsigned index,ProbeBudget* budget=nullptr) noexcept {
     const auto* slots=At<const unsigned char*>(world,0xD8);
     const auto mask=At<unsigned>(world,0xE4);
     if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return nullptr;
     for(unsigned i=0;i<=mask;++i) {
+        if(budget && !budget->Take())return nullptr;
         const auto* slot=slots+i*16;
         const auto key=At<unsigned short>(slot,0);
         if(key==0xFFFFu)return nullptr;
@@ -42,13 +43,16 @@ struct Owner {
 struct Owners {
     unsigned slots[4096],used;
     bool overflow;
+    ProbeBudget probes;
     Owner rows[kOther+1];
     unsigned byIndex[32768];
 
     unsigned Find(const unsigned char* object) noexcept {
         if(!object)return 0;
         unsigned slot=static_cast<unsigned>((reinterpret_cast<std::uintptr_t>(object)>>4)*2654435761u)>>20;
-        while(slots[slot]) {
+        for(;;) {
+            if(!probes.Take())return kOther;
+            if(!slots[slot])break;
             if(rows[slots[slot]].object==object)return slots[slot];
             slot=(slot+1)&4095u;
         }
@@ -56,12 +60,18 @@ struct Owners {
         rows[++used].object=object;
         return slots[slot]=used;
     }
+    unsigned Resolve(const unsigned char* world,unsigned index) noexcept {
+        if(!probes.left)return kOther;
+        const auto* object=CollisionOwner(world,index,&probes);
+        return !object && !probes.left ? kOther : Find(object);
+    }
     void Clear() noexcept {
         std::fill_n(slots,4096,0u);
         std::fill_n(rows,used+1,Owner{});
         rows[kOther]={};
         used=0;
         overflow=false;
+        probes={};
     }
 };
 
@@ -131,7 +141,7 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
         }
         body.reach=Distance(b,playerPos);
         body.quality=b[0x89];
-        body.owner=owners.Find(CollisionOwner(world,i));
+        body.owner=owners.Resolve(world,i);
         auto& row=owners.rows[body.owner];
         if(!row.counts.bodies || (body.active && !row.counts.active))row.quality=body.quality;
         ++row.counts.bodies;
@@ -163,6 +173,7 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
 inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,Caches& out) noexcept {
     out={};
     declared=-1;
+    if(!owners.probes.left){out.cut=true;return false;}
     const auto* manager=At<const unsigned char*>(world,0x510);
     if(!manager)return false;
     const auto* stream=manager+0x20;
@@ -180,7 +191,7 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
     const auto owner=[&](unsigned i) {
         // Oversized worlds and rows skipped by the motion census still have a property slot.
         return static_cast<std::uint16_t>(i<32768 && owners.byIndex[i]!=~0u ?
-            owners.byIndex[i] : owners.Find(CollisionOwner(world,i)));
+            owners.byIndex[i] : owners.Resolve(world,i));
     };
     for(int i=0;i<n && !out.cut;++i) {
         const auto* block=blocks[i];
@@ -201,6 +212,7 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
                 auto& e=entries[used++];
                 e={owner(x),owner(y),static_cast<std::uint8_t>(bodies[x*0xB0+0x8C]&31u),
                                      static_cast<std::uint8_t>(bodies[y*0xB0+0x8C]&31u)};
+                if(!owners.probes.left){out.cut=true;return false;}
                 if(e.a>e.b){std::swap(e.a,e.b);std::swap(e.layerA,e.layerB);}
             }
             if(++out.walked==kBurstVisits){out.cut=true;break;}

@@ -110,6 +110,11 @@ void CheckClock() {
     AfterStep({});
 }
 
+void Sweep(Body* bodies,unsigned count,Overlaps& out) {
+    ProbeBudget budget;
+    Sweep(bodies,count,out,budget);
+}
+
 void CheckTally() {
     Tally got{};
     for(unsigned i=0;i<200;++i) {
@@ -269,6 +274,46 @@ void CheckLimits() {
     CHECK(out.cut);
     CHECK(out.total==1024);
     CHECK(out.visits<=kBurstVisits);
+}
+
+void CheckProbes() {
+    // 1024 different pairs with the same home slot, then repeated hits at the
+    // far end of the chain, well below the separate candidate limit.
+    std::vector<Body> boxes;
+    const auto add=[&](unsigned owner,unsigned group) {
+        Body b{};
+        b.index=static_cast<unsigned>(boxes.size());
+        b.boxed=b.active=true;
+        b.lo[0]=b.hi[0]=static_cast<float>(group);
+        b.owner=owner;
+        boxes.push_back(b);
+    };
+    unsigned groups=0;
+    for(unsigned a=1;a<kOwners && groups<1024;++a)
+        for(unsigned b=a+1;b<=kOwners && groups<1024;++b) {
+            if(((a*0x9E3779B1u)^(b*0x85EBCA77u))>>22)continue;
+            add(a,groups);add(b,groups);
+            if(++groups==1024)
+                for(unsigned n=0;n<2000;++n){add(a,groups+n);add(b,groups+n);}
+        }
+    CHECK(groups==1024);
+    static Owners table{};
+    CHECK(table.Find(reinterpret_cast<const unsigned char*>(&table))==1);
+    CHECK(table.probes.left==1999999);
+    Overlaps hits{};
+    Sweep(boxes.data(),static_cast<unsigned>(boxes.size()),hits,table.probes);
+    CHECK(hits.cut && !table.probes.left);
+    CHECK(hits.visits==1024+(1999999-1024*1025/2)/1024+1);
+    CHECK(hits.total+1==hits.visits);
+    CHECK(hits.pairs[0].overlaps==1+(1999999-1024*1025/2)/1024);
+    Caches caches{};
+    int declared=0;
+    CHECK(!WalkCaches(nullptr,table,declared,caches) && caches.cut && !caches.walked);
+    table.Clear();
+    CHECK(table.probes.left==2000000);
+    table.probes.left=1;
+    Sweep(boxes.data(),4,hits,table.probes);
+    CHECK(hits.cut && !table.probes.left && hits.visits==1 && hits.total==1);
 }
 
 void CheckWatch() {
@@ -545,6 +590,7 @@ int main() {
     CheckTally();
     CheckSweep();
     CheckLimits();
+    CheckProbes();
     CheckWatch();
     CheckWatchGaps();
     CheckGroups();

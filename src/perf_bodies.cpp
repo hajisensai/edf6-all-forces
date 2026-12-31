@@ -36,7 +36,7 @@ struct Sample {
     ClassRow classes[kClasses+1];
     unsigned used;
     double ms;
-    bool pending,player;
+    bool pending,player,cut;
 };
 
 Owners owners{};
@@ -106,6 +106,7 @@ bool ReadCaches(const unsigned char* world,Caches& out) noexcept {
     static bool refused=false;
     int total;
     if(WalkCaches(world,owners,total,out))return true;
+    if(out.cut)return false;  // exhausted the snapshot budget, not a failed layout check
     if(!refused) {
         refused=true;
         Log("PERF BURST CACHES refused total=%d walked=%u strangers=%u",total,out.walked,out.strangers);
@@ -179,11 +180,12 @@ void Observe(const StepCost& cost) noexcept {
     Group();
     if(burst) {
         Overlaps hits{};
-        Sweep(boxes,sample.tally.broadphase,hits);
+        Sweep(boxes,sample.tally.broadphase,hits,owners.probes);
         Caches caches{};
         ReadCaches(world,caches);
         Burst(shot,base,cost,hits,caches);
     }
+    sample.cut=owners.overflow || !owners.probes.left;
     owners.Clear();
     QueryPerformanceCounter(&end);
     sample.ms=1000.*static_cast<double>(end.QuadPart-start.QuadPart)/static_cast<double>(freq.QuadPart);
@@ -208,10 +210,10 @@ void Report() noexcept {
     sample.pending=false;
     const auto& t=sample.tally;
     Log("PERF BODIES total=%u broad=%u fixed=%u key=%u moving=%u active=%u/%u/%u still=%u/%u/%u "
-        "reach=%u/%u/%u/%u stillreach=%u/%u/%u/%u census_ms=%.3f player=%d",
+        "reach=%u/%u/%u/%u stillreach=%u/%u/%u/%u census_ms=%.3f player=%d cut=%d",
         t.total,t.broadphase,t.kinds[0],t.kinds[1],t.kinds[2],t.active[0],t.active[1],t.active[2],
         t.stillActive[0],t.stillActive[1],t.stillActive[2],t.activeReach[0],t.activeReach[1],t.activeReach[2],
-        t.activeReach[3],t.stillReach[0],t.stillReach[1],t.stillReach[2],t.stillReach[3],sample.ms,sample.player ? 1 : 0);
+        t.activeReach[3],t.stillReach[0],t.stillReach[1],t.stillReach[2],t.stillReach[3],sample.ms,sample.player ? 1 : 0,sample.cut ? 1 : 0);
     char quality[256]{};
     std::size_t used=0;
     for(unsigned q=0;q<16;++q)if(t.quality[q])

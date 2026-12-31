@@ -8,6 +8,17 @@ enum class Reach : unsigned char { near100,near300,near800,beyond,count };
 constexpr float kStillLinear=0.1f,kStillAngular=0.1f;
 constexpr unsigned kOwners=2048,kClasses=128,kBurstOwners=12,kBurstPairs=8,kBurstBodies=8192,kBurstVisits=2000000;
 constexpr unsigned kOther=kOwners+1;
+constexpr unsigned kBurstProbes=2000000;
+
+// One allowance per snapshot, including unsuccessful slots and repeated hits.
+struct ProbeBudget {
+    unsigned left=kBurstProbes;
+    bool Take() noexcept {
+        if(!left)return false;
+        --left;
+        return true;
+    }
+};
 
 struct Body {
     std::uint32_t index,owner;
@@ -93,12 +104,13 @@ inline void Rank(T (&best)[N],T value) noexcept {
 }
 
 // Zero is a real owner, so only the count can denote an unused slot.
-inline bool AddPair(Pair (&table)[1024],const Body& x,const Body& y) noexcept {
+inline bool AddPair(Pair (&table)[1024],const Body& x,const Body& y,ProbeBudget& budget) noexcept {
     const auto& left=x.owner<y.owner ? x : y;
     const auto& right=x.owner<y.owner ? y : x;
     const unsigned a=left.owner,b=right.owner;
     unsigned slot=((a*0x9E3779B1u)^(b*0x85EBCA77u))>>22;
     for(unsigned n=0;n<1024;++n,slot=(slot+1)&1023u) {
+        if(!budget.Take())return false;
         auto& p=table[slot];
         if(p.overlaps && (p.a!=a || p.b!=b))continue;
         p.a=a;p.b=b;
@@ -122,7 +134,7 @@ inline unsigned Root(Body* bodies,unsigned i) noexcept {
     return i;
 }
 
-inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
+inline void Sweep(Body* bodies,unsigned count,Overlaps& out,ProbeBudget& budget) noexcept {
     out={};
     if(count>kBurstBodies){count=kBurstBodies;out.cut=true;}
     Crowd owners[kOther+1]{};
@@ -145,10 +157,11 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
         bodies[i].size=1;
     }
     // Bound even rejected candidates: long, thin boxes can share the entire X interval.
-    bool stop=false;
+    bool stop=!budget.left;
+    if(stop)out.cut=true;
     for(unsigned i=0;i<out.bodies && !stop;++i) {
         const auto& a=bodies[i];
-        for(unsigned j=i+1;j<out.bodies;++j) {
+        for(unsigned j=i+1;j<out.bodies && !stop;++j) {
             const auto& b=bodies[j];
             if(b.lo[0]>a.hi[0])break;
             if(out.visits==kBurstVisits){out.cut=stop=true;break;}
@@ -160,7 +173,8 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
                 if(a.owner==kOther)++out.unknownSelf;
                 else ++owners[a.owner].self;
             } else {
-                if(!AddPair(table,a,b)){out.cut=stop=true;break;}
+                if(!AddPair(table,a,b,budget)){out.cut=stop=true;break;}
+                if(!budget.left)out.cut=stop=true;
                 ++owners[b.owner].overlaps;
             }
             ++owners[a.owner].overlaps;
