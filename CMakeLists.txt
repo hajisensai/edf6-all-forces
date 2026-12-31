@@ -276,7 +276,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/runeblade.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_melee.cpp)
 # 整备界面武器页的游戏侧（src/weapon_equip.h，docs/re/weapon-select-re.md）：读表 / 持有 / 上限，写一个槽。
 target_sources(EDF6VehicleCrew PRIVATE src/weapon_equip.cpp src/mission_armor_floor.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp src/render_arrays.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp src/render_arrays.cpp src/frame_seam.cpp)
 # The measurement probes (src/perf_probe.h: frame anchor, SLOW FRAME, the frame split, Present, the online channels).
 target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/perf_standard.cpp src/nan_watch.cpp src/cling_hit.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/perf_bodies.cpp)
@@ -1695,6 +1695,7 @@ add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}
 # the native DLL are, the built-in three-building pack built and every object resolving in its own pack.
 add_test(NAME worldmap_buildings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_buildings.py")
 add_test(NAME streamworld_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_guard.py")
+add_test(NAME streamworld_landing_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" streamworld_landing_guard)
 add_test(NAME streamworld_parked_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" streamworld_parked_guard)
 add_test(NAME sound_async_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" sound_async_guard)
 set_tests_properties(sound_async_guard PROPERTIES TIMEOUT 170)
@@ -2989,6 +2990,12 @@ target_link_libraries(voxel_world_test PRIVATE edf6common)
 target_compile_options(voxel_world_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks voxel_world_test)
 add_test(NAME voxel_world COMMAND voxel_world_test)
+# Streamed terrain publication after the render queue is drained.
+add_executable(render_landing_test EXCLUDE_FROM_ALL tests/render_landing_test.cpp src/frame_seam.cpp)
+target_include_directories(render_landing_test PRIVATE src common)
+target_compile_options(render_landing_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks render_landing_test)
+add_test(NAME render_landing COMMAND render_landing_test)
 # The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/re/streamworld-objects-re.md).
 add_executable(render_arrays_check EXCLUDE_FROM_ALL tools/render_arrays_check.cpp)
 target_compile_options(render_arrays_check PRIVATE /W4 /WX /utf-8 /permissive-)

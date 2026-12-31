@@ -36,6 +36,7 @@ guards!(
     rescue_support_guard,
     seh_finally_guard,
     sound_async_guard,
+    streamworld_landing_guard,
     streamworld_parked_guard,
     streamworld_props_voxel_guard,
     unit_step_guard,

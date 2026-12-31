@@ -100,6 +100,8 @@ int wmain(int argc,wchar_t** argv) {
         std::memcpy(&target,thunk+2,sizeof target);
         return image[site]==0xE8 && thunk[0]==0x48 && thunk[1]==0xB8 && plugintest::OwnerOf(target)==module;
     };
+    Check(owned(0x11A3066),"the game thread's post-fence publication");
+    Has(log,"HOOK frame seam=1");
     Check(owned(0x1199696),"the step's end");
     Check(owned(0x1104131) && owned(0x1144EDC),"skin and material uploads");
     Check(owned(0x11A309B) && owned(0x11E2589),"frame sync and the opaque pass");
