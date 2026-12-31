@@ -311,6 +311,15 @@ def _sampler_window(note: str) -> list[float] | None:
     return None
 
 
+def check_sampler() -> None:
+    """Refuse before a launch when build/rip_sampler.exe is an older one that does not say what window it covered: the
+    whole run would be thrown away at its first window."""
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([SAMPLER, str(os.getpid()), '1', '0', os.path.join(d, 'cpu.txt')], capture_output=True, text=True)
+    if r.returncode or not _sampler_window(r.stderr):
+        raise SystemExit(f'{SAMPLER} is out of date (exit {r.returncode}: {r.stderr.strip()[-200:]}): build the target rip_sampler')
+
+
 def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_gate.Busy | None) -> dict:
     """One stretch of the clean window into the folder `out` made for it, at most `seconds` long, less when the machine gets busy: 'wall' what the
     files cover, 'clean' that up to where the load began (None: nothing whole), the machine's cores."""

@@ -999,6 +999,7 @@ def main():
     # Fail before mounting: a stale build/tools DLL can replace a good
     # installed fleet and strand the benchmark before deployment.
     make_land_battleship.plugin()
+    perfrun.check_sampler()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     game = gamedir.find_or_dev()
