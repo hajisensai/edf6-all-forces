@@ -1533,7 +1533,7 @@ def supports_on_map_rows_are_placeholders() -> None:
                     record_room=lambda game_root: (cw.SAVE_WEAPONS, None)), \
             patched(cw.custom_request_assets, build=lambda r, read: {
                 rel: b'custom' for rel in cw._custom_files(cw.custom_request_names.weapon_id(r.token), r)}), \
-            patched(pw, build=lambda game_root, stock: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
+            patched(pw, build=lambda game_root, stock, *, stock_digest=None: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
             patched(zw, build_sgo=lambda w, template, sub=None: f'sgo {w.id}'.encode(),
                     text_row=lambda template, w, lang: dsgo.Node([w.id, 'zw', dsgo.Node([])])):
         def check_rows(ids: list[str], at: dict[str, int]) -> None:
@@ -9601,7 +9601,6 @@ def weapon_table_fits_the_save() -> None:
     """stack refuses, before building anything, a table its rows would take past the weapon records the game keeps
     (0x800 natively, the plugin's relocation src/weapon_records_logic.h kSlots: the game writes past them for every row
     beyond); a table exactly full is fine. The installer's bound is the plugin's."""
-    import types
     import ported_weapons as pw
     with open(os.path.join(ROOT, 'src', 'weapon_records_logic.h'), encoding='utf-8') as f:
         slots = re.search(r'constexpr std::uint32_t kSlots=(0x[0-9A-Fa-f]+);', f.read())
@@ -9610,10 +9609,10 @@ def weapon_table_fits_the_save() -> None:
     ours = len(cw.plan_rows([]).appended)
     full = [f'OTHER{i}' for i in range(cw.SAVE_WEAPONS - ours + 1)]
 
-    def built(*_a: object) -> None:
+    def built(*_a: object, **_k: object) -> None:
         raise AssertionError('stack built the weapons before refusing the table')
 
-    with patched(cw, load_shared=lambda game_root: types.SimpleNamespace(ids=full)), patched(pw, build=built):
+    with patched(cw, base=lambda game_root, rel: b'', row_ids=lambda table: full), patched(pw, build=built):
         try:
             cw.stack('nowhere')
         except SystemExit as e:
@@ -9736,13 +9735,13 @@ def edf5_weapons_stack_real() -> None:
     # A weapon this machine cannot build (its game missing): the same rows, a placeholder for it.
     real_build = pw.build
 
-    def edf6_only(game_root: str, stock):  # noqa: ANN001, ANN202
-        built, why = real_build(game_root, stock)
+    def edf6_only(game_root: str, stock, *, stock_digest=None):  # noqa: ANN001, ANN202
+        built, why = real_build(game_root, stock, stock_digest=stock_digest)
         cut = {k for k in built if pw.BY_ID[k].source != 'edf6'}
         return {k: v for k, v in built.items() if k not in cut}, {**why, **{k: 'Unavailable: test' for k in cut}}
 
-    def refused(game_root: str, stock):  # noqa: ANN001, ANN202
-        built, why = edf6_only(game_root, stock)
+    def refused(game_root: str, stock, *, stock_digest=None):  # noqa: ANN001, ANN202
+        built, why = edf6_only(game_root, stock, stock_digest=stock_digest)
         return built, {k: v.replace('Unavailable', 'Unsupported') for k, v in why.items()}
 
     with _stock_only_mods(), patched(pw, build=edf6_only):
