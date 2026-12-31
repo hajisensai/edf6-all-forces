@@ -24,7 +24,7 @@ ARITY = {'Draw': 2, 'DrawIndexed': 3, 'DrawInstanced': 4, 'DrawIndexedInstanced'
          'Dispatch': 3, 'DispatchIndirect': 2, 'ExecuteIndirect': 6,
          'DispatchRays': 1, 'DispatchMesh': 3, 'ExecuteCommandList': 2, 'ExecuteCommandLists': 2}
 CALL = re.compile(r'->\s*(' + '|'.join(ARITY) + r')\s*\(')
-MARKER = re.compile(r'\bcoverage::(?:Count|geometry::(?:Original|FieldReference|MeshSubmitted|Submitted))\s*\(')
+MARKER = re.compile(r'\bcoverage::(?:Count|TerrainDraw|geometry::(?:Original|FieldReference|MeshSubmitted|Submitted))\s*\(')
 # Some calls have a single owner outside the command recorder. Keep an explicit
 # index here to make missing owner markers and new, unreviewed code visible.
 OWNERS = {
