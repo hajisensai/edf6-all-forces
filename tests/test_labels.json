@@ -10378,6 +10378,27 @@
    ],
    "scripts": []
   },
+  "radar_dots": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "radar_dots_guard": {
+   "labels": [
+    "guards",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "range_place": {
    "labels": [
     "plugin-core",
@@ -11383,6 +11404,22 @@
     "tests/sedan_build_test.py",
     "tools/terrain_check.py"
    ]
+  },
+  "seh_finally_guard": {
+   "labels": [
+    "autoturret-tools",
+    "guards",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "shader_sgo": {
    "labels": [
@@ -12657,6 +12694,14 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "submit11": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
@@ -15424,6 +15469,13 @@
     "plugin-core",
     "plugin-native",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "walk_order": {
+   "labels": [
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
