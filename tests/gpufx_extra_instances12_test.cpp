@@ -48,8 +48,9 @@ bool BudgetContracts() {
     CHECK(FitImage(imageBudget+1,1)==BudgetFit::evict);
 
     std::uint64_t used=large,sizes[]{1024,large};
-    unsigned evictions=0;
+    unsigned estimates=0,evictions=0;
     std::vector<unsigned> calls;
+    const std::vector<unsigned> once{0,1};
     const std::vector<unsigned> expected{0,1,0,1};
     const auto prepare=[&](unsigned i) {
         calls.push_back(i);
@@ -58,19 +59,24 @@ bool BudgetContracts() {
         if(fit==BudgetFit::evict)return Prepared::full;
         used+=sizes[i];return Prepared::ready;
     };
+    const auto fits=[&]{++estimates;return sizes[0]+sizes[1]<=imageBudget;};
     const auto evict=[&]{++evictions;used=0;};
-    CHECK(PrepareAll(2,prepare,evict));
-    CHECK(evictions==1 && calls==expected && used==large+1024);
-    used=0;sizes[0]=large;evictions=0;calls.clear();
-    CHECK(!PrepareAll(2,prepare,evict));
-    CHECK(evictions==1 && calls==expected);
-    evictions=0;calls.clear();
+    CHECK(PrepareAll(2,prepare,fits,evict));
+    CHECK(estimates==1 && evictions==1 && calls==expected && used==large+1024);
+    used=0;sizes[0]=large;estimates=evictions=0;calls.clear();
+    CHECK(!PrepareAll(2,prepare,fits,evict));
+    CHECK(estimates==1 && !evictions && calls==once);
+    used=0;estimates=0;calls.clear();
+    const auto optimistic=[&]{++estimates;return true;};
+    CHECK(!PrepareAll(2,prepare,optimistic,evict));
+    CHECK(estimates==1 && evictions==1 && calls==expected);
+    estimates=evictions=0;calls.clear();
     const auto fail=[&](unsigned i){calls.push_back(i);return Prepared::failed;};
-    CHECK(!PrepareAll(2,fail,evict));
-    CHECK(!evictions && calls.size()==1 && calls[0]==0);
+    CHECK(!PrepareAll(2,fail,fits,evict));
+    CHECK(!estimates && !evictions && calls.size()==1 && calls[0]==0);
     calls.clear();
-    CHECK(PrepareAll(0,fail,evict));
-    CHECK(!evictions && calls.empty());
+    CHECK(PrepareAll(0,fail,fits,evict));
+    CHECK(!estimates && !evictions && calls.empty());
     return true;
 }
 bool QuadContracts() {

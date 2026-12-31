@@ -162,16 +162,16 @@ constexpr BudgetFit FitImage(std::uint64_t used,std::uint64_t bytes) noexcept {
     return used<=imageBudget && bytes<=imageBudget-used?BudgetFit::fits:BudgetFit::evict;
 }
 enum class Prepared {ready,failed,full};
-// A draw needs all its images at once. When one does not fit, drop the
-// whole generation and prepare this draw again from its first image.
-template<class Prepare,class Evict>
-bool PrepareAll(unsigned count,Prepare&& prepare,Evict&& evict) {
+// Eviction cannot help a draw that exceeds the budget on its own.
+// It would only discard other draws' approvals.
+template<class Prepare,class Fits,class Evict>
+bool PrepareAll(unsigned count,Prepare&& prepare,Fits&& fits,Evict&& evict) {
     for(bool evicted=false;;) {
         bool restart=false;
         for(unsigned i=0;i<count;++i) {
             const Prepared state=prepare(i);
             if(state==Prepared::ready)continue;
-            if(state==Prepared::failed || evicted)return false;
+            if(state==Prepared::failed || evicted || !fits())return false;
             evict();evicted=restart=true;break;
         }
         if(!restart)return true;

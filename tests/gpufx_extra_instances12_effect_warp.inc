@@ -3,8 +3,10 @@
 // bytecode comes from the private pipe, never a checked-in byte array.
 struct QuadFixture : Fixture {
     ComPtr<ID3D11Buffer> records;
+    UINT variant=0;
     bool InitQuad(const Bytes& v,const Bytes& p,UINT mode) {
         CHECK(mode<4);
+        variant=mode;
         const auto& profile=effect::profiles[mode];
         CHECK(Stamp(v.data(),v.size())==profile.vs.id.stamp && Stamp(p.data(),p.size())==profile.ps.id.stamp);
         D3D_FEATURE_LEVEL level{};
@@ -127,27 +129,27 @@ struct QuadFixture : Fixture {
         }
         return true;
     }
+    bool MakeBC3(UINT word,UINT alpha,ID3D11ShaderResourceView** view) {
+        D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=4096;d.MipLevels=13;d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_BC3_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA levels[13]{};
+        std::vector<UINT> blocks[13];
+        for(UINT i=0;i<13;++i) {
+            const UINT n=(std::max)(1u,1024u>>i);
+            blocks[i].resize(n*n*4);
+            for(UINT j=0;j<n*n;++j){blocks[i][4*j]=alpha*0x101u;blocks[i][4*j+2]=word;}
+            levels[i]={blocks[i].data(),n*16,n*n*16};
+        }
+        ComPtr<ID3D11Texture2D> texture;
+        HR(device->CreateTexture2D(&d,levels,&texture));
+        HR(device->CreateShaderResourceView(texture.Get(),nullptr,view));
+        return true;
+    }
     bool Budget() {
-        const auto make=[&](UINT word,UINT alpha,ID3D11ShaderResourceView** view) {
-            D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=4096;d.MipLevels=13;d.ArraySize=d.SampleDesc.Count=1;
-            d.Format=DXGI_FORMAT_BC3_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            D3D11_SUBRESOURCE_DATA levels[13]{};
-            std::vector<UINT> blocks[13];
-            for(UINT i=0;i<13;++i) {
-                const UINT n=(std::max)(1u,1024u>>i);
-                blocks[i].resize(n*n*4);
-                for(UINT j=0;j<n*n;++j){blocks[i][4*j]=alpha*0x101u;blocks[i][4*j+2]=word;}
-                levels[i]={blocks[i].data(),n*16,n*n*16};
-            }
-            ComPtr<ID3D11Texture2D> texture;
-            HR(device->CreateTexture2D(&d,levels,&texture));
-            HR(device->CreateShaderResourceView(texture.Get(),nullptr,view));
-            return true;
-        };
         ComPtr<ID3D11ShaderResourceView> A,B;
         // The lit variants have no light here, so their colour is black: only alpha tells the two apart.
         // Each is one flat value: an alpha edge would filter differently on the two APIs and fail the proof.
-        CHECK(make(0x0000ffe0,255,&A) && make(0x0000001f,128,&B));
+        CHECK(MakeBC3(0x0000ffe0,255,&A) && MakeBC3(0x0000001f,128,&B));
         Bytes a,b,live,depth;
         const auto bind=[&](ID3D11ShaderResourceView* view) {
             ClearQuad();dc->PSSetShaderResources(0,1,&view);
@@ -178,10 +180,60 @@ struct QuadFixture : Fixture {
         }
         return false;
     }
+    bool Oversized() {
+        const auto& profile=effect::profiles[variant];
+        if(!profile.soft)return true;
+        const UINT slot=profile.lit?2u:1u;
+        ComPtr<ID3D11ShaderResourceView> original;
+        dc->PSGetShaderResources(slot,1,&original);
+        CHECK(original);
+        Bytes baseline,live,depth;
+        ClearQuad();dc->DrawIndexedInstanced(6,1,0,0,0);CHECK(ReadQuad(baseline,depth));
+        effect::Pass draw;effect::Result result;
+        const auto& e=result.packet;
+        ClearQuad();CHECK(draw.Take(dc.Get(),6,1,true,result));
+        CHECK(e.proof && e.qualified);
+        ClearQuad();CHECK(draw.Take(dc.Get(),6,1,true,result));
+        CHECK(e.published && !e.proof);
+        CHECK(ReadQuad(live,depth) && live==baseline);
+
+        // Fresh BC3 (100712448 bytes) and position (163840000) each fit alone.
+        ComPtr<ID3D11ShaderResourceView> large,position;
+        CHECK(MakeBC3(0x0000ffe0,255,&large));
+        D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=3200;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> axes;ComPtr<ID3D11RenderTargetView> target;
+        HR(device->CreateTexture2D(&d,nullptr,&axes));
+        HR(device->CreateRenderTargetView(axes.Get(),nullptr,&target));
+        constexpr float pos[]{0,0,20,1};dc->ClearRenderTargetView(target.Get(),pos);
+        HR(device->CreateShaderResourceView(axes.Get(),nullptr,&position));
+        dc->PSSetShaderResources(0,1,large.GetAddressOf());
+        dc->PSSetShaderResources(slot,1,position.GetAddressOf());
+        ClearQuad();const bool used=draw.Take(dc.Get(),6,1,true,result);
+        dc->PSSetShaderResources(0,1,tex.GetAddressOf());
+        dc->PSSetShaderResources(slot,1,original.GetAddressOf());
+        std::printf("oversized used=%d qualified=%d submitted=%u status=%s\n",
+                    used,e.qualified,e.submitted,e.failure?e.failure:"ok");
+        CHECK(!used && !e.qualified && e.submitted==0);
+        CHECK(e.failure && std::strcmp(e.failure,"texture allocation budget")==0);
+
+        ClearQuad();CHECK(draw.Take(dc.Get(),6,1,true,result));
+        std::printf("oversized restored published=%d proof=%d\n",e.published,e.proof);
+        CHECK(e.published && !e.proof);
+        CHECK(ReadQuad(live,depth) && live==baseline);
+        ClearQuad();
+        for(UINT i=0;i<1000;++i) {
+            if(draw.TryRetire(dc.Get()))return true;
+            Sleep(1);
+        }
+        return false;
+    }
     bool Test() {
         Bytes before,baseline,single,trial,depth,afterZ;
         ClearQuad();CHECK(ReadQuad(before,depth));
         CHECK(Budget());
+        CHECK(Oversized());
         dc->DrawIndexedInstanced(6,2,0,0,0);CHECK(ReadQuad(baseline,afterZ) && depth==afterZ && before!=baseline);
         ClearQuad();dc->DrawIndexedInstanced(6,1,0,0,0);CHECK(ReadQuad(single,afterZ) && before!=single && single!=baseline);
         ClearQuad();
