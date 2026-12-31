@@ -311,6 +311,7 @@ struct Yard::House {
     std::uint64_t hash=0;
     net::BuildingState state;                   // as far as the worker is
     std::map<BodyId,std::shared_ptr<const Form>> forms;    // of its fallen
+    Footings footings;                          // of these same body numbers, retained across a local rebuild
     std::unique_ptr<Collider> collider;
     BodyLook look{};bool looked=false;
     std::vector<std::uint8_t> shed;             // of its origin's other parts: those that came down
@@ -1688,7 +1689,7 @@ std::uint32_t Yard::Own(BuildingKey key,std::uint32_t seq,const std::vector<net:
     if(seq!=0) {
         h->base=bodies;h->replaced=true;h->seq=seq;
         h->rests.clear();h->works.reset();++h->epoch;
-        h->state={};h->falls.clear();
+        h->state={};h->falls.clear();h->footings.clear();
     }
     for(net::Event e:after){e.leaves=0;h->rests.push_back(e);}
     h->want=true;
@@ -1729,7 +1730,7 @@ void Yard::Whole(BuildingKey key) noexcept {
         } else {
             Unready(h);
             h.works.reset();h.raw.clear();h.rests.clear();h.todo.clear();h.given.clear();h.base.clear();h.overloaded.clear();h.forms.clear();
-            h.state={};h.foot.clear();h.seq=0;h.hash=0;h.crushIn=0;++h.epoch;
+            h.state={};h.foot.clear();h.footings.clear();h.seq=0;h.hash=0;h.crushIn=0;++h.epoch;
             h.over=h.fetched=h.fetching=h.condemned=h.demolished=false;h.falls.clear();
             h.replaced=h.want=true;h.anew=0;h.retry=0;
         }
@@ -1867,6 +1868,7 @@ void Yard::Dispatch(House& h) {
             net::BuildingState s=h.state;
             for(net::FallenBody& f:s.fallen)f.at.pose=Pack(h.place.at.pose,Now(h,f));
             if(!net::Pack(s,&job.kept)){h.works.reset();if(host)Shut(h,"its state cannot be kept");else Fail(h,"its state cannot be kept");return;}
+            job.footings=h.footings;
         }
         job.source=h.place.at.origin->Take();
     }
@@ -1994,6 +1996,7 @@ void Yard::Word(House& h,Result& r) {
     h.account=r.account;h.told=h.told && r.events.empty();
     if(!r.shown && !r.events.empty())h.litter.reset();      // nobody saw it come down: made of what is missing when the building is back
     h.state=r.state;h.forms=r.forms;h.hash=r.hash;h.bytes=r.bytes;h.foot=r.foot;
+    h.footings=std::move(r.footings);
     h.plan=true;                                // what this step let go of comes down (Lower), and what fell has another way to go
     for(const net::Event& e:r.events)h.review=h.review || !(Wakes(e.carve) || (e.carve.kind==CarveKind::settle && e.carve.rest==static_cast<std::uint8_t>(Rest::lie)));
     for(auto it=h.mets.begin();it!=h.mets.end();)

@@ -363,6 +363,11 @@ void Do(Port& port,Job& job,const std::function<void(std::shared_ptr<Surface>,Su
     std::shared_ptr<const Grid> source;
     std::shared_ptr<const Shell> model;         // of the whole building
     std::vector<Int3> lost;                     // what the litter is made of
+    const auto footing=[&](const Grid& grid) {
+        const Heights* const ground=job.ground ? job.ground.get() : job.floor.get();
+        if(!ground)return std::make_shared<const Buried>();
+        return std::make_shared<const Buried>(BuriedOf(grid,[&](std::int32_t x,std::int32_t z) { return ground->At(x,z); }));
+    };
     double lap=Ms();
     const auto spent=[&](double& on) { const double t=Ms();on+=t-lap;lap=t; };
     if(job.whole) {
@@ -404,6 +409,12 @@ void Do(Port& port,Job& job,const std::function<void(std::shared_ptr<Surface>,Su
         const auto add=[&](BodyId id,const std::shared_ptr<const Grid>& g) {
             Works::Body& b=w.bodies[id];
             b.hash=HashOf(*g,id==kStanding ? w.state.lostGround : std::vector<std::uint32_t>{});
+            // Rebuild before the first event: a settle can need the exposed bottom
+            // row right away, even when the host has no picture of the building.
+            if(id!=kStanding) {
+                const auto saved=job.footings.find(id);
+                b.buried=saved!=job.footings.end() && saved->second ? saved->second : footing(*g);
+            }
             if(!job.shown || job.bare)return;
             b.surface=std::make_shared<Surface>();
             if(id==kStanding){b.shell=model;return;}
@@ -430,8 +441,8 @@ void Do(Port& port,Job& job,const std::function<void(std::shared_ptr<Surface>,Su
             if(b!=w.state.fallen.end()) {
                 // The ground's row is that of what is met; what comes to lie in it, on every machine, is all the state has of the block.
                 const auto its=w.bodies.find(e.carve.body);
-                const bool some=its!=w.bodies.end() && !its->second.buried.stay.empty();
-                GroundRest rest=RestRow(*w.state.standing,some ? Without(*b->grid,its->second.buried.stay) : *b->grid,e.at.pose,w.state.lostGround,
+                const bool some=its!=w.bodies.end() && !its->second.buried->stay.empty();
+                GroundRest rest=RestRow(*w.state.standing,some ? Without(*b->grid,its->second.buried->stay) : *b->grid,e.at.pose,w.state.lostGround,
                                         [&](std::int32_t x,std::int32_t z) { return job.ground!=nullptr ? job.ground->At(x,z) : kNoHeight; });
                 if(some)rest.fits=Fits(*w.state.standing,*b->grid,e.at.pose,w.state.lostGround,rest.row);
                 std::uint32_t cells=0;
@@ -450,15 +461,17 @@ void Do(Port& port,Job& job,const std::function<void(std::shared_ptr<Surface>,Su
         Play(w.state,e,job.host ? &decide : nullptr,&told);
         for(const auto& [id,before]:told.before) {                     // in their order: a piece's shell is out of its parent's
             Works::Body& b=w.bodies[id];
+            const auto parent=w.bodies.find(told.from[id]);
+            // Only what leaves the standing part can be in the ground already.
+            // A split inherits its parent's cuts, including away from the camera.
+            const auto& grid=*GridOf(w.state,id);
+            if(told.from[id]!=kStanding && parent!=w.bodies.end())
+                b.buried=std::make_shared<const Buried>(BuriedOf(grid,*before,*parent->second.buried));
+            else b.buried=footing(grid);
             if(!job.shown)continue;
             b.surface=std::make_shared<Surface>();
-            const auto parent=w.bodies.find(told.from[id]);
             auto part=std::make_shared<Shell>();
             if(parent!=w.bodies.end() && parent->second.shell!=nullptr && TakeShell(*parent->second.shell,*before,*GridOf(w.state,id),part.get()))b.shell=std::move(part);
-            // Only what leaves the standing part where it stood can be in the ground already; its pieces have it from it.
-            const Heights* const ground=job.ground!=nullptr ? job.ground.get() : job.floor.get();
-            if(told.from[id]!=kStanding && parent!=w.bodies.end())b.buried=BuriedOf(*GridOf(w.state,id),*before,parent->second.buried);
-            else if(told.from[id]==kStanding && ground!=nullptr)b.buried=BuriedOf(*GridOf(w.state,id),[&](std::int32_t x,std::int32_t z) { return ground->At(x,z); });
         }
         for(auto it=w.bodies.begin();it!=w.bodies.end();) {
             const bool there=it->first==kStanding || std::any_of(w.state.fallen.begin(),w.state.fallen.end(),[&](const net::FallenBody& f) { return f.at.body==it->first; });
@@ -500,12 +513,13 @@ void Do(Port& port,Job& job,const std::function<void(std::shared_ptr<Surface>,Su
     for(const net::FallenBody& f:w.state.fallen) {
         Works::Body& b=w.bodies.at(f.at.body);
         if(!b.form || dirty.count(f.at.body)!=0) {
-            b.seen=b.buried.stay.empty() ? f.grid : std::make_shared<const Grid>(Without(*f.grid,b.buried.stay));
+            b.seen=b.buried->stay.empty() ? f.grid : std::make_shared<const Grid>(Without(*f.grid,b.buried->stay));
             auto form=std::make_shared<Form>(FormOf(*b.seen));
             if(!(form->kg>0) && b.seen!=f.grid)*form=FormOf(*f.grid);      // all of it is in the ground: no body, but it is still asked where it is
             b.form=std::move(form);
         }
         r.forms[f.at.body]=b.form;
+        r.footings[f.at.body]=b.buried;
     }
     Account& a=r.account;
     a.was=w.was;a.shot=w.shot;a.dust=w.dust;
@@ -559,7 +573,7 @@ void Do(Port& port,Job& job,const std::function<void(std::shared_ptr<Surface>,Su
         std::uint32_t boxes=0;
         out.grid=b.seen;
         for(const Cell c:b.seen->cells)out.cells+=IsSolid(c) ? 1u : 0u;
-        out.shape=MakeBodyShape(port,*b.seen,b.buried.cuts,&boxes);    // none: no body, and no picture of one
+        out.shape=MakeBodyShape(port,*b.seen,b.buried->cuts,&boxes);    // none: no body, and no picture of one
         r.bodies.push_back(out);
         plan(id,joined ? AllChunks(*f.grid) : d!=dirty.end() ? d->second.faces : std::vector<ChunkId>{});
         r.bodies.back().surface=b.surface;r.bodies.back().planned=b.planned;
