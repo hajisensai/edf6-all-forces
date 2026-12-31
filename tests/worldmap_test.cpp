@@ -1,5 +1,5 @@
 // src/worldmap_logic.h: the world map's table, projection, view, routes, marker fan and picking (offline).
-#include "../src/worldmap_logic.h"
+#include "../src/worldmap.h"
 #include "../src/focus_nav.h"
 #include "../src/mission_list_logic.h"
 
@@ -294,6 +294,73 @@ void Input() {
     Expect(!OnScreen(ClientToDesign(1.f,1.f,2560.f,1440.f,2560.f,1440.f,none,s),s),"no viewport yet: off screen");
 }
 }  // namespace
+
+// Exercise the mission select's own transform and actual hit tests. Reference
+// positions below are fixed independently of the production fit calculation.
+void SelectFit() {
+    namespace ml=worldmap::list;
+    using crew::worldmapui::Page;
+    struct Case { float w,h,x,y,scale; };
+    const Case cases[]={{1920,1080,0,0,1},{2560,1440,0,0,4.f/3.f},{3440,1440,440,0,4.f/3.f},
+                        {5120,1440,1280,0,4.f/3.f},{1920,1200,0,60,1},{1280,1024,0,152,2.f/3.f}};
+    for(const auto& c:cases)for(const bool inset:{false,true}) {
+        const float x=inset?76.f:0.f,y=inset?42.f:0.f;
+        const Page page{{x,y,c.w,c.h},c.w+2*x,c.h+2*y};
+        const float cw=inset?page.targetW/2.f:c.w,ch=inset?page.targetH/3.f:c.h;
+        const Screen s=page.Screen();
+        Expect(s.w==1920.f && s.h==1080.f && Near(s.px,1920.f*c.scale),"fitted map uses its content width");
+        Expect(Near(MostZoom(s),kDeepestWidth/(1920.f*c.scale)),"deepest zoom follows fitted pixels");
+        if(c.w==3440.f) {
+            const View v{.5f,.5f,2.f};
+            Expect(LevelFor(v,s)==2,"ultrawide margins do not request higher resolution tiles");
+        }
+        auto client=[&](Pixel at) {
+            return Pixel{(x+c.x+c.scale*at.x)*cw/page.targetW,(y+c.y+c.scale*at.y)*ch/page.targetH};
+        };
+        auto hit=[&](Pixel at) {
+            const Pixel p=client(at);
+            return page.FromClient(p.x,p.y,cw,ch);
+        };
+        const Pixel ime{ml::kSearchBox.x0,ml::kSearchBox.y1};
+        const Pixel want=client(ime),actual=page.ToClient(ime,cw,ch);
+        Expect(Near(want.x,actual.x) && Near(want.y,actual.y),"IME below search at the fitted client pixel");
+        if(!inset)std::printf("select %.0fx%.0f content %.0f IME (%d,%d)\n",double(c.w),double(c.h),double(s.px),
+                              int(actual.x),int(actual.y));
+        for(const auto b:{ml::kSearchBox,ml::kSearchClear,ml::kLaunchButton,ml::kChapterPrev,ml::kChapterNext}) {
+            const auto inside=hit({b.x0+1.f,b.y1-1.f}),outside=hit({b.x0-1.f,b.y1-1.f});
+            Expect(ml::InBox(b,inside.x,inside.y) && !ml::InBox(b,outside.x,outside.y),"button follows the fitted edge");
+        }
+        const ml::Line lines[2]{};
+        const auto line=hit({120.f,ml::kListTop+ml::kRowH+10.f});
+        Expect(ml::RowAt(lines,2,0,line.x,line.y)==1,"second mission row");
+        const Marker marks[2]={{{732,409},0},{{1234,508},1}};
+        const Group groups[2]={{{732,409},1,0,1,false},{{1234,508},3,1,1,false}};
+        int entry=-1,group=-1;
+        const Pixel at=hit(marks[0].at);
+        Expect(MarkerAt(at,marks,2,groups,2,&entry,&group) && entry==0 && group==0,"pick actual mission pin");
+        ml::Mouse mouse{};
+        const ml::On press{ml::Spot::marker,entry};
+        float dx=0.f,dy=0.f;
+        mouse.Step(true,false,press,at.x,at.y,&dx,&dy);
+        Expect(ml::Same(mouse.Step(false,true,press,at.x,at.y,&dx,&dy),press),"click reaches the chosen pin");
+        const Pixel moved=hit({marks[0].at.x+40.f,marks[0].at.y-20.f});
+        mouse.Step(true,false,press,at.x,at.y,&dx,&dy);
+        mouse.Step(true,true,{ml::Spot::map,0},moved.x,moved.y,&dx,&dy);
+        Expect(mouse.dragging && Near(dx,40.f) && Near(dy,-20.f),"pointer drag uses uniform axes");
+        Expect(MarkerAt(hit(marks[1].at),marks,2,groups,2,&entry,&group) && entry==-1 && group==1,"pick a gathered pin");
+        Expect(!MarkerAt(hit({752.f,409.f}),marks,2,groups,2,&entry,&group),"outside pin radius");
+        for(const Pixel p: {Pixel{-1,540},Pixel{1921,540},Pixel{960,-1},Pixel{960,1081}})
+            Expect(!OnScreen(hit(p),s),"page margins cannot accept a click");
+        if(c.w==3440.f && !inset) {
+            for(const float u:{439.f,3000.f,3439.f})
+                Expect(!OnScreen(page.FromClient(u,720.f,cw,ch),s),"ultrawide outside half-open page");
+            for(const float u:{440.f,2999.f})
+                Expect(OnScreen(page.FromClient(u,720.f,cw,ch),s),"ultrawide first and last page pixels");
+        }
+    }
+    const Page empty{};
+    Expect(!OnScreen(empty.FromClient(0,0,100,100),empty.Screen()),"missing target is not a hit");
+}
 
 // Stage 2: the markers gathered by zoom, the opening frame, the route over the seam.
 void Stage2() {
@@ -724,6 +791,7 @@ int main() {
     Drawing();
     Opening();
     Input();
+    SelectFit();
     Stage2();
     Routes2();
     Sliding();

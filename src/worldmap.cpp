@@ -796,7 +796,7 @@ struct Shot {
 SRWLOCK shotLock=SRWLOCK_INIT;
 Shot shot;
 // ...and what the draw hands back: the viewport and the target's size (the pointer's mapping, the sharpness).
-struct Geometry { float vp[4]{}; float targetW=0.f,targetH=0.f; };
+using Geometry=worldmapui::Page;
 Geometry geometry;
 void Publish(const Shot& s) noexcept { AcquireSRWLockExclusive(&shotLock);shot=s;ReleaseSRWLockExclusive(&shotLock); }
 void Read(Shot& s) noexcept { AcquireSRWLockShared(&shotLock);s=shot;ReleaseSRWLockShared(&shotLock); }
@@ -1031,16 +1031,15 @@ void Start(unsigned char* self,const Screen& s) noexcept {
 }
 
 // The search box in the window's client area: where the input method's own window goes.
-POINT SearchBoxAt() noexcept {
-    const Geometry g=ReadGeometry();
+POINT SearchBoxAt(const Geometry& g) noexcept {
     RECT client{};
-    if(!subclassed || !GetClientRect(subclassed,&client) || !(g.targetW>0.f) || !(g.targetH>0.f))return POINT{};
+    if(!subclassed || !GetClientRect(subclassed,&client))return POINT{};
     const ml::Box& b=ml::kSearchBox;
-    return POINT{static_cast<LONG>((g.vp[0]+b.x0*g.vp[2]/1920.f)*static_cast<float>(client.right)/g.targetW),
-                 static_cast<LONG>((g.vp[1]+b.y1*g.vp[3]/1080.f)*static_cast<float>(client.bottom)/g.targetH)};
+    const Pixel p=g.ToClient({b.x0,b.y1},static_cast<float>(client.right),static_cast<float>(client.bottom));
+    return POINT{static_cast<LONG>(p.x),static_cast<LONG>(p.y)};
 }
 // The pointer in design units (the game in front, over its client area).
-void ReadPointer(const Screen& s) noexcept {
+void ReadPointer(const Geometry& g) noexcept {
     ui.pointer=Pixel{-1.f,-1.f};
     ui.pointerShown=false;
     const HWND w=edf::ForegroundWindow();
@@ -1049,23 +1048,14 @@ void ReadPointer(const Screen& s) noexcept {
     POINT p{};
     RECT client{};
     if(!GetCursorPos(&p) || !ScreenToClient(w,&p) || !GetClientRect(w,&client))return;
-    const Geometry g=ReadGeometry();
-    ui.pointer=ClientToDesign(static_cast<float>(p.x),static_cast<float>(p.y),static_cast<float>(client.right),
-                              static_cast<float>(client.bottom),g.targetW,g.targetH,g.vp,s);
-    ui.pointerShown=OnScreen(ui.pointer,s);
+    ui.pointer=g.FromClient(static_cast<float>(p.x),static_cast<float>(p.y),
+                            static_cast<float>(client.right),static_cast<float>(client.bottom));
+    ui.pointerShown=OnScreen(ui.pointer,g.Screen());
 }
 
 // The markers as last laid out (UI thread: Describe each frame, at the view the shot is drawn at; a click's hit test).
 struct Layout { Marker marks[kMaxEntries]; Group groups[kMaxEntries]; int count=0; bool spread=false; };
 Layout lay;
-float PinRadiusOf(int count,int state,bool spread) noexcept {
-    const bool next=state==1 || state==2;
-    if(count>=100)return 22.f;
-    if(count>=10)return 19.f;
-    if(count>1)return 16.f;
-    if(spread)return next ? kSpreadPin-3.f : kSpreadPin-4.f;
-    return next ? 11.f : 9.f;
-}
 int DistinctPlaces(int g) noexcept {
     if(g<0 || g>=lay.count)return 0;
     int places[64];
@@ -1085,23 +1075,6 @@ void Lay(const View& v,const Screen& s) noexcept {
     // Keep same-place missions cleanly grouped at their real location (never explode 100+ Tokyo missions into a spiral).
     lay.spread=false;
     lay.count=Gather(rows.place,rows.state,at,rows.n,lay.spread,lay.marks,lay.groups,kMaxEntries,used);
-}
-// The marker under `p` (the nearest): its group; *entry its mission (a lone or spread one's), -1 a gathered group's.
-bool MarkerAt(Pixel p,int* entry,int* group) noexcept {
-    *entry=-1;*group=-1;
-    float best=0.f;
-    for(int i=0;i<rows.n;++i) {
-        const int g=lay.marks[i].group;
-        if(g<0 || g>=lay.count)continue;
-        const Group& gr=lay.groups[g];
-        const float r=PinRadiusOf(gr.count,gr.state,gr.spread)+4.f;
-        const float dx=lay.marks[i].at.x-p.x,dy=lay.marks[i].at.y-p.y,d=dx*dx+dy*dy;
-        if(d>r*r || (*group>=0 && d>=best))continue;
-        best=d;
-        *group=g;
-        *entry=gr.spread || gr.count==1 ? i : -1;
-    }
-    return *group>=0;
 }
 // A gathered group clicked: the map zooms in on it until it splits (worldmap_logic.h SplitZoom; at most ExpandZoom,
 // where every mission is its own marker).
@@ -1439,7 +1412,7 @@ ml::On SpotAt(const unsigned char* self,Pixel p,ml::Box* box) noexcept {
     if(OverSide(p))return ml::On{Spot::side,0};
     if(!OverMap(p))return {};
     int entry=-1,group=-1;
-    if(!MarkerAt(p,&entry,&group))return ml::On{Spot::map,0};
+    if(!MarkerAt(p,lay.marks,rows.n,lay.groups,lay.count,&entry,&group))return ml::On{Spot::map,0};
     return entry>=0 ? ml::On{Spot::marker,entry} : ml::On{Spot::gathered,lay.groups[group].lead};
 }
 // A mission clicked (a list row, a marker): chosen; clicked twice within 450 ms, started (prevents accidental instant launch).
@@ -1592,18 +1565,19 @@ bool TypeSearch(const wchar_t* chars,int count,bool host) noexcept {
     }
     return changed;
 }
-Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,float dt,bool input) noexcept {
+Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Geometry& g,float dt,bool input) noexcept {
+    const Screen s=g.Screen();
     Taken t;
     const bool front=InFront() && !MapHoldsKeys();   // (the mission's map view is never open over the select; the census)
     // A select can start in the background. Wait for its first foreground frame to bind the window.
     if(front && !ui.windowChecked){Subclass();ui.windowChecked=true;}
-    ReadPointer(s);
+    ReadPointer(g);
     const bool overMap=ui.pointerShown && OverMap(ui.pointer);
     const bool overList=ui.pointerShown && OverList(ui.pointer);
     const bool overSide=ui.pointerShown && OverSide(ui.pointer);
     const bool overStack=ui.pointerShown && OverStack(ui.pointer);
     const bool active=input && front && !ui.leave;
-    const WheelTarget target=!active ? WheelTarget::none : ui.menuOpen ? WheelTarget::packs :
+    const WheelTarget target=!active || !ui.pointerShown ? WheelTarget::none : ui.menuOpen ? WheelTarget::packs :
         overStack ? WheelTarget::stack : overSide ? WheelTarget::briefing : overList ? WheelTarget::list :
         overMap ? WheelTarget::globe : WheelTarget::none;
     const unsigned long long hold=active ? GetTickCount64()+kWheelHoldMs : 0;
@@ -1622,7 +1596,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     wchar_t chars[ime::kTypedMost];
     const int charCount=textInput.Take(chars,true);
     const bool boxOpen=active && ui.searchFocused && !ui.menuOpen;
-    textInput.Open(subclassed,boxOpen,SearchBoxAt());
+    textInput.Open(subclassed,boxOpen,SearchBoxAt(g));
     bool keyDown=false;
     for(const int vk:{VK_RETURN,VK_ESCAPE,VK_BACK,VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_TAB,VK_OEM_2,VK_PRIOR,VK_NEXT,VK_DELETE,VK_SPACE})
         keyDown=keyDown || (front && Down(vk));
@@ -1668,7 +1642,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         else if((buttons & ~ui.padWas)!=0 || stick)ui.pad=true;
         ui.padWas=buttons;
     }
-    if(!input || !front)ui.mouse={};
+    if(!input || !front || !ui.pointerShown)ui.mouse={};
     if(!input)return t;
     if(ui.leave)return t;   // the select closing (UpdateHook)
     if(altEnter)t.used=true;
@@ -1717,7 +1691,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     }
     ml::Box spotBox{};
     const ml::On spot=SpotAt(self,ui.pointer,&spotBox);
-    if(lb && !was.lb)ui.focus={};
+    if(ui.pointerShown && lb && !was.lb)ui.focus={};
     float dragX=0.f,dragY=0.f;
     if(ui.menuOpen) {
         // A mouse gesture owns press through release. A merged confirm from that gesture
@@ -1821,7 +1795,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const Pixel p=ui.pointer;
     if(lb && !was.lb) {
         t.used=true;
-        if(spot.spot!=ml::Spot::searchBox && spot.spot!=ml::Spot::searchClear)ui.searchFocused=false;
+        if(ui.pointerShown && spot.spot!=ml::Spot::searchBox && spot.spot!=ml::Spot::searchClear)ui.searchFocused=false;
     } else if(lb)t.used=true;   // a button held (the stock list's buttons are hidden: none of their presses)
     const ml::On clicked=ui.mouse.Step(lb,was.lb,spot,p.x,p.y,&dragX,&dragY);
     if(ui.mouse.dragging && (dragX!=0.f || dragY!=0.f)){Pan(ui.view,s,dragX,dragY);ui.moving=false;}
@@ -2201,7 +2175,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         return nextUpdate(self,ctx);
     }
     const Geometry g=ReadGeometry();
-    const Screen s{1920.f,1080.f,g.vp[2]};
+    const Screen s=g.Screen();
     const float dt=ReadDt(ctx);
     const bool input=OwnsInput(ctx);
     Taken t;
@@ -2211,7 +2185,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         ui.hidden=true;
         if(!ui.started)Start(self,s);
         FollowStock(self);
-        t=TakeInput(self,ctx,s,dt,input);
+        t=TakeInput(self,ctx,g,dt,input);
         FollowPlace(s);
         if(ui.moving) {
             ui.moveT+=dt/ui.moveSeconds;
@@ -2225,7 +2199,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
     if(gs==kGpuReady && updateHook) {
         worldmapui::Frame f;
         f.view=ui.view;f.screen=s;
-        f.viewport=gpu::Viewport{g.vp[0],g.vp[1],g.vp[2],g.vp[3]};
+        f.viewport=g.viewport;
         f.pointer=ui.pointer;f.pointerShown=ui.pointerShown;f.select=self;
         if(updateHook(f,input && !t.used,dt,updateUser))t.used=true;
     }
@@ -2914,7 +2888,7 @@ void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
     if(!renderer || !labels || !cache)return;
     const gpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),
                                  static_cast<float>(vp[3])};
-    const gpu::Renderer::Begun begun=renderer->Begin(device,viewport);
+    const auto begun=worldmapui::BeginPage(*renderer,device,viewport,uiskin::ScreenBase(drawn.theme.bg));
     if(begun==gpu::Renderer::Begun::broken) {
         if(gpuState.exchange(kGpuBroken)!=kGpuBroken)
             Log("WORLDMAP the map cannot be drawn on this device: %s: the mission select stays stock",renderer->Why());
@@ -2927,11 +2901,10 @@ void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
     cache->Bind(*renderer);
     struct Ender { gpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
     ++frame;
-    const Screen screen{1920.f,1080.f,viewport.w};
+    const Geometry g{viewport,static_cast<float>(renderer->TargetWidth()),static_cast<float>(renderer->TargetHeight())};
+    const Screen screen=g.Screen();
     View v=drawn.view;
     Clamp(v,screen);
-    // The ocean's colour under tiles not there yet (the first frames: nothing decoded).
-    renderer->Rect(0.f,0.f,screen.w,screen.h,uiskin::ScreenBase(drawn.theme.bg));
     int xy[2*kMostVisible];
     const int n=DrawTiles(v,screen,xy);
     if(drawHook) {
@@ -2961,10 +2934,6 @@ void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
     }
     store->Want(want,wanted);
     // The viewport and the target's size for the UI thread (the pointer, the sharpness).
-    Geometry g;
-    g.vp[0]=viewport.x;g.vp[1]=viewport.y;g.vp[2]=viewport.w;g.vp[3]=viewport.h;
-    g.targetW=static_cast<float>(renderer->TargetWidth());
-    g.targetH=static_cast<float>(renderer->TargetHeight());
     AcquireSRWLockExclusive(&shotLock);
     geometry=g;
     ReleaseSRWLockExclusive(&shotLock);
@@ -2987,16 +2956,17 @@ bool DrawOver(unsigned char* ctx) noexcept {
     if(!renderer || !labels || !cache || gpuState.load()!=kGpuReady)return false;
     const gpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),
                                  static_cast<float>(vp[3])};
-    if(renderer->Begin(device,viewport)!=gpu::Renderer::Begun::ok)return false;
+    if(worldmapui::BeginPage(*renderer,device,viewport,uiskin::ScreenBase(drawn.theme.bg))!=gpu::Renderer::Begun::ok)
+        return false;
     struct Ender { gpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
     cache->Bind(*renderer);
-    const Screen screen{1920.f,1080.f,viewport.w};
+    const Screen screen=Geometry{viewport}.Screen();
     View v=drawn.view;
     Clamp(v,screen);
     int xy[2*kMostVisible];
-    renderer->Rect(0.f,0.f,screen.w,screen.h,uiskin::ScreenBase(drawn.theme.bg));
     DrawTiles(v,screen,xy);
     DrawMarks(v,screen);
+    renderer->Unclip();   // the top and bottom bars may extend across the margins
     DrawStack();
     DrawTopBar();
     DrawList();

@@ -103,7 +103,7 @@ struct View {
     float zoom=1.f;          // map widths across the screen: 1 the whole world, more nearer
 };
 // The layout the map is drawn on (1920 x 1080 design units, src/hudscale.h); `px`: the width it is drawn at in real
-// pixels (the viewport, docs/re/worldmap-select-re.md §6), 0 when not known yet (then taken as `w`). Only the sharpness
+// pixels (the fitted page, docs/re/worldmap-select-re.md §6), 0 when not known yet (then taken as `w`). Only the sharpness
 // (MostZoom, LevelFor) depends on it: positions are in design units.
 struct Screen { float w; float h; float px=0.f; };
 inline float PixelWidth(const Screen& s) noexcept { return s.px>0.f ? s.px : s.w; }
@@ -526,6 +526,32 @@ struct Group { Pixel at; int count; int lead; int state; bool spread; };
 // Each mission's marker: where it is drawn (spread: its own slot; gathered: its group's centre), its group (-1: not
 // on the map: no place, or a hidden row).
 struct Marker { Pixel at; int group; };
+inline float PinRadiusOf(int count,int state,bool spread) noexcept {
+    const bool next=state==1 || state==2;
+    if(count>=100)return 22.f;
+    if(count>=10)return 19.f;
+    if(count>1)return 16.f;
+    if(spread)return next ? kSpreadPin-3.f : kSpreadPin-4.f;
+    return next ? 11.f : 9.f;
+}
+// The marker under `p` (the nearest): its group; *entry its mission (a lone or spread one's), -1 a gathered group's.
+inline bool MarkerAt(Pixel p,const Marker* marks,int entries,const Group* groups,int count,int* entry,int* group) noexcept {
+    *entry=-1;*group=-1;
+    float best=0.f;
+    for(int i=0;i<entries;++i) {
+        const int g=marks[i].group;
+        if(g<0 || g>=count)continue;
+        const Group& gr=groups[g];
+        const float r=PinRadiusOf(gr.count,gr.state,gr.spread)+4.f;
+        const float dx=marks[i].at.x-p.x,dy=marks[i].at.y-p.y,d=dx*dx+dy*dy;
+        if(d>r*r || (*group>=0 && d>=best))continue;
+        best=d;
+        *group=g;
+        *entry=gr.spread || gr.count==1 ? i : -1;
+    }
+    return *group>=0;
+}
+
 inline bool BetterLead(int a,int b,const int* state) noexcept {   // a before b as a group's name
     const int ra=StateRank(state[a]),rb=StateRank(state[b]);
     if(ra!=rb)return ra<rb;
