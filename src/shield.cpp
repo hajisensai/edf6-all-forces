@@ -27,6 +27,7 @@
 #include "plugin_body.h"
 #include "patches.h"
 #include "shield.h"
+#include "bullet_candidates.h"
 #include "heli.h"
 #include "memory.h"
 #include "edf/step_objects.h"
@@ -129,7 +130,7 @@ float Glance(const Sphere& s,const float* pos,float* vel) noexcept {
 // EDF4.1 M015's scripted DemoAirStrikeE50_10 drops at 1.5 m/frame initially, below the slow-pass
 // threshold. Its shield is meant to intercept the strike. Leave *all* layer candidates in those
 // campaigns to the original collector, including in co-op. No change to the bearer's body or vehicles.
-// Check only for a confirmed layer, at most once per game-thread period.
+// A sweep shares the game thread's result even when workers have no period.
 stepobj::PerPeriod<bool> nativeBarriers;
 bool NativeBarrierRules() noexcept {
     return stepobj::Once(nativeBarriers,[]() noexcept {
@@ -138,7 +139,8 @@ bool NativeBarrierRules() noexcept {
 }
 
 struct PassLog { ULONGLONG at; unsigned passed,stopped; };
-PassLog passLog{};
+// Each worker reports its own counts so concurrent candidates never share a counter.
+thread_local PassLog passLog{};
 
 // The bearers' layer bodies (their xgs ids, a layer up or down) this period, gathered on the game thread at the
 // period's first ask: ShieldLetsThrough compares a round's candidate body with these before it asks the body's owner
@@ -146,7 +148,7 @@ PassLog passLog{};
 // frame of the bullets' 0x237CF0 with no bearer in the scene). Every valid lock point's object, whatever its side
 // (VisitLockPoints): a bearer on either team. Only a body that is one of these goes on to the full check below, so a
 // layer whose body is made after the gather lets that body's slow rounds through from the next period on.
-constexpr int kMaxLayerIds=2*kMaxShields;
+static_assert(kMaxLayerIds==2*kMaxShields);
 std::uint64_t layerPeriod=0;
 std::uint32_t layerIds[kMaxLayerIds];
 int layerCount=0;
@@ -169,11 +171,10 @@ void GatherLayers(void*,const void* object,const float*) noexcept {
     }
 }
 
-// Whether `body` may be a bearer's layer: false only when this period's gather says it is none of them (off the game
-// thread, before a period, or with more layers than kMaxLayerIds: true, the full check decides).
-bool MaybeLayer(std::uint32_t body) noexcept {
+// Without a game-thread period or a complete list we cannot rule any body out.
+bool GatherLayerIds() noexcept {
     const std::uint64_t period=stepobj::Period();
-    if(!period)return true;
+    if(!period)return false;
     if(period!=layerPeriod) {
         layerPeriod=period;
         layerCount=0;
@@ -183,11 +184,27 @@ bool MaybeLayer(std::uint32_t body) noexcept {
         __try { walked=VisitLockPoints(&GatherLayers,nullptr); } __except(EXCEPTION_EXECUTE_HANDLER){walked=false;}
         if(!walked)layerFull=true;   // not walked: no claim this period
     }
-    if(layerFull)return true;
+    return !layerFull;
+}
+
+bool MaybeLayer(std::uint32_t body) noexcept {
+    if(const auto* f=bulletcandidates::Current())return MayBeLayer(f->shield,body);
+    if(!GatherLayerIds())return true;
     for(int k=0;k<layerCount;++k)if(layerIds[k]==body)return true;
     return false;
 }
 }  // namespace
+
+void TakeShieldRules(ShieldRules& rules) noexcept {
+    rules=ShieldRules{};
+    if(!ok){rules.all=false;return;}
+    rules.all=!GatherLayerIds();
+    if(!rules.all) {
+        rules.count=layerCount;
+        for(int k=0;k<layerCount;++k)rules.ids[k]=layerIds[k];
+    }
+    rules.nativeBarriers=NativeBarrierRules();
+}
 
 bool ShieldLetsThrough(void* collector,std::uint32_t body) noexcept {
     if(!ok || !MaybeLayer(body))return false;
@@ -198,7 +215,8 @@ bool ShieldLetsThrough(void* collector,std::uint32_t body) noexcept {
         const unsigned char* b=LayerBody(target,i);
         layer=layer || (b && At<std::uint32_t>(b,kBodyId)==body);
     }
-    if(!layer || NativeBarrierRules())return false;
+    const auto* f=bulletcandidates::Current();
+    if(!layer || (f ? f->shield.nativeBarriers : NativeBarrierRules()))return false;
     const auto core=At<const unsigned char*>(collector,kCollectorCore);
     if(!core)return false;
     const float* v=reinterpret_cast<const float*>(core+kBulletVelocity);

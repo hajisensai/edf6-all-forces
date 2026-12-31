@@ -582,6 +582,11 @@ K('SweepIndex', 'sweepIndex', BOOL, True,
       '; 子弹命中检测：在 ExpandCull 之上，同一代（每个子弹批步）内，钩住敌人碰撞组链表的写入函数和布娃娃直接改部件开关的 8 处写入，',
       '; 组没被改写时直接用拍平副本，不再每次逐节点核对链表（每次信任使用以 1/64 的概率抽查，Debug 也一样）；命中、伤害、特效与原版相同。',
       '; 1 = 开（默认），0 = 每次核对（只用 ExpandCull）。需 ExpandCull=1。运行中改了即生效；发现未经写入函数的改动会记 SWEEPINDEX CHANGED 并自动退回每次核对。')),
+K('BulletStepMT', 'bulletStepMT', BOOL, True,
+  note=("parallel bullet sweeps on the attached Havok pool, read once per segment (bullet_step.cpp)",),
+  ini=(
+      '; 子弹扫掠：用 Havok 工作线程并行查找普通子弹可能碰到的物体，伤害仍按原顺序结算。需启用物理多核。',
+      '; 1 = 开（默认），0 = 只在游戏主线程上扫掠。运行中修改，从下一段子弹起生效。')),
 K('ParticleThrottle', 'particleThrottle', BOOL, True,
   note=('high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live',),
   ini=(

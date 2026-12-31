@@ -14,6 +14,7 @@
 #include "native_bone_update.h"
 #include "target_grid.h"
 #include "bullet_expand_cull.h"
+#include "bullet_step.h"
 #include "particle_throttle.h"
 #include "scene.h"
 #include "boarding.h"
@@ -193,6 +194,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
     M(kBulletExpandCull,"bullet expand cull",kLoadOnly) \
+    M(kBulletStep,"bullet step",kLoadOnly) \
     M(kParticleThrottle,"particle throttle",kLoadOnly) \
     M(kFsBudget,"fs budget",kLoadOnly) \
     M(kTeamCapacity,"team capacity",kLoadOnly) \
@@ -477,6 +479,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
     {IP::kBeforeAppInit,Id::kBulletExpandCull,&Install<&InstallBulletExpandCull>},   // bullets' group expansion: only the parts their sweep reaches (bullet_expand_cull.cpp)
+    {IP::kBeforeAppInit,Id::kBulletStep,&Install<&InstallBulletStep>},
     {IP::kBeforeAppInit,Id::kParticleThrottle,&Install<&InstallParticleThrottle>},   // high-load decimation and cap for pure visual particles (particle_throttle.cpp)
     {IP::kBeforeAppInit,Id::kTeamCapacity,&Install<&InstallTeamCapacity>}, // before the application's init builds the team manager (team_native.cpp): the PvP faction rows
     {IP::kBeforeAppInit,Id::kHavokProps,&Install<&InstallHavokProps>},     // before the application's init (so before any hknpWorld): the event dispatcher's uint32 indexes
