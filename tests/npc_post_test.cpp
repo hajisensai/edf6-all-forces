@@ -34,8 +34,10 @@ bool InSession() noexcept { return sessionOn; }
 bool OnlineHostOnly() noexcept { return !sessionOn || host; }
 bool IsOnlineAuthority(const void*) noexcept { return !sessionOn || host; }
 float lastRouteGoal[3]{};
+int lastRouteBudget=0;
 npc::navigation::Result GroundNavigate(npc::navigation::RouteState&,const float* from,const float* to,float stop,
-    std::uint64_t,float* waypoint,npc::navigation::Profile) noexcept {
+    std::uint64_t,float* waypoint,npc::navigation::Profile,int budget) noexcept {
+    lastRouteBudget=budget;
     std::memcpy(lastRouteGoal,to,12);
     std::memcpy(waypoint,to,12);
     return npc::Horiz(from,to)>stop ? npc::navigation::Result::moving : npc::navigation::Result::arrived;
@@ -193,6 +195,7 @@ int main() {
         now+=npcgoal::kDwellMs;neutral();NpcPostInput(v);
         Check(posts[0].goal.current.kind==npcgoal::Kind::support && posts[0].at[2]==150 && paths[0] && At<float>(seat,0x2C4)!=0,
               "a friend under pressure 150 m off: helped, driven there by a route");
+        Check(lastRouteBudget==2,"its own goal's route: two navigation steps a frame");
         CommandUnit u[1]{};
         Check(TankCommandUnits(u,1)==1 && u[0].goal==static_cast<std::uint8_t>(npcgoal::Kind::support) && u[0].goalDrives && u[0].goalAt[2]==150,
               "the map's row carries its own goal (AUTO: SUPPORT) while it drives");
@@ -200,6 +203,7 @@ int main() {
         neutral();NpcPostInput(v);
         Check(!posts[0].goalDriving && posts[0].at[2]==-50 && posts[0].goal.current.kind==npcgoal::Kind::support,
               "the player's order first: its point driven, the goal kept underneath");
+        Check(lastRouteBudget==4,"an ordered route: four navigation steps a frame");
         goalFriend[0].at[2]=135;now+=npcgoal::kThinkMs;neutral();NpcPostInput(v);
         Check(posts[0].at[2]==-50 && posts[0].goal.current.at[2]==150,"under the order the goal still thinks (the friend moved under kRetargetM: kept)");
         goalFriend[0].at[2]=100;now+=npcgoal::kThinkMs;neutral();NpcPostInput(v);

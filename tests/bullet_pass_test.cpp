@@ -36,6 +36,7 @@ namespace crew {
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept { static Config c{};return c; }
 void Log(const char*,...) noexcept {}
+BulletAddBodyFn BulletCollectorFastPath() noexcept { return nullptr; }   // tests/native_body_math_test.cpp has its own
 int FaultLog(const char*,const EXCEPTION_POINTERS*) noexcept { return EXCEPTION_EXECUTE_HANDLER; }
 ULONGLONG GameMs() noexcept { return 1000; }
 ULONGLONG GameFrame() noexcept { return 60; }
