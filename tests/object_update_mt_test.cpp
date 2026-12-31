@@ -524,6 +524,93 @@ void SmallPoseWake(World& w) {
     std::puts("small poses: first job claimable, second wakes, live and large jobs wake immediately");
 }
 
+void WatchedPoses(World& w) {
+    {
+        Engine e;
+        if(!e.Init(image,0)){CHECK(false,"watch semaphore fixture");return;}
+        e.threadCount=1;
+        for(bool watching:{true,false}) {
+            e.watch.store(watching);
+            e.stats.Reset();
+            e.sleepers.store(1);
+            const auto l=Build(w,51,18,8,false);
+            calls.clear();
+            e.Open();
+            const unsigned held=watching ? 16u : 1u;
+            for(unsigned i=0;i<held;++i)e.Register(l.containers[i],true);
+            CHECK(e.pending==held && !e.stats.wakeCalls && e.stats.watched==(watching ? 16u : 0u) &&
+                  e.stats.heldSignals==(watching ? 0u : 1u) && WaitForSingleObject(e.nap,0)==WAIT_TIMEOUT,
+                  "unexpected signal or count for %u frozen poses",held);
+            e.Register(l.containers[held],true);
+            CHECK(e.stats.wakeCalls==1 && !e.sleepers.load() && WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,
+                  "pose %u must wake the sleeper",held+1);
+            e.Flush(Reason::kBoxQuery);
+            // Keep the backlog at one so the upper bound cannot mask a missing small-pose check.
+            e.sleepers.store(1);
+            e.Register(l.containers[17],false);
+            CHECK(e.stats.wakeCalls==2 && WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,
+                  "live input must wake immediately (watch=%d)",watching);
+            e.Close();
+            const auto large=Build(w,41,32,96,false);
+            unsigned char* big=nullptr;
+            for(auto* c:large.containers)if(At<std::uint64_t>(c,kCPartCount)>80){big=c;break;}
+            CHECK(big,"large watched pose fixture");
+            if(big) {
+                e.sleepers.store(1);
+                e.Open();
+                e.Register(big,true);
+                CHECK(e.tasks[0].r.actionCount>Engine::kSmallPose && e.stats.wakeCalls==3 &&
+                      WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"large pose must wake immediately (watch=%d)",watching);
+                e.Close();
+            }
+        }
+        e.threadCount=0;
+        e.sleepers.store(0);
+        e.Shutdown();
+    }
+
+    // Even 200 containers with 24 parts and 11 nodes fit in 8 MiB. Compare the entire fixture on every window.
+    const auto savedSize=w.size;
+    w.size=std::size_t{8}<<20;
+    for(unsigned workers:{1u,2u,8u}) {
+        Engine e;
+        if(!e.Init(image,workers)){CHECK(false,"watch pool init");continue;}
+        CHECK(e.threadCount==workers,"watch pool expected %u workers",workers);
+        if(e.threadCount!=workers){e.Shutdown();continue;}
+        e.watchOn.store(true);
+        // Start asleep so the second publication must wake a worker, independent of thread startup timing.
+        while(e.sleepers.load()!=static_cast<int>(workers))_mm_pause();
+        std::mt19937 rng(53);
+        for(unsigned window=0;window<500;++window) {
+            const unsigned count=window ? 1+rng()%200 : 2+rng()%199;
+            const unsigned seed=rng();
+            calls.clear();
+            RunStock(Build(w,seed,count,24,false));
+            const auto ref=Take(w);
+            const auto l=Build(w,seed,count,24,false);
+            calls.clear();
+            e.stats.Reset();
+            e.Open();
+            for(unsigned i=0;i<count;++i) {
+                e.Register(l.containers[i],true);
+                // Force one actual watch before testing its release, even if the caller usually wins every claim.
+                if(!window && i==0)continue;
+                if(!window && i==1)while(!e.watch.load())_mm_pause();
+                if(rng()%13==0)e.Flush(Reason::kBoxQuery);
+            }
+            e.Close();
+            while(e.sleepers.load()!=static_cast<int>(workers))_mm_pause();
+            CHECK(!e.watch.load(),"watch still set after Close: workers=%u window=%u",workers,window);
+            CHECK(e.stats.registered==count && e.stats.committed==e.stats.registered,
+                  "watch commit count: workers=%u window=%u",workers,window);
+            CHECK(Same(ref,Take(w),"watched poses"),"watch mismatch: workers=%u window=%u",workers,window);
+        }
+        e.Shutdown();
+    }
+    w.size=savedSize;
+    std::puts("watched poses: wake boundaries, stock memory and calls, idle pool after 500 windows each with 1/2/8 workers");
+}
+
 void SparseArena() {
     Engine e;
     if(!e.Init(image,0)){CHECK(false,"sparse arena init");return;}
@@ -1635,6 +1722,7 @@ int main(int argc,char** argv) {
     NativeReader(w);
     ImmediateBodies(w);
     SmallPoseWake(w);
+    WatchedPoses(w);
     SparseArena();
     DetachedPose(w);
     FrozenRepose(w);
