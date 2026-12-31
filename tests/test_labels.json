@@ -312,14 +312,6 @@
    ],
    "scripts": []
   },
-  "anim_ahead": {
-   "labels": [
-    "plugin-core",
-    "plugin-native",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
   "apc_troops_logic": {
    "labels": [
     "plugin-core",
@@ -574,18 +566,14 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
-    "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
-    "tests/autopilot/field_colour_availability.py",
     "tests/autopilot/gunpunch_analyze.py",
     "tests/autopilot/gunpunch_run.py",
     "tests/autopilot/launch_log.py",
     "tests/autopilot/live.py",
-    "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/smokecap_analyze.py",
     "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
-    "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/test_drive.py",
     "tests/autopilot/wind_flight_run.py",
@@ -887,6 +875,17 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "body_report": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/body_report_test.py"
+   ]
   },
   "building_airflow": {
    "labels": [
@@ -2090,11 +2089,7 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
-    "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
-    "tests/autopilot/field_colour_availability.py",
-    "tests/autopilot/mesh_colour_evidence.py",
-    "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/test_combined_arms_mission.py",
     "tests/test_destruct_data.py",
     "tools/terrain_check.py"
@@ -5169,15 +5164,6 @@
    ],
    "scripts": []
   },
-  "field_colour_availability": {
-   "labels": [
-    "test-data"
-   ],
-   "scripts": [
-    "tests/autopilot/field_colour_availability.py",
-    "tests/field_colour_availability_test.py"
-   ]
-  },
   "fieldshare": {
    "labels": [
     "plugin-core",
@@ -5311,7 +5297,6 @@
   "frame_pacing_sigs": {
    "labels": [
     "plugin-core",
-    "plugin-hud",
     "pylib-model",
     "test-data"
    ],
@@ -5617,90 +5602,12 @@
    ],
    "scripts": []
   },
-  "gpufx_ao12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_cluster12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
   "gpufx_compute": {
    "labels": [
     "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_compute12": {
-   "labels": [
-    "native-codec",
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-support",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_decal12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_extra_instances12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_extra_instances12_evidence": {
-   "labels": [
-    "misc",
-    "native-codec",
-    "plugin-core",
-    "pylib-model",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/gpufx_extra_instances12_evidence.py",
-    "tests/gpufx_extra_instances12_evidence_test.py"
-   ]
-  },
-  "gpufx_field12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_field_color12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
     "test-data"
    ],
    "scripts": []
@@ -5712,15 +5619,6 @@
     "plugin-native",
     "plugin-net",
     "plugin-support",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_fxaa12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
     "test-data"
    ],
    "scripts": []
@@ -5754,123 +5652,8 @@
    ],
    "scripts": []
   },
-  "gpufx_instance12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_instance12_evidence": {
-   "labels": [
-    "misc",
-    "native-codec",
-    "plugin-core",
-    "pylib-model",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/gpufx_instance12_evidence.py",
-    "tests/gpufx_instance12_evidence_test.py"
-   ]
-  },
-  "gpufx_layer12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_leaf12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_lighting12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
   "gpufx_lights": {
    "labels": [
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_lit12": {
-   "labels": [
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_marks12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_mesh12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_mesh12_paint_plan": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_native_atmosphere": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-support",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_plant12": {
-   "labels": [
-    "native-codec",
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-support",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_post12": {
-   "labels": [
-    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -5930,60 +5713,6 @@
    "scripts": []
   },
   "gpufx_sim": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_sky12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_ui12": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_ui12_hud": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_ui12_ms": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_ui12_trail_contracts": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
-  "gpufx_ui12_trails": {
    "labels": [
     "plugin-core",
     "plugin-hud",
@@ -6702,47 +6431,18 @@
   "hud_msaa_pair": {
    "labels": [
     "plugin-core",
-    "plugin-hud",
     "plugin-native"
    ],
    "scripts": []
   },
   "hud_pass_check": {
    "labels": [
-    "autoturret-tools",
-    "cockpit",
-    "edf41",
-    "edf5",
-    "guards",
-    "installer",
-    "misc",
     "native-codec",
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
     "pylib-model",
-    "sim",
-    "test-data",
-    "testhub",
-    "testrange",
-    "tools-misc",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
-    "tests/autopilot/_paths_autopilot.py",
-    "tests/autopilot/atmosphere_run.py",
-    "tests/autopilot/drive.py",
-    "tests/autopilot/field_colour_availability.py",
-    "tests/autopilot/mesh_colour_evidence.py",
-    "tests/autopilot/streamworld_fringe_analyze.py",
-    "tests/test_hud_pass_check.py",
-    "tools/terrain_check.py"
+    "tests/test_hud_pass_check.py"
    ]
   },
   "hud_present_check": {
@@ -7555,6 +7255,7 @@
   },
   "lockon": {
    "labels": [
+    "plugin-air",
     "plugin-core",
     "plugin-hud",
     "plugin-native",
@@ -7921,15 +7622,13 @@
    ],
    "scripts": []
   },
-  "material_pass_check": {
+  "material_key": {
    "labels": [
-    "native-codec",
-    "pylib-model",
+    "plugin-core",
+    "plugin-native",
     "test-data"
    ],
-   "scripts": [
-    "tests/test_material_pass_check.py"
-   ]
+   "scripts": []
   },
   "mech_jump": {
    "labels": [
@@ -8188,18 +7887,6 @@
    "scripts": [
     "tests/menu_preview_test.py",
     "tools/terrain_check.py"
-   ]
-  },
-  "mesh_colour_evidence": {
-   "labels": [
-    "cockpit",
-    "native-codec",
-    "pylib-model",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/autopilot/mesh_colour_evidence.py",
-    "tests/mesh_colour_evidence_test.py"
    ]
   },
   "missile_dud_native": {
@@ -8602,7 +8289,9 @@
   "native_body_math": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -9498,6 +9187,15 @@
    ],
    "scripts": []
   },
+  "perf_bodies": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "perf_d0_native": {
    "labels": [
     "plugin-core",
@@ -9597,11 +9295,7 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
-    "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
-    "tests/autopilot/field_colour_availability.py",
-    "tests/autopilot/mesh_colour_evidence.py",
-    "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/perfrun_test.py",
     "tests/step_ab_report_test.py",
     "tools/terrain_check.py"
@@ -10874,21 +10568,6 @@
     "tools/terrain_check.py"
    ]
   },
-  "render_coverage_report": {
-   "labels": [
-    "misc",
-    "native-codec",
-    "plugin-core",
-    "pylib-model",
-    "test-data",
-    "testrange",
-    "tools-misc"
-   ],
-   "scripts": [
-    "tests/render_coverage_report_test.py",
-    "tests/test_perf_surface.py"
-   ]
-  },
   "render_record": {
    "labels": [
     "plugin-core",
@@ -10896,6 +10575,40 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "render_stacks": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/drive.py",
+    "tests/render_stacks_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "rescue_logic": {
    "labels": [
@@ -10935,6 +10648,12 @@
     "plugin-core",
     "plugin-native",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "rip_sampler": {
+   "labels": [
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -11505,6 +11224,33 @@
    ],
    "scripts": []
   },
+  "scene_map_poses": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "scene_measure": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "scene_occlusion": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "scene_pool": {
    "labels": [
     "plugin-core",
@@ -11521,6 +11267,23 @@
    "scripts": [
     "tests/scene_pool_sig_audit.py"
    ]
+  },
+  "scene_terrain": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "scene_view_events": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
   },
   "scope_crosshair": {
    "labels": [
@@ -11804,6 +11567,26 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "sim_lod": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "sim_lod_runtime": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
     "plugin-support"
    ],
    "scripts": []
@@ -12442,8 +12225,6 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
-    "tests/autopilot/field_colour_availability.py",
-    "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/streamworld_earth_trip.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_fringe_run.py",
@@ -12661,8 +12442,6 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
-    "tests/autopilot/field_colour_availability.py",
-    "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/streamworld_earth_trip.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_local_trip.py",
