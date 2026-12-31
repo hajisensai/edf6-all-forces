@@ -126,7 +126,8 @@
   - `+0x20` fraction；
   - `+0x48` body id。
 - `0x230CA0` 会把两个向量整份拷贝（含 w），但没找到读这两个 w 的地方。
-- 所以 shadow 只比较 dword `{0,1,2,4,5,6,8,0x12}`。其余 dword 的差异记进 `unreadMask`，写成 `EXPANDCULL UNREAD` 日志行，不算不一致。
+- 射线的最近命中（`core+0x920`）还多读两个字段：`0x23253E` 调 `0x1082E0` → `0x11A9B60` 查命中面的材质，读 `+0x4C`（shape key）和 `+0x58` 的低 16 位（材质号）。形状命中（step 3）在 `0x23237D` 把材质参数写成 0，不读它们。
+- 所以 shadow 对形状命中只比较 dword `{0,1,2,4,5,6,8,0x12}`，对射线命中另加上面两个字段（`HitReadBits`）。其余 dword 的差异记进 `unreadMask`，写成 `EXPANDCULL UNREAD` 日志行，不算不一致。
 - r4 的 32 次 `SWEEPCULL MISMATCH` 都是「同 body、同 fraction」，只是 0x70 字节里别的字段不同。推测原因：`0x11A8A90` 栈上的 BodyInfo 有一个没初始化的 u16 填充（`rsp+0x42`，这一帧只写了 `+0x40` 的 word 和 `+0x44` 的 dword），被整块拷进了命中记录。这个推测要靠实机的 unreadMask 确认。
 
 ## 校验与观测

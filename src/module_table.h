@@ -7,13 +7,18 @@
 #include <cstdint>
 
 #include "module.h"
+#include "tick_class.h"
 #include "render_coverage.h"
 #include "plugin_log.h"
 #include "config.h"
 #include "native_body_math.h"
 #include "native_bone_update.h"
 #include "target_grid.h"
+#include "lock_walk.h"
+#include "team_wake.h"
+#include "bullet_blocks.h"
 #include "bullet_expand_cull.h"
+#include "bullet_step.h"
 #include "particle_throttle.h"
 #include "scene.h"
 #include "boarding.h"
@@ -194,7 +199,11 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
+    M(kLockWalk,"lock walk",kLoadOnly) \
+    M(kTeamWake,"team wake",kLoadOnly) \
+    M(kBulletBlocks,"bullet blocks",kLoadOnly) \
     M(kBulletExpandCull,"bullet expand cull",kLoadOnly) \
+    M(kBulletStep,"bullet step",kLoadOnly) \
     M(kParticleThrottle,"particle throttle",kLoadOnly) \
     M(kFsBudget,"fs budget",kLoadOnly) \
     M(kTeamCapacity,"team capacity",kLoadOnly) \
@@ -480,7 +489,11 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
+    {IP::kBeforeAppInit,Id::kLockWalk,&Install<&InstallLockWalk>},
+    {IP::kBeforeAppInit,Id::kTeamWake,&Install<&InstallTeamWake>},
+    {IP::kBeforeAppInit,Id::kBulletBlocks,&Install<&InstallBulletBlocks>},
     {IP::kBeforeAppInit,Id::kBulletExpandCull,&Install<&InstallBulletExpandCull>},   // bullets' group expansion: only the parts their sweep reaches (bullet_expand_cull.cpp)
+    {IP::kBeforeAppInit,Id::kBulletStep,&Install<&InstallBulletStep>},
     {IP::kBeforeAppInit,Id::kParticleThrottle,&Install<&InstallParticleThrottle>},   // high-load decimation and cap for pure visual particles (particle_throttle.cpp)
     {IP::kBeforeAppInit,Id::kTeamCapacity,&Install<&InstallTeamCapacity>}, // before the application's init builds the team manager (team_native.cpp): the PvP faction rows
     {IP::kBeforeAppInit,Id::kHavokProps,&Install<&InstallHavokProps>},     // before the application's init (so before any hknpWorld): the event dispatcher's uint32 indexes
@@ -925,6 +938,8 @@ constexpr VehicleEntry kVehicleSteps[]={
 #undef PROFILE_DIRECT
 #undef PROFILE_WRAPPED
 
+static_assert(tickclass::TicksClassified<tickclass::FirstBadRow(tickclass::kTickRows,kTicks)>::value);
+static_assert(tickclass::VehicleStepsClassified<tickclass::FirstBadRow(tickclass::kVehicleRows,kVehicleSteps)>::value);
 static_assert(PhasesInOrder(kInstalls) && PhasesInOrder(kResets) && PhasesInOrder(kTicks) && PhasesInOrder(kVehicleSteps),
               "each pass's table in its phases' order");
 static_assert(IdsInRange(kInstalls,kModuleCount) && IdsInRange(kResets,kModuleCount) && IdsInRange(kTicks,kModuleCount) &&

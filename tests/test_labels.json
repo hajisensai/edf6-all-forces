@@ -916,6 +916,22 @@
     "tests/building_wreck_group_guard.py"
    ]
   },
+  "bullet_blocks": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "bullet_candidates": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "bullet_expand_cull": {
    "labels": [
     "plugin-core",
@@ -934,6 +950,63 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "bullet_step": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "bullet_step_guard": {
+   "labels": [
+    "guards",
+    "plugin-core"
+   ],
+   "scripts": []
+  },
+  "bullet_step_install": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "busy_gate": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/drive.py",
+    "tests/busy_gate_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "bvm41_dataflow": {
    "labels": [
@@ -2207,6 +2280,65 @@
    "scripts": [
     "tests/test_custom_request_assets.py",
     "tools/terrain_check.py"
+   ]
+  },
+  "d3d_calls": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "d3d_calls_collect": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/d3d_calls_collect_test.py"
+   ]
+  },
+  "d3d_calls_record": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "d3d_calls_report": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/d3d_calls_report_test.py"
    ]
   },
   "damage_stats_check": {
@@ -6618,6 +6750,13 @@
     "tests/hudtext_fit.py"
    ]
   },
+  "hull_boxes": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "i18n_catalog": {
    "labels": [
     "autoturret-tools",
@@ -7376,6 +7515,14 @@
    "scripts": [
     "tests/lock_registry_native_audit.py"
    ]
+  },
+  "lock_walk_test": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
   },
   "lockon": {
    "labels": [
@@ -9345,6 +9492,40 @@
    ],
    "scripts": [
     "tests/perf_probe_native_audit.py"
+   ]
+  },
+  "perf_standard": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/drive.py",
+    "tests/perf_standard_test.py",
+    "tools/terrain_check.py"
    ]
   },
   "perf_surface": {
@@ -13149,6 +13330,15 @@
     "tests/team_native_sig_audit.py"
    ]
   },
+  "team_wake": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "terrain_check": {
    "labels": [
     "cockpit",
@@ -13257,6 +13447,23 @@
     "tools/test_domains.py",
     "tools/test_installer_incremental.py",
     "tools/test_installer_recovery.py"
+   ]
+  },
+  "testhub_calls": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/testhub_calls_test.py"
    ]
   },
   "testhub_dump_source": {
@@ -13440,6 +13647,13 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "tick_class": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -13758,6 +13972,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "pylib-model",
@@ -18558,6 +18773,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-ports",
     "plugin-support",
@@ -21661,6 +21877,7 @@
    "labels": [
     "installer",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-ports",
     "plugin-support",
@@ -22807,6 +23024,7 @@
    "labels": [
     "installer",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -26758,6 +26976,7 @@
    "labels": [
     "installer",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-sound",
     "plugin-support",

@@ -11,6 +11,7 @@
     int perfGpuTime=0;              // with debug: 1 GPU time by pass, recording halves, ring writers (startup); 2 the same hooks idle, 1 <-> 2 live
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
+    int d3dCalls=0;                 // developer: record the D3D11 calls to local files (src/d3d_calls): 1 counts, 2 also samples their time. Read once at the device creation
     int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
@@ -101,10 +102,13 @@
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
+    bool bulletBlocks=true;         // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/re/bullet-expand-cull-re.md)
     bool soldierSearchFlat=true;    // the stock soldiers' own enemy search (AssultSoldier slot 7, 0x59777B) scans each hostile set's objects from a flat copy of its order instead of the tree walk, the same answer bit for bit (target_grid.cpp Members); read every search
     int targetGridCell=32;          // the cell (m) of the nearest-enemy pick's team grids (target_grid.h; the grid doubles it when the members spread); read at each step's build
+    bool teamWakeFast=true;         // skip active members with no wake response on damage broadcasts (docs/re/team-wake-re.md)
     bool sweepIndex=true;           // the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/re/bullet-sweep-index-re.md)
+    bool bulletStepMT=true;         // parallel bullet sweeps on the attached Havok pool, read once per segment (bullet_step.cpp)
     bool particleThrottle=true;     // high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live
     int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
     int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
@@ -761,6 +765,7 @@
     n.perfGpuTime=ReadInt(L"PerfGpuTime",static_cast<DWORD>(n.perfGpuTime));
     n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
     n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
+    n.d3dCalls=ReadInt(L"D3DCalls",static_cast<DWORD>(n.d3dCalls));
     n.sceneWorkers=ReadInt(L"SceneWorkers",static_cast<DWORD>(n.sceneWorkers));
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
@@ -845,10 +850,13 @@
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
     n.scenePool=ReadBool(L"ScenePool",n.scenePool);
     n.scenePoolHelp=ReadBool(L"ScenePoolHelp",n.scenePoolHelp);
+    n.bulletBlocks=ReadBool(L"BulletBlocks",n.bulletBlocks);
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
     n.soldierSearchFlat=ReadBool(L"SoldierSearchFlat",n.soldierSearchFlat);
     n.targetGridCell=ReadInt(L"TargetGridCell",static_cast<DWORD>(n.targetGridCell));
+    n.teamWakeFast=ReadBool(L"TeamWakeFast",n.teamWakeFast);
     n.sweepIndex=ReadBool(L"SweepIndex",n.sweepIndex);
+    n.bulletStepMT=ReadBool(L"BulletStepMT",n.bulletStepMT);
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
     n.particleSoftCap=ReadInt(L"ParticleSoftCap",static_cast<DWORD>(n.particleSoftCap));
     n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
@@ -1410,6 +1418,7 @@
     n.sceneMeasure=static_cast<int>(FixInt("SceneMeasure",n.sceneMeasure,0,2));
     n.perfGpuTime=static_cast<int>(FixInt("PerfGpuTime",n.perfGpuTime,0,2));
     n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
+    n.d3dCalls=static_cast<int>(FixInt("D3DCalls",n.d3dCalls,0,2));
     n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
     n.preloadMode=static_cast<int>(FixInt("PreloadMode",n.preloadMode,0,2));
     n.crewDelayMs=FixInt("CrewDelayMs",static_cast<int>(n.crewDelayMs),0,600000);

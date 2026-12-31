@@ -21,6 +21,8 @@ macro_rules! guards {
 
 guards!(
     allclass_guard,
+    bullet_step_guard,
+    d3d_calls_guard,
     delete_entry_guard,
     frame_rate_net_guard,
     frame_rate_off_guard,

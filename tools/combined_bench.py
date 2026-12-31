@@ -13,8 +13,10 @@ from pathlib import Path
 import time
 
 import _paths  # noqa: F401
+import busy_gate
 import combined_arms_mission as ca
 import drive
+import d3d_calls_collect as records
 import edf41_objects
 import fortress_aa
 import gamelease
@@ -860,7 +862,10 @@ def main():
     parser.add_argument('--warm', type=int, default=25)
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
+    parser.add_argument('--busy-wait', type=float, default=busy_gate.BUSY_WAIT, metavar='S',
+                        help='the most the sampling may pause for a machine too busy to measure on (tools/busy_gate.py)')
     parser.add_argument('--ini', action='append', default=[])
+    parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
@@ -933,7 +938,7 @@ def main():
         crew = saved
         symbols = str(saved)
     drive.BELOW_NORMAL = False
-    launch_wait = round(perfrun.wait_quiet(), 1)  # outside the game lease and before the mission starts
+    busy = busy_gate.Busy(args.busy_wait)   # paused for in the battle (perfrun._sample); nothing waits before the launch
     with gamelease.lease(game, 'Steel Tide 160Hz'), drive.test_mount(game):
         mods = Path(game) / 'Mods'
         if not (mods / 'MAP/AF_STEELTIDE.MAC').is_file():
@@ -999,17 +1004,19 @@ def main():
         start = perfrun.log_mark(log)
         gate = drive.Gate()
         settings = ('Debug=1', 'PerfProbe=1', *args.ini)
+        mode = records.mode_of(args.calls, settings)
+        settings = records.with_mode(settings, mode)
         effective = drive.ini_with(game, settings)
-        common = drive.ini_text_with(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
+        common = drive.edit_ini(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
         content = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
-        marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, launch_wait=launch_wait, edf_dll=str(Path(game) / 'EDF.dll'),
+        marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, edf_dll=str(Path(game) / 'EDF.dll'),
                      expected_surface=args.expect_surface, requested_msaa=args.msaa, requested_s=args.seconds, shots=args.shots,
                      engine_sha256=digest(Path(game)/'EDF.dll'), autopilot_sha256=digest(Path(perfrun.AUTOPILOT)),
                      presentmon_enabled=bool(args.presentmon), setup_sha256=hashlib.sha256(common).hexdigest(),
                      content_sha256=hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
-                     dll=symbols, ini=args.ini,
+                     dll=symbols, ini=args.ini, d3dCalls=mode,
                      measure_surface=os.environ.get('EDF6_MEASURE_SURFACE',''),
                      particle_ring=os.environ.get('EDF6_PARTICLE_RING',''),
                      ui12_mode=os.environ.get('EDF6_UI12',''),
@@ -1029,6 +1036,7 @@ def main():
                               if dest.lower().endswith('.dll')})
         def measure():
             try:
+                perfrun.watch_busy(busy, game, gate)
                 reason = perfrun.wait_next(game, 0, 0, 120, 'range:8', 1, gate)
                 if reason:
                     raise RuntimeError(reason)
@@ -1063,7 +1071,7 @@ def main():
                 print('Measuring', marks, flush=True)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
-                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, fixed_start=True)
+                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)
@@ -1071,11 +1079,14 @@ def main():
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
         try:
-            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320,
+            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+int(busy.limit),
                 str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
-                ini=settings, shots=str(out/'shots') if args.shots else None,
+                ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
+            busy.stop()
+            perfrun.busy_ended(busy, [marks])
+            marks['busy'] = busy.summary()
             (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
             marks['unrestored'] = [p for p in touched if digest(mods/p) != before[p]]
             record_load(out, marks)
@@ -1093,6 +1104,8 @@ def main():
                 if digest(temp) == hashlib.sha256(files[path]).hexdigest():
                     temp.unlink()
         print(marks)
+        if marks['busy']['pauses'] or busy.over:
+            print(perfrun.paused_text(marks['busy']), 'The budgets below are of the longest stretch without a pause.')
         print('90 Hz:', summarize(out))
         print('170 Hz:', summarize170(out))
         status = 0 if args.burrow else report160(out)

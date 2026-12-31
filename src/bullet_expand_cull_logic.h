@@ -31,11 +31,11 @@ constexpr unsigned char kCaveUnwind[]{0x01,0x00,0x08,0x00,0x00,0x64,0x0B,0x00,0x
                                       0x00,0x00,0x52,0x00,0x70};
 static_assert(sizeof(kCaveUnwind)==sizeof(kAddBodyUnwindStock));
 // xgs World::CastShape(collector, world, &from, &to, &extent): the box of half size extent swept from -> to through
-// the broadphase, each overlapped body to the collector's addBody. The bullet step's three calls (rcx = core+0x800):
-// 0x234334 (move type 1), 0x234982 (2), 0x234B98 (3); all under the step 1 0x233BD0, whose only call is in the batch
+// the broadphase, each overlapped body to the collector's addBody. Only the two barrier casts are hooked here:
+// type 0 enters CastBulletSweep through the walk instead. All three originate in step 1, driven by the batch
 // step 0x237CF0. Each core's ray (0x8A0 -> 0x8B0) and its step-3 sphere (radius 0xBE0 = the extent) lie in that box.
 constexpr unsigned kCast=0x11A70B0;
-constexpr unsigned kCastCalls[]{0x234334,0x234982,0x234B98};
+constexpr unsigned kCastCalls[]{0x234334,0x234982};
 // The batch step's only call (0x704EB0): one step of every bullet. The box cache's generation goes up per call.
 constexpr unsigned kStep=0x237CF0,kStepCall=0x704ED4;
 // The step-3 command build (core, the 0xB0-byte command) and its only call, for the debug shadow check.
@@ -115,6 +115,16 @@ constexpr std::size_t kHitCount=0xC,kHitBytes=0x70;
 // hit body's id. 0x230CA0 copies the two vectors whole (w too); no reader of the copies' w was found.
 constexpr std::size_t kHitPos=0x00,kHitNormal=0x10,kHitFraction=0x20,kHitBody=0x48;
 constexpr std::size_t kHitReadDwords[]{0,1,2,4,5,6,8,0x12};
+// A ray's closest hit (core+0x920) also picks the struck face's material: 0x1082E0 -> 0x11A9B60 reads its shape key
+// +0x4C and its u16 material id +0x58. The step-3 hits' call passes 0 instead (0x23237D).
+constexpr std::size_t kHitShapeKey=0x4C,kHitMaterial=0x58;
+// The bits of a hit's dword the game reads; the rest is padding or never read.
+constexpr unsigned HitReadBits(std::size_t dw,bool ray) noexcept {
+    for(const std::size_t r:kHitReadDwords)if(r==dw)return ~0u;
+    if(ray && dw==kHitShapeKey/4)return ~0u;
+    if(ray && dw==kHitMaterial/4)return 0xFFFFu;
+    return 0;
+}
 
 // A body whose world box (its shape's calcAabb in its transform) is farther from the swept segment than the extent
 // plus this cannot be hit by the ray or the sphere (the cast's accuracy 0.001; 10 km floats 0.001 apart).

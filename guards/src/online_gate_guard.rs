@@ -164,8 +164,12 @@ fn damage(r: &Repo) -> Res {
     r.expect(precedes(hooks.body("void __fastcall AddBodyHook("), "SparesOwnRide(collector,body)", "nextAddBody(collector,body)"),
              "src/jet_hooks.cpp AddBodyHook: a round named the player is not kept off the vehicle they ride (self-hit)");
     let spare = hooks.body("bool SparesOwnRide(");
-    r.expect(precedes(spare, "if(!InSession())return false;", "Candidate(") && spare.contains("online::SparesRide(true,IsPlayer(human),target,target)"),
+    r.expect(precedes(spare, "if(!OnlineNow())return false;", "Candidate(") && spare.contains("online::SparesRide(true,IsPlayer(human),target,target)"),
              "src/jet_hooks.cpp SparesOwnRide: not the online-only rule (offline must stay stock)");
+    r.expect(hooks.body("bool OnlineNow(").contains("return f ? f->session : InSession();"),
+             "src/jet_hooks.cpp OnlineNow: the ride exemption must use the sweep session or InSession()");
+    r.expect(r.src("src/bullet_candidates.h")?.body("Scope() noexcept").contains("facts_.session=InSession();"),
+             "src/bullet_candidates.h Scope: the sweep session must come from InSession()");
     for head in ["bool PlayerShell(", "bool PlayerSideGun("] {
         r.expect(bay.body(head).contains("online::Shooter::localPlayer"), format!("src/jet_bay.cpp {head}): the player's own round is not marked as theirs (nobody would count it)"));
     }

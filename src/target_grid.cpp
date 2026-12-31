@@ -49,6 +49,8 @@ using UpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
 
 target_grid::Index index;
 target_grid::Members members;
+TeamSetListener teamListener{};
+bool gridInstalled=false;
 std::vector<const void*> pendingUpdates;
 // In the mixed range battle there were about three picks per step. Building all teams
 // costs more than those few native walks. Start a grid immediately after a busy step,
@@ -229,8 +231,10 @@ void __fastcall SearchWalk(void* mgr,int team,void* functor) {
 
 std::uintptr_t __fastcall InsertHook(void* row,void* hint,void* node,void* r9) {
     const auto r=reinterpret_cast<ForwardFn>(image+kInsert)(row,hint,node,r9);
-    index.Inserted(row,target_grid::Rd<void*>(node,target_grid::kNodeValue));
+    void* const o=target_grid::Rd<void*>(node,target_grid::kNodeValue);
+    index.Inserted(row,o);
     members.Changed(row);
+    if(teamListener.inserted)teamListener.inserted(row,o);
     return r;
 }
 std::uintptr_t __fastcall EraseHook(void* row,void* key,void* r8,void* r9) {
@@ -238,6 +242,7 @@ std::uintptr_t __fastcall EraseHook(void* row,void* key,void* r8,void* r9) {
     const auto r=reinterpret_cast<ForwardFn>(image+kErase)(row,key,r8,r9);
     index.Erased(row,o);
     members.Changed(row);
+    if(teamListener.erased)teamListener.erased(row,o);
     return r;
 }
 // The cave's call: (object, the update's argument, the update). Not noexcept: an exception out of an update goes on.
@@ -304,6 +309,9 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }
 }  // namespace
 
+bool TargetGridInstalled() noexcept { return gridInstalled; }
+void SetTeamSetListener(const TeamSetListener& listener) noexcept { teamListener=listener; }
+
 bool InstallTargetGrid() noexcept {
     if(!image)return false;
     for(const auto& f:kFingerprints)
@@ -338,6 +346,7 @@ bool InstallTargetGrid() noexcept {
     if(ok && search && !redirect(kSearchCall,kWalk,reinterpret_cast<void*>(&SearchWalk))) {
         Log("TARGETGRID soldier search call not redirected: its walk stays stock");search=false;
     }
+    gridInstalled=ok;
     if(ok){Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
     const bool undone=Undo(done,n);
     Log("TARGETGRID hooks not all in (%u): off%s",n,undone ? "" : ", NOT all put back");

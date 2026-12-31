@@ -92,6 +92,7 @@
 #include "gun_shake.h"
 #include "gpufx/gpufx.h"
 #include "aircraft_obstacle_logic.h"
+#include "hull_boxes.h"
 #include "patches.h"
 #include "scope_spread.h"
 #include "edf/enemy_points.h"
@@ -4625,8 +4626,8 @@ namespace {
 //  - movingMaps: every kMapLayer-colliding moving added body (e.g. MovingFortress).
 // Any ray segment missing all AABBs in a set skips the corresponding Havok raycast (and 16-step small-enemy loop
 // and ObjectUpdateMT Gate::kRay flush) with zero false negatives.
-struct HullBox { float lo[3],hi[3]; const void* owner; };
 struct BigHullIndex {
+    struct Pick { std::uint32_t index; bool wantMap,wantObj; };
     const void* scene=nullptr;
     std::uint32_t count=0,mission=0;
     const unsigned char* world=nullptr;
@@ -4634,64 +4635,26 @@ struct BigHullIndex {
     std::uint32_t scanned=0;
     std::uint32_t layers[32]{};
     bool ok=false;
-    std::vector<HullBox> bigHulls;
-    std::vector<HullBox> movingMaps;
+    hullbox::Boxes bigHulls,movingMaps;
+    std::vector<Pick> picks;
 
     void Reset() noexcept {
         scene=nullptr;world=nullptr;bodies=nullptr;scanned=0;ok=false;
-        bigHulls.clear();movingMaps.clear();
+        bigHulls.Clear();movingMaps.Clear();
     }
     static bool LayerHits(std::uint32_t queryLayer,std::uint32_t bodyFilter,const std::uint32_t* l) noexcept {
         if(bodyFilter&0x7FFF8000u)return true;
         const unsigned b=bodyFilter&0x1Fu;
         return ((l[queryLayer]>>b)&1u)!=0 || ((l[b]>>queryLayer)&1u)!=0;
     }
-    static bool SegmentHitsBox(const float* a,const float* b,const HullBox& box) noexcept {
-        // Fast bounding-box reject before slab clip.
-        const float minX=a[0]<b[0] ? a[0] : b[0],maxX=a[0]>b[0] ? a[0] : b[0];
-        if(maxX<box.lo[0] || minX>box.hi[0])return false;
-        const float minZ=a[2]<b[2] ? a[2] : b[2],maxZ=a[2]>b[2] ? a[2] : b[2];
-        if(maxZ<box.lo[2] || minZ>box.hi[2])return false;
-        const float minY=a[1]<b[1] ? a[1] : b[1],maxY=a[1]>b[1] ? a[1] : b[1];
-        if(maxY<box.lo[1] || minY>box.hi[1])return false;
-        float tmin=0.0f,tmax=1.0f;
-        for(int axis=0;axis<3;++axis) {
-            const float d=b[axis]-a[axis];
-            if(std::fabs(d)<1e-6f) {
-                if(a[axis]<box.lo[axis] || a[axis]>box.hi[axis])return false;
-                continue;
-            }
-            const float invD=1.0f/d;
-            float t0=(box.lo[axis]-a[axis])*invD;
-            float t1=(box.hi[axis]-a[axis])*invD;
-            if(t0>t1){const float tmp=t0;t0=t1;t1=tmp;}
-            if(t0>tmin)tmin=t0;
-            if(t1<tmax)tmax=t1;
-            if(tmin>tmax)return false;
-        }
-        return true;
-    }
-    bool AnyHullHit(const float* a,const float* b,const void* aircraft,const void* intentionalTarget) const noexcept {
-        for(const HullBox& hb:bigHulls) {
-            if(hb.owner && (hb.owner==aircraft || hb.owner==intentionalTarget))continue;
-            if(SegmentHitsBox(a,b,hb))return true;
-        }
-        return false;
-    }
-    bool AnyMovingMapHit(const float* a,const float* b) const noexcept {
-        for(const HullBox& mb:movingMaps)
-            if(SegmentHitsBox(a,b,mb))return true;
-        return false;
-    }
     __declspec(noinline) void ScanRange(const unsigned char* bodyBase,std::uint32_t from,std::uint32_t to,
                                         const unsigned char* prop0) noexcept {
         constexpr unsigned kUfoCarrier=0x17C9930,kTeleportShip=0x17C9DC0;
         constexpr float kPad=1.0f;
-        const std::uint32_t propCount=prop0 ? At<std::uint32_t>(prop0,0x18) : 0;
-        const auto* propBits=prop0 ? At<const std::uint32_t*>(prop0,0x08) : nullptr;
-        const auto* propVals=prop0 ? At<const void* const*>(prop0,0x20) : nullptr;
+        picks.clear();
         for(std::uint32_t i=from;i<to;++i) {
             const unsigned char* const b=bodyBase+static_cast<std::size_t>(i)*kBodySize;
+            if(i+8<to)_mm_prefetch(reinterpret_cast<const char*>(b+8*kBodySize+0x80),_MM_HINT_T0);
             if(!b[0x88])continue;   // not added to broadphase
             const std::uint32_t flags=At<std::uint32_t>(b,kBodyFlags);
             if(!(flags&3u))continue;
@@ -4699,20 +4662,34 @@ struct BigHullIndex {
             const bool wantMap=!(flags&1u) && LayerHits(kMapLayer,filter,layers);
             const bool wantObj=LayerHits(kObjectLayer,filter,layers);
             if(!wantMap && !wantObj)continue;
+            picks.push_back({i,wantMap,wantObj});
+        }
+        const std::uint32_t propCount=prop0 ? At<std::uint32_t>(prop0,0x18) : 0;
+        const auto* propBits=prop0 ? At<const std::uint32_t*>(prop0,0x08) : nullptr;
+        const auto* propVals=prop0 ? At<const void* const*>(prop0,0x20) : nullptr;
+        for(std::size_t j=0;j<picks.size();++j) {
+            if(j+4<picks.size()) {
+                const Pick& ahead=picks[j+4];
+                _mm_prefetch(reinterpret_cast<const char*>(bodyBase+ahead.index*kBodySize+0x60),_MM_HINT_T0);
+                if(ahead.wantObj && propVals && ahead.index<propCount)
+                    _mm_prefetch(reinterpret_cast<const char*>(propVals+ahead.index),_MM_HINT_T0);
+            }
+            const auto [i,wantMap,wantObj]=picks[j];
+            const unsigned char* const b=bodyBase+static_cast<std::size_t>(i)*kBodySize;
             // hknpBody +0x60..+0x77 layout (0xDB0F5B..0xDB0F72): [hi.x, hi.y, hi.z, lo.z, lo.x, lo.y].
             const float rawBox[6]={
                 At<float>(b,0x70),At<float>(b,0x74),At<float>(b,0x6C),
                 At<float>(b,0x60),At<float>(b,0x64),At<float>(b,0x68),
             };
             const bool valid=obstacle::ValidBox(rawBox);
-            HullBox hb{};
+            hullbox::Box hb{};
             if(valid) {
                 hb.lo[0]=rawBox[0]-kPad;hb.lo[1]=rawBox[1]-kPad;hb.lo[2]=rawBox[2]-kPad;
                 hb.hi[0]=rawBox[3]+kPad;hb.hi[1]=rawBox[4]+kPad;hb.hi[2]=rawBox[5]+kPad;
             } else {
                 hb.lo[0]=hb.lo[1]=hb.lo[2]=-1e30f;hb.hi[0]=hb.hi[1]=hb.hi[2]=1e30f;
             }
-            if(wantMap)movingMaps.push_back(hb);
+            if(wantMap)movingMaps.Add(hb,nullptr);
             if(!wantObj)continue;
             const void* owner=nullptr;
             if(propBits && propVals && i<propCount && ((propBits[i>>5]>>(i&31u))&1u))owner=propVals[i];
@@ -4725,10 +4702,7 @@ struct BigHullIndex {
                 const auto vt=At<const unsigned char*>(owner,0);
                 keep=vt==image+kTeleportShip || vt==image+kUfoCarrier || KnownVehicle(owner);
             }
-            if(keep) {
-                hb.owner=owner;
-                bigHulls.push_back(hb);
-            }
+            if(keep)bigHulls.Add(hb,owner);
         }
     }
     bool Ensure() noexcept {
@@ -4748,7 +4722,7 @@ struct BigHullIndex {
                                    world==hc.world && bodies==bodyBase && scanned<bodyCount;
             if(!incremental) {
                 ok=false;
-                bigHulls.clear();movingMaps.clear();
+                bigHulls.Clear();movingMaps.Clear();
                 void* const* const fw=reinterpret_cast<void* const*>(image+kFilterWrapperRva);
                 if(!Readable(fw,8) || !*fw)return false;
                 auto* const w=static_cast<unsigned char*>(*fw);
@@ -4830,7 +4804,7 @@ float AircraftObstacleRayExWithMap(const float* a,const float* b,const void* air
     obstacle::HullHit& dst=out ? *out : local;
     dst=obstacle::HullHit{};
     const bool indexed=bigHullIndex.Ensure();
-    const float object=(!indexed || bigHullIndex.AnyHullHit(a,b,aircraft,intentionalTarget))
+    const float object=(!indexed || bigHullIndex.bigHulls.Any(a,b,aircraft,intentionalTarget))
                            ? ObjectHullRay(a,b,aircraft,intentionalTarget,&dst) : -1.0f;
     if(!bodyOk)return object;
     if(mapDist>=0.0f && (object<0.0f || mapDist<object) && BodyKind(mapBody)==mapfloor::Body::moving) {
@@ -4852,10 +4826,10 @@ float AircraftObstacleRayEx(const float* a,const float* b,const void* aircraft,c
     obstacle::HullHit& dst=out ? *out : local;
     dst=obstacle::HullHit{};
     const bool indexed=bigHullIndex.Ensure();
-    const float object=(!indexed || bigHullIndex.AnyHullHit(a,b,aircraft,intentionalTarget))
+    const float object=(!indexed || bigHullIndex.bigHulls.Any(a,b,aircraft,intentionalTarget))
                            ? ObjectHullRay(a,b,aircraft,intentionalTarget,&dst) : -1.0f;
     if(!bodyOk)return object;
-    if(indexed && !bigHullIndex.AnyMovingMapHit(a,b))return object;
+    if(indexed && !bigHullIndex.movingMaps.Any(a,b))return object;
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     const float len=vec::Len(d);
     const float unit[3]={len>1e-4f ? d[0]/len : 0.0f,len>1e-4f ? d[1]/len : 0.0f,len>1e-4f ? d[2]/len : 1.0f};

@@ -130,7 +130,7 @@ def main(argv: list[str]) -> int:
                     rc = drive.run(game, 'range', 1, seconds, None, place=tuple(mine),
                                    ini=('RangePlace=1', 'TerrainDestruction=1',
                                         'StreamWorldProps=1'),
-                                   extra=(props, track), during=until_ended(log, start))
+                                   extra=(props, track), during=until_ended(log, start), calls=0)
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
                         f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')
