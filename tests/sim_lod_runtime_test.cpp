@@ -36,8 +36,15 @@ bool SetObjectUpdateFilter(ObjectUpdateFilter f) noexcept {
     return true;
 }
 void stepab::AddNote(stepab::Note f) noexcept {fixture::note=f;}
+bool IsSoldierClass(const void* o) noexcept {
+    return simlod::KindOf(At<const unsigned char*>(o,0))==simlod::Kind::soldier;
+}
+bool KnownVehicle(const void* o) noexcept {
+    const auto k=simlod::KindOf(At<const unsigned char*>(o,0));
+    return k==simlod::Kind::ground || k==simlod::Kind::air;
+}
 const char* VehicleClassName(const void* o) noexcept {
-    return simlod::KindOf(At<const unsigned char*>(o,0))==simlod::Kind::ground?"vehicle":nullptr;
+    return KnownVehicle(o)?"Vehicle402_Rocket":"vehicle";
 }
 }
 namespace {
@@ -160,6 +167,7 @@ void Timing(){
 void Holds(){
     Actor playerActor;
     playerActor.o[kHumanPlayer]=1;
+    Put<void*>(playerActor.o,kHumanPad,playerActor.o);
     for(unsigned reason=0;reason<7;++reason){
         Actor a;
         Warm(a);
@@ -193,6 +201,64 @@ void Holds(){
     }
 }
 
+void Combat(){
+    Actor playerActor,unknown(0x1000);
+    const auto base=reinterpret_cast<std::uintptr_t>(image);
+    soldier_identity::checkedBase=base;
+    std::uintptr_t clones[2][2]={{base+soldier_identity::kAssultSoldierCol,0},{base+soldier_identity::kAssultSoldierCol,0}};
+    playerActor.o[kHumanPlayer]=1;
+    Put<void*>(playerActor.o,kHumanPad,playerActor.o);
+    unsigned char seat[kSeatStride]{};
+    Put<void*>(seat,kSeatRider,playerActor.o);
+    Put<void*>(seat,kSeatRiderCtrl,playerActor.ctrl);
+    Put<void*>(unknown.o,kSeats,seat);
+    Put<std::uint64_t>(unknown.o,kSeatCount,1);
+    CHECK(!IsPlayers(unknown.o));
+    for(auto& clone:clones){
+        Put<void*>(playerActor.o,0,clone+1);
+        CHECK(IsPlayers(playerActor.o));
+        Actor a(human);
+        Warm(a);
+        Start();NoteDamage(playerActor.o,a.o);
+        CHECK(Stock(Both(a)) && Lookup(a.o)->hold.until==arg.step+300);
+    }
+    soldier_identity::checkedBase=0;
+    Put<void*>(playerActor.o,0,image+soldier);
+    for(unsigned reason=0;reason<4;++reason){
+        Actor a(human),v(ground);
+        Warm(a);
+        Start();
+        if(reason==0)NoteFire(a.o);
+        if(reason==1)NoteDamage(a.o,v.o);
+        if(reason==2)NoteDamage(unknown.o,a.o);
+        if(reason==3)NoteDamage(a.o,playerActor.o);
+        const unsigned duration=reason==3?300u:12u;
+        for(unsigned i=0;i<duration;++i){
+            if(i)Start();
+            CHECK(Stock(Both(a)) && Period(a.o)==1);
+        }
+        Start();Both(a);CHECK(Period(a.o)==3);
+    }
+    for(unsigned reason=0;reason<3;++reason){
+        Actor a,b(human),v(ground);
+        for(int i=0;i<20;++i){Start();Both(a);Both(v);}
+        Start();NoteDamage(playerActor.o,a.o);
+        zoom=reason==0;heat=reason==1;
+        for(unsigned i=0;i<20;++i){
+            Start(reason!=2);
+            if(reason==2)SeeView(nullptr,0);
+            CHECK(Stock(Both(a)) && Stock(Both(v)) && !Lookup(v.o)->cadence.reduced);
+            if(!i)NoteDamage(playerActor.o,b.o); // before b's first decision
+            NoteFire(v.o);
+            CHECK(Stock(Both(b)));
+        }
+        zoom=heat=false;
+        for(unsigned i=1;i<=13;++i){
+            Start();Both(a);Both(b);Both(v);
+            CHECK(Period(a.o)==1 && Period(b.o)==1 && Period(v.o)==(i<12?1u:2u));
+        }
+    }
+}
 void Globals(){
     for(unsigned reason=0;reason<6;++reason){
         Actor a;
@@ -200,7 +266,9 @@ void Globals(){
         locals=reason==0?2:1;zoom=reason==1;heat=reason==2;paused=reason==3;config.simLod=reason!=4;
         if(reason==5)for(unsigned i=0;i<3;++i){Start(false);Both(a);CHECK(Period(a.o)==3);}
         Start(reason!=5);
-        CHECK(Stock(Both(a)) && Used()==0 && a.ctrl[3]==1);
+        CHECK(Stock(Both(a)) && Period(a.o)==1);
+        if(reason==4)CHECK(Used()==0 && a.ctrl[3]==1);
+        else CHECK(Used()==1 && a.ctrl[3]==2 && !Lookup(a.o)->cadence.reduced);
         locals=1;zoom=heat=paused=false;config.simLod=true;
     }
     Actor s,h(human),g(ground),f(air);
@@ -334,12 +402,13 @@ void Identity(){
     Put<void*>(a.o,0,image+human);
     Warm(a);
     Actor b;
+    a.o[0x18]|=4;
     for(unsigned i=0;i<40;++i){
         Start();Both(b);
         if(i>=2)CHECK(Period(a.o)==1);
     }
     CHECK(a.other[3]==1 && Used()==1);
-    tick.count+=9;Start();CHECK(Stock(Both(b)) && !Used() && !view.valid);
+    tick.count+=9;Start();CHECK(Stock(Both(b)) && Used()==1 && view.valid);
 }
 void Foreign(){
     Actor a;
@@ -413,8 +482,11 @@ void Origin(){
     Warm(a);
     CHECK(Used()==1 && view.valid && a.ctrl[3]==2);
     const float offset[]={100,0,-50};
+    const auto until=Lookup(a.o)->hold.until;
     TellOriginShifted(offset);
-    CHECK(!Used() && !view.valid && a.ctrl[3]==1 && Period(a.o)==1);
+    CHECK(Used()==1 && !view.valid && a.ctrl[3]==2 && Period(a.o)==1);
+    CHECK(Lookup(a.o)->position[0]==750 && Lookup(a.o)->position[2]==-50 && Lookup(a.o)->hold.until==until);
+    Reset();CHECK(!Used() && a.ctrl[3]==1);
     Warm(a);
 }
 void Native(){
@@ -465,7 +537,7 @@ int main(int argc,char** argv){
     }
     config.enabled=config.simLod=config.objectUpdateMT=true;
     camera[10]=1.f;
-    Timing();Holds();Globals();Network();Identity();Foreign();Occupied();CatchUp();Origin();
+    Timing();Holds();Combat();Globals();Network();Identity();Foreign();Occupied();CatchUp();Origin();
     CHECK(!Used() && !stats.faults);
     delete[] rows;
     rows=nullptr;

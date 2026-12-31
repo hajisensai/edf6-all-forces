@@ -4,6 +4,7 @@
 #include "edf_layout.h"
 #include "layout.h"
 #include "objref.h"
+#include "soldier_identity.h"
 #include "scene.h"
 #include "firstperson.h"
 #include "infantryscope.h"
@@ -22,7 +23,6 @@
 
 namespace crew::simlod {
 namespace {
-OriginShiftHook originShift([](const float*) noexcept {Reset();});
 struct Class {unsigned rva;Kind kind;};
 constexpr Class classes[]={
     {0x17C0BD0,Kind::humanoid},{0x17C1EF8,Kind::humanoid},{0x17C4D70,Kind::humanoid},
@@ -61,7 +61,7 @@ struct Entry {
     std::uint8_t period;
     Choice choice;
 };
-struct StepState {std::uint32_t step;bool valid,ready,online,bones;};
+struct StepState {std::uint32_t step;bool valid,enabled,ready,online,bones;};
 struct Counts {
     unsigned tracked=0,two=0,three=0,skip4=0,skip5=0,gap=0,faults=0;
 };
@@ -77,6 +77,14 @@ constexpr unsigned kWays=8,kRows=256*kWays;
 Entry* rows=nullptr;
 unsigned cursor=0;
 std::uint32_t serial=0;
+OriginShiftHook originShift([](const float* off) noexcept {
+    view.valid=state.valid=false;
+    if(rows)for(unsigned i=0;i<kRows;++i)if(rows[i].owner){
+        AddOffset(rows[i].position,off);
+        rows[i].period=1;
+        rows[i].cadence.Start(rows[i].seen);
+    }
+});
 
 int Note(char* buffer,std::size_t size) noexcept {
     const auto n=adoption;
@@ -113,30 +121,35 @@ Entry* Slot(const void* o,std::uint32_t now) noexcept {
         Entry& e=group[i];
         if(e.owner.obj==o)return &e;
         if(!e.owner)empty=&e;
-        else if(now-e.seen>8)stale=&e;
+        else if(now-e.seen>8 && !objref::ExistsHeld(e.owner))stale=&e;
     }
     return empty?empty:stale;
 }
-bool Ready(std::uint32_t step) noexcept {
-    if(state.valid && state.step==step)return state.ready;
-    if(state.valid && step-state.step>8)Reset();
+bool Enabled() noexcept {
+    return Cfg().enabled && Cfg().simLod && stepab::On(stepab::Item::distant);
+}
+bool BeginStep(std::uint32_t step) noexcept {
+    if(state.valid && state.step==step)return state.enabled;
+    if(!Enabled()){
+        if(state.enabled || serial)Reset();
+        state={step,true,false,false,false,false};
+        return false;
+    }
     unsigned char* p[2]{};
     InfantryScopeCue cue{};
     const auto& cfg=Cfg();
-    const bool ready=cfg.enabled && cfg.simLod && stepab::On(stepab::Item::distant) &&
-        !GamePaused() && view.Fresh(step) && LocalPlayers(p,2)==1 && !InfantryScopeNow(&cue) &&
+    const bool ready=!GamePaused() && view.Fresh(step) && LocalPlayers(p,2)==1 && !InfantryScopeNow(&cue) &&
         thermal::GetStatus(p[0]).requested==thermal::Mode::optical;
-    if(state.ready && !ready)Reset();
-    state={step,true,ready,edf41net::Online(),cfg.objectUpdateMT && ObjectUpdateWorkersReady()};
-    if(!ready)return false;
+    state={step,true,true,ready,edf41net::Online(),cfg.objectUpdateMT && ObjectUpdateWorkersReady()};
     for(unsigned i=0;i<64;++i){
         auto& e=rows[cursor];
         cursor=(cursor+1)%kRows;
-        if(e.owner && step-e.seen>8)e=Entry{};
+        if(e.owner && step-e.seen>8 && !objref::ExistsHeld(e.owner))e=Entry{};
     }
     return true;
 }
 bool PlayerAboard(unsigned char* o) noexcept {
+    if(!KnownVehicle(o))return false;
     const unsigned count=SeatCount(o);
     for(unsigned i=0;i<count;++i)if(AnyPlayerIn(SeatAt(o,i)))return true;
     return false;
@@ -146,10 +159,11 @@ bool Action(unsigned char* o,Kind k) noexcept {
     return k==Kind::soldier && (o[kHumanPlayer] || o[0x1180] || o[0x711]!=2 || At<const void*>(o,kHumanVehicleCtrl) ||
         (At<unsigned>(o,0x39C)&~2u) || (At<unsigned>(o,0x5D0)&6u) || At<const void*>(o,0x1A28) || At<unsigned>(o,0xD70));
 }
+// Commanded and scripted units keep running their logic, only pose updates are throttled.
 unsigned Rate(Entry& e,unsigned char* o,float hp,const float* pos,std::uint32_t now) noexcept {
     const bool finite=Finite3(pos);
     if(hp<e.hp || (finite && Distance2(pos,e.position)>Square(kMostMove)) || Action(o,e.kind))e.hold.Extend(now,kActionHold);
-    if(o[kDead] || At<const void*>(o,kSelf)!=o || !std::isfinite(hp) || hp<=0 || !finite)return 1;
+    if(!state.ready || o[kDead] || At<const void*>(o,kSelf)!=o || !std::isfinite(hp) || hp<=0 || !finite)return 1;
     if(state.online && (e.kind==Kind::ground || OnlineRunsHere(o))){++stats.online;return 1;}
     if(!state.bones && (e.kind==Kind::soldier || e.kind==Kind::humanoid))return 1;
     if(e.hold.Active(now)){++stats.held;return 1;}
@@ -158,29 +172,37 @@ unsigned Rate(Entry& e,unsigned char* o,float hp,const float* pos,std::uint32_t 
     return range.period;
 }
 
-Entry* Select(unsigned char* o,const StepArg& arg){
-    const auto* vt=At<const unsigned char*>(o,0);
-    const auto kind=KindOf(vt);
-    if(kind==Kind::none || !Ready(arg.step))return nullptr;
-    auto* slot=Slot(o,arg.step);
+Entry* Track(const unsigned char* o,const unsigned char* vt,Kind kind,std::uint32_t now){
+    auto* slot=Slot(o,now);
     if(!slot){++stats.full;return nullptr;}
     auto& e=*slot;
     const auto* resource=At<const void*>(o,8);
     const bool fresh=!e.owner.Is(o) || e.vt!=vt || e.resource!=resource;
-    if(!fresh && e.seen==arg.step)return slot;
-    const float hp=At<float>(o,kHp);
-    const auto* pos=reinterpret_cast<const float*>(o+kPosition);
     if(fresh){
         e=Entry{};
         e.owner=ObjRef::Of(o);
         if(!e.owner)return nullptr;
         e.vt=vt;e.resource=resource;e.kind=kind;e.serial=serial++;
-        e.hold.Start(arg.step);e.hold.Extend(arg.step,kActionHold);
-        e.cadence.Start(arg.step);
-        e.hp=hp;
-        std::memcpy(e.position,pos,sizeof e.position);
+        e.seen=now-1;e.period=1;
+        e.hold.Start(now);e.hold.Extend(now,kActionHold);
+        e.cadence.Start(now);
+        e.hp=At<float>(o,kHp);
+        std::memcpy(e.position,o+kPosition,sizeof e.position);
     }
-    const auto period=Rate(e,o,hp,pos,arg.step);
+    return slot;
+}
+Entry* Select(unsigned char* o,const StepArg& arg){
+    const auto* vt=At<const unsigned char*>(o,0);
+    const auto kind=KindOf(vt);
+    if(kind==Kind::none || !BeginStep(arg.step))return nullptr;
+    auto* slot=Track(o,vt,kind,arg.step);
+    if(!slot || slot->seen==arg.step)return slot;
+    auto& e=*slot;
+    const float hp=At<float>(o,kHp);
+    const auto* pos=reinterpret_cast<const float*>(o+kPosition);
+    const bool discontinuous=arg.step-e.seen>1;
+    if(!state.ready || discontinuous)e.cadence.Start(arg.step);
+    const auto period=discontinuous?1u:Rate(e,o,hp,pos,arg.step);
     const auto last=e.cadence.last;
     e.choice=kind==Kind::air ? Choice{Act::stock,1} : e.cadence.Next(arg,period,e.serial);
     // 57518C ignores remaining when +12D4 is clear. 496B81/496C48 skip
@@ -269,13 +291,15 @@ void __fastcall Pre(void* o,void* arg,void(__fastcall* update)(void*,void*)){
 
 bool IsPlayers(const void* o) noexcept {
     if(!o || !edf::Readable(o,sizeof(void*)))return false;
-    if(KindOf(At<const unsigned char*>(o,0))==Kind::soldier)
-        return edf::Readable(o,kHumanPlayer+1) && At<unsigned char>(o,kHumanPlayer)!=0;
-    return VehicleClassName(o) && PlayerAboard(static_cast<unsigned char*>(const_cast<void*>(o)));
+    if(IsPlayerClassSoldier(o))return edf::IsAnyPlayer(static_cast<const unsigned char*>(o));
+    return PlayerAboard(static_cast<unsigned char*>(const_cast<void*>(o)));
 }
 void Extend(const void* o,std::uint32_t now,unsigned steps) noexcept {
-    auto* e=Lookup(o);
-    if(e && e->owner.Is(o))e->hold.Extend(now,steps);
+    if(!o || !stepobj::Reads(o,kSelfCtrl+8))return;
+    const auto* vt=At<const unsigned char*>(o,0);
+    const auto kind=KindOf(vt);
+    if(kind!=Kind::none)
+        if(auto* e=Track(static_cast<const unsigned char*>(o),vt,kind,now))e->hold.Extend(now,steps);
 }
 
 constexpr unsigned kLoop=0x1199250,kSite=kLoop+12;
@@ -335,8 +359,14 @@ bool Install() noexcept {
 void SeeView(const float* camera,float fov) noexcept {
     if(GameThread())view.Set(camera,fov,StepNow());
 }
+void NoteFire(const void* shooter) noexcept {
+    if(!GameThread() || !Enabled())return;
+    __try {Extend(shooter,StepNow(),kActionHold);}
+    __except(EXCEPTION_EXECUTE_HANDLER){Fault(shooter);}
+}
 void NoteDamage(const void* attacker,const void* victim) noexcept {
-    if(!GameThread() || !state.ready)return;
+    if(!GameThread() || !Enabled())return;
+    NoteFire(attacker);
     __try {
         const auto now=StepNow();
         if(IsPlayers(attacker) || IsPlayers(victim)){
