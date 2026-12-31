@@ -401,6 +401,7 @@ std::uint64_t WastedFireVersion() noexcept { return wastedVersion; }
 // The parallel seat picks (unit_step.cpp), the fight's statistics and the distant units' rate: none on these fixtures.
 bool WastedFirePrimed() noexcept { return false; }
 bool SeatGuns(const unsigned char*,unsigned,seatpick::Guns&) noexcept { return false; }
+const enemypoints::StepPoints* EnemyPointsThisStep(const unsigned char*) noexcept { return nullptr; }
 bool unitstep::Add(const unitstep::Batch&) noexcept { return false; }
 bool unitstep::Split() noexcept { return false; }
 bool unitstats::active=false;
