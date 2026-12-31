@@ -24,7 +24,21 @@ template<class F> F Native(unsigned rva) noexcept {
 }
 
 template<int Parameter> void __fastcall ParameterSet(void* player,float value) noexcept {
-    Native<void(__fastcall*)(void*,int,float)>(0x102151C)(At<void*>(player,0x140),Parameter,value);
+    const auto set=Native<void(__fastcall*)(void*,int,float)>(0x102151C);
+    auto* const object=At<void*>(player,0x140);
+    if constexpr (Parameter==5 || Parameter==6) {
+        // Preserve the sign of zero and every finite input, including a VR
+        // override. CRI's additive pan wrap does not terminate on NaN/Inf.
+        const auto bits=At<std::uint32_t>(&value,0);
+        if ((bits&0x7F800000u)==0x7F800000u) {
+            // The engine writes interior before azimuth. Reset that one
+            // player's directional weight too: angle zero alone points in
+            // front. Keep this pair in one already-ordered sound command.
+            if constexpr (Parameter==5) set(object,6,0.f);
+            value=0.f;
+        }
+    }
+    set(object,Parameter,value);
 }
 
 CriTable Table() noexcept {
