@@ -8,7 +8,7 @@
 //    one, its window is made off screen and never activates;
 //  - every second, and when the keys change, a row in <dll>.log: the game's committed memory (and its peak), its RAM,
 //    and the machine's free RAM and commit, so a mission's load shows as a curve;
-//  - commands in <dll>.cmd (one at a time, cleared once run): "mem", "quit <pid>" (the game's own ExitApp way), "crash av|abort|
+//  - commands in <dll>.cmd (one at a time, cleared once run): "mem", "quit" (the game's own ExitApp way), "crash av|abort|
 //    terminate [game]" (a crash on purpose: EDF6VehicleCrew's crash dump checked in the real game), and, written
 //    before the launch, "mission <row|RM015|M001|range> [difficulty 0-4] [hq]": straight into that offline mission, no menu
 //    (with "hq": that pack's mode and row made current and the HQ menu shown instead, for its pictures)
@@ -32,6 +32,7 @@
 //    first mission runs (its loading over), as "NEXT k entered" for the later ones.
 //    All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "key_hold.h"
+#include "run_token.h"
 #include "probe_args.h"
 
 #include <Windows.h>
@@ -1163,38 +1164,34 @@ void Crash(const char* text) noexcept {
     else Log("CMD crash: unknown kind %s (av, abort, terminate)",how);
 }
 
-constexpr bool QuitForProcess(std::string_view line, DWORD current) noexcept {
-    constexpr std::string_view spaces=" \t";
-    const auto first=line.find_first_not_of(spaces);
-    if(first==line.npos || line.substr(first,4)!="quit")return false;
-    line.remove_prefix(first+4);
-    const auto begin=line.find_first_not_of(spaces);
-    if(begin==line.npos || begin==0)return false;
-    DWORD pid=0;
-    for(const char c:line.substr(begin,line.find_last_not_of(spaces)-begin+1)){
-        if(c<'0' || c>'9')return false;
-        const auto digit=static_cast<DWORD>(c-'0');
-        if(pid>(MAXDWORD-digit)/10)return false;
-        pid=pid*10+digit;
-    }
-    return pid==current;
+char runToken[33]{};
+constexpr auto sampleToken="0123456789abcdef0123456789abcdef";
+static_assert(std::string_view(autopilot::Payload("0123456789abcdef0123456789abcdef\tquit",sampleToken))=="quit");
+static_assert(!autopilot::Payload("quit",sampleToken));
+static_assert(!autopilot::Payload("1123456789abcdef0123456789abcdef quit",sampleToken));
+static_assert(!autopilot::Payload("0123456789abcdef0123456789abcdef0 quit",sampleToken));
+
+bool CheckRun() noexcept {
+    wchar_t path[MAX_PATH]{};
+    wcscpy_s(path,logPath);
+    auto dot=wcsrchr(path,L'.');
+    wcscpy_s(dot,MAX_PATH-(dot-path),L".run");
+    if(GetEnvironmentVariableA("EDF6_AUTOPILOT_RUN",runToken,sizeof(runToken))!=32)return false;
+    const HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    if(f==INVALID_HANDLE_VALUE)return false;
+    char file[33]{};
+    DWORD got=0;
+    const BOOL ok=ReadFile(f,file,sizeof(file),&got,nullptr);
+    CloseHandle(f);
+    return ok && autopilot::ThisRun(runToken,{file,got});
 }
-static_assert(QuitForProcess("quit 42",42) && QuitForProcess("  quit\t42 ",42));
-static_assert(!QuitForProcess("quit",42) && !QuitForProcess("quit  ",42));
-static_assert(!QuitForProcess("quit 43",42));
-static_assert(!QuitForProcess("quit +42",42) && !QuitForProcess("quit 42x",42) &&
-              !QuitForProcess("quit 42 43",42) && !QuitForProcess("quit 4294967338",42));
 
 // One command from <dll>.cmd (the driver writes it, this clears it once done).
 void RunCommand(const char* text) noexcept {
     char word[32]{};
     if(sscanf_s(text,"%31s",word,static_cast<unsigned>(sizeof(word)))!=1)return;
-    if(!std::strcmp(word,"quit")){
-        if(QuitForProcess(text,GetCurrentProcessId())){Log("CMD %s",text);LogMemory("quit");Quit();}
-        else Log("QUIT for another process");
-        return;
-    }
     Log("CMD %s",text);
+    if(!std::strcmp(word,"quit")){LogMemory("quit");Quit();return;}
     if(!std::strcmp(word,"mem"))LogMemory("cmd");
     else if(!std::strcmp(word,"memmap")){LogMemory("snapshot");LogMemoryMap("snapshot");}
     else if(!std::strcmp(word,"mission"))AskMission(text);
@@ -1294,18 +1291,23 @@ void RunCommand(const char* text) noexcept {
 }
 
 void PollCommand() noexcept {
-    char text[1024]{};
+    char text[4096]{};
     // Deleted when closed (FILE_FLAG_DELETE_ON_CLOSE): the file deleted is the one read. A command the driver renames
     // over it meanwhile (drive.replace_open, POSIX semantics) is another file and stays for the next poll; deleting by
     // name after the read deleted that one unread.
     const HANDLE f=CreateFileW(cmdPath,GENERIC_READ|DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,
                                OPEN_EXISTING,FILE_FLAG_DELETE_ON_CLOSE,nullptr);
     if(f==INVALID_HANDLE_VALUE)return;
-    DWORD got=0;ReadFile(f,text,sizeof(text)-1,&got,nullptr);CloseHandle(f);
-    if(!got)return;
-    // One command per line (the driver may hand several before the launch: the mission, then a probe).
+    DWORD got=0;
+    const BOOL ok=ReadFile(f,text,sizeof(text)-1,&got,nullptr);
+    CloseHandle(f);
+    if(!ok || got==sizeof(text)-1 || std::memchr(text,0,got)){Log("CMD invalid file");return;}
+    static autopilot::RejectedLines rejected;
     char* next=nullptr;
-    for(char* line=strtok_s(text,"\r\n",&next);line;line=strtok_s(nullptr,"\r\n",&next))RunCommand(line);
+    for(char* line=strtok_s(text,"\r\n",&next);line;line=strtok_s(nullptr,"\r\n",&next)){
+        if(const char* payload=autopilot::Payload(line,runToken))RunCommand(payload);
+        else if(rejected.First(line))Log("CMD ignored: wrong test run");
+    }
 }
 
 // The keys file read every 15 ms: whitespace separated hex virtual-key codes, all held until the file changes; a key
@@ -1313,16 +1315,31 @@ void PollCommand() noexcept {
 autopilot::KeyHold keyHolds[kInputCodes]{};
 DWORD WINAPI Loop(void*) {
     char last[512]{};
+    autopilot::RejectedLines rejected;
     ULONGLONG nextMemory=0;
     unsigned memoryRows=0;
     for(;;) {
         if(!gameWindow)EnumWindows(&FindGameWindow,0);
-        char text[512]{};
+        char raw[512+34]{};
+        const char* text="";
         const HANDLE f=CreateFileW(keysPath,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
-        if(f!=INVALID_HANDLE_VALUE){DWORD got=0;ReadFile(f,text,sizeof(text)-1,&got,nullptr);CloseHandle(f);}
-        if(std::strcmp(text,last)) {
+        if(f!=INVALID_HANDLE_VALUE){
+            DWORD got=0;
+            const BOOL ok=ReadFile(f,raw,sizeof(raw)-1,&got,nullptr);
+            CloseHandle(f);
+            text=nullptr;
+            if(ok && got<sizeof(raw)-1 && !std::memchr(raw,0,got)){
+                // Each line sets the whole key state. Only the last authenticated state applies.
+                char* more=nullptr;
+                for(char* line=strtok_s(raw,"\r\n",&more);line;line=strtok_s(nullptr,"\r\n",&more)){
+                    if(const char* payload=autopilot::Payload(line,runToken))text=payload;
+                    else if(rejected.First(line))Log("KEYS ignored: wrong test run");
+                }
+            }else if(rejected.First({raw,got}))Log("KEYS invalid file");
+        }
+        if(text && std::strcmp(text,last)) {
             LONG next[kInputCodes]{};
-            for(char* p=text;*p;) {
+            for(const char* p=text;*p;) {
                 char* end=nullptr;
                 const unsigned long vk=std::strtoul(p,&end,16);
                 if(end==p){++p;continue;}
@@ -1405,6 +1422,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     dot=wcsrchr(logPath,L'.');wcscpy_s(dot,MAX_PATH-(dot-logPath),L".log");
     dot=wcsrchr(cmdPath,L'.');wcscpy_s(dot,MAX_PATH-(dot-cmdPath),L".cmd");
     info->infoVersion=PluginInfo::MaxInfoVer;info->name="EDF6 Autopilot (test only)";info->version=PLUG_VER(0,1,0,0);
+    if(!CheckRun()){
+        Log("NOT THIS TEST RUN: autopilot stays off");
+        return false;
+    }
     // Silent before anything else, in every run this plugin is in (audio_mute.h); only drive.py --audible, which leaves
     // <dll>.audible beside it, plays. Not silenced: the run ends here, before the game has made a sound.
     wchar_t audiblePath[MAX_PATH]{};
