@@ -9,6 +9,8 @@ namespace crew {
 bool InstallObjectUpdateMultithread() noexcept;
 // Prefetch only when the consumer window was installed successfully.
 bool ObjectUpdateWorkersReady() noexcept;
+// Game thread only. Keyframed proxies must arrive at the next slot-5 write.
+void SetObjectUpdateSpan(unsigned steps) noexcept;
 // Only return displaced instructions after matching the entire owned pose gate.
 bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept;
 // Offline observations only. No flushing from the observer and no
