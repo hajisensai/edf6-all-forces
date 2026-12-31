@@ -2580,6 +2580,11 @@ add_test(NAME npc_gunners_online COMMAND npc_gunners_online_test)
 add_executable(rip_sampler EXCLUDE_FROM_ALL tools/rip_sampler.cpp)
 target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
+add_executable(rip_sampler_test EXCLUDE_FROM_ALL tests/rip_sampler_test.cpp)
+target_compile_options(rip_sampler_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(rip_sampler_test rip_sampler)
+add_dependencies(offline_checks rip_sampler_test)
+add_test(NAME rip_sampler COMMAND rip_sampler_test)
 # perf_ruler: the ruler's standard state on this machine and a stand-in for the game (tools/perf_ruler.cpp; read by
 # tools/perf_standard.py); never shipped: cmake --build build --target perf_ruler
 add_executable(perf_ruler EXCLUDE_FROM_ALL tools/perf_ruler.cpp src/perf_standard.cpp)
