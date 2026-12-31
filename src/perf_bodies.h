@@ -37,6 +37,7 @@ struct Owner {
 struct Owners {
     unsigned slots[4096],used;
     Owner rows[kOther+1];
+    unsigned byIndex[32768];
 
     unsigned Find(const unsigned char* object) noexcept {
         if(!object)return 0;
@@ -57,6 +58,29 @@ struct Owners {
     }
 };
 
+struct Seen {
+    struct Entry { std::uint32_t id,step; };
+    Entry slots[32768];
+    std::uintptr_t worldId;
+    unsigned step;
+
+    bool Begin(const unsigned char* world,unsigned current) noexcept {
+        const auto id=reinterpret_cast<std::uintptr_t>(world);
+        const bool changed=worldId!=id || current<step;
+        if(changed)std::fill_n(slots,32768,Entry{~0u,0});
+        worldId=id;
+        step=current;
+        return changed;
+    }
+    unsigned Age(unsigned id) noexcept {
+        const unsigned i=id&0xFFFFFFu;
+        if(i>=32768)return ~0u;
+        auto& slot=slots[i];
+        if(slot.id!=id)slot={id,step};
+        return step-slot.step;
+    }
+};
+
 inline float Length2(const float* v) noexcept { return v[0]*v[0]+v[1]*v[1]+v[2]*v[2]; }
 inline Reach Distance(const unsigned char* b,const float* playerPos) noexcept {
     if(!playerPos)return Reach::beyond;
@@ -69,7 +93,7 @@ inline Reach Distance(const unsigned char* b,const float* playerPos) noexcept {
 }
 
 // The caller checks the read interface and owns the scratch storage for one observation.
-inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners& owners,Body* boxes) noexcept {
+inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners& owners,Body* boxes,Seen& seen) noexcept {
     Tally tally{};
     const auto* bodies=At<const unsigned char*>(world,0x38);
     const auto count=At<unsigned>(world,0x40);
@@ -78,7 +102,10 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
     if(!bodies || count>0x1000000u)return tally;
     for(unsigned i=0;i<count;++i) {
         const auto* b=bodies+i*0xB0;
-        if((At<unsigned>(b,0x50)&0xFFFFFFu)!=i)continue;
+        const auto id=At<unsigned>(b,0x50);
+        if((id&0xFFFFFFu)!=i)continue;
+        const unsigned age=seen.Age(id);
+        if(boxes && i<32768)owners.byIndex[i]=~0u;
         if(!b[0x88]){++tally.total;continue;}
         Body body{};
         body.index=i;
@@ -98,6 +125,7 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
         body.reach=Distance(b,playerPos);
         body.quality=b[0x89];
         body.owner=owners.Find(CollisionOwner(world,i));
+        if(boxes && i<32768)owners.byIndex[i]=body.owner;
         auto& row=owners.rows[body.owner];
         if(!row.counts.bodies || (body.active && !row.counts.active))row.quality=body.quality;
         ++row.counts.bodies;
@@ -106,6 +134,8 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
             if(body.still)++row.counts.still;
         }
         if(boxes && tally.broadphase<kBurstBodies) {
+            body.seen=age;
+            body.layer=static_cast<std::uint8_t>(At<unsigned>(b,0x8C)&31u);
             float raw[6];
             std::memcpy(raw,b+0x60,sizeof raw);
             swshift::AabbOf(raw,body.lo,body.hi);
@@ -116,6 +146,72 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
         tally.Add(body);
     }
     return tally;
+}
+
+// Existing caches represent active broad-phase pairs admitted to narrow phase, not confirmed contacts.
+inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,Caches& out) noexcept {
+    out={};
+    declared=-1;
+    const auto* manager=At<const unsigned char*>(world,0x510);
+    if(!manager)return false;
+    const auto* stream=manager+0x20;
+    declared=At<int>(stream,8);
+    const auto* blocks=At<const unsigned char* const*>(stream,0x10);
+    const int n=At<int>(stream,0x18);
+    const auto* bodies=At<const unsigned char*>(world,0x38);
+    const auto count=At<unsigned>(world,0x40);
+    if(declared<0 || n<0 || n>4096 || !blocks || !bodies || count>0x1000000u)return false;
+
+    // The stream can contain many more distinct pairs than the box sweep's hash table.
+    struct Entry { std::uint16_t a,b; std::uint8_t layerA,layerB; };
+    static Entry entries[4096*(0xEE0/16)];
+    unsigned used=0;
+    const auto owner=[&](unsigned i) {
+        // Oversized worlds and rows skipped by the motion census still have a property slot.
+        return static_cast<std::uint16_t>(i<32768 && owners.byIndex[i]!=~0u ?
+            owners.byIndex[i] : owners.Find(CollisionOwner(world,i)));
+    };
+    for(int i=0;i<n && !out.cut;++i) {
+        const auto* block=blocks[i];
+        if(!block)return false;
+        unsigned offset=0;
+        const unsigned elements=At<std::uint16_t>(block,0);
+        for(unsigned j=0;j<elements;++j) {
+            if(offset+16>0xEE0)return false;
+            const auto* entry=block+0x20+offset;
+            const unsigned bytes=entry[9]*16u;
+            if(!bytes || offset+bytes>0xEE0)return false;
+            offset+=bytes;
+            const unsigned a=At<unsigned>(entry,0),b=At<unsigned>(entry,4);
+            const unsigned x=a&0xFFFFFFu,y=b&0xFFFFFFu;
+            if(x>=count || y>=count || At<unsigned>(bodies+x*0xB0,0x50)!=a || At<unsigned>(bodies+y*0xB0,0x50)!=b) {
+                ++out.strangers;
+            } else {
+                auto& e=entries[used++];
+                e={owner(x),owner(y),static_cast<std::uint8_t>(bodies[x*0xB0+0x8C]&31u),
+                                     static_cast<std::uint8_t>(bodies[y*0xB0+0x8C]&31u)};
+                if(e.a>e.b){std::swap(e.a,e.b);std::swap(e.layerA,e.layerB);}
+            }
+            if(++out.walked==kBurstVisits){out.cut=true;break;}
+        }
+    }
+    if((!out.cut && out.walked!=static_cast<unsigned>(declared)) || out.strangers*10>out.walked)return false;
+    std::sort(entries,entries+used,[](const Entry& x,const Entry& y) {
+        return x.a!=y.a ? x.a<y.a : x.b<y.b;
+    });
+    for(unsigned i=0;i<used;) {
+        CachePair pair{entries[i].a,entries[i].b,0,0,0};
+        do {
+            const auto& e=entries[i++];
+            ++pair.caches;
+            pair.layersA|=1u<<e.layerA;
+            pair.layersB|=1u<<e.layerB;
+        } while(i<used && entries[i].a==pair.a && entries[i].b==pair.b);
+        Rank(out.pairs,pair);
+    }
+    out.total=out.walked;
+    out.ok=true;
+    return true;
 }
 
 void AfterStep(double ms,double buildMs,double finishMs,long long begin) noexcept;

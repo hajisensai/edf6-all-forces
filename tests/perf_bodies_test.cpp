@@ -36,32 +36,57 @@ void CheckTally() {
 
 void Compare(std::vector<Body> input) {
     Crowd owners[16]{};
-    unsigned matrix[16][16]{},boxed=0,total=0,visits=0;
+    Pair matrix[16][16]{};
+    unsigned boxed=0,total=0,visits=0,cluster=0;
+    std::vector<unsigned> group(input.size());
+    for(const auto& b:input)group[b.index]=b.index;
     for(const auto& a:input) {
         if(!a.boxed)continue;
         ++boxed;
         owners[a.owner].owner=a.owner;
         ++owners[a.owner].bodies;
+        ++owners[a.owner].kinds[static_cast<unsigned>(a.kind)];
+        owners[a.owner].layers|=1u<<a.layer;
+        owners[a.owner].seen=std::min(owners[a.owner].seen,a.seen);
         for(const auto& b:input) {
             if(!b.boxed || b.index<=a.index)continue;
             bool hit=true;
+            float depth=1.e9f;
             for(unsigned axis=0;axis<3;++axis) {
+                depth=std::min(depth,std::min(a.hi[axis],b.hi[axis])-std::max(a.lo[axis],b.lo[axis]));
                 if(std::max(a.lo[axis],b.lo[axis])>std::min(a.hi[axis],b.hi[axis]))hit=false;
                 if(!axis && hit)++visits;
             }
             if(!hit || !(a.active || b.active))continue;
             ++total;
+            if(a.kind==Kind::moving && b.kind==Kind::moving && a.active && b.active) {
+                const unsigned old=group[b.index],merged=group[a.index];
+                unsigned size=0;
+                for(auto& label:group) {
+                    if(label==old)label=merged;
+                    if(label==merged)++size;
+                }
+                cluster=std::max(cluster,size);
+            }
             ++owners[a.owner].overlaps;
             if(a.owner==b.owner)++owners[a.owner].self;
             else {
                 ++owners[b.owner].overlaps;
-                ++matrix[std::min(a.owner,b.owner)][std::max(a.owner,b.owner)];
+                auto& p=matrix[std::min(a.owner,b.owner)][std::max(a.owner,b.owner)];
+                ++p.overlaps;
+                p.depth=std::max(p.depth,depth);
+                (a.owner<b.owner ? p.layersA : p.layersB)|=1u<<a.layer;
+                (a.owner<b.owner ? p.layersB : p.layersA)|=1u<<b.layer;
             }
         }
     }
     std::vector<Pair> pairs;
     for(unsigned i=0;i<16;++i)for(unsigned j=i+1;j<16;++j)
-        if(matrix[i][j])pairs.push_back({i,j,matrix[i][j]});
+        if(matrix[i][j].overlaps) {
+            matrix[i][j].a=i;
+            matrix[i][j].b=j;
+            pairs.push_back(matrix[i][j]);
+        }
     std::stable_sort(pairs.begin(),pairs.end(),[](Pair a,Pair b){return a.overlaps>b.overlaps;});
     std::stable_sort(owners,owners+16,[](Crowd a,Crowd b){return a.overlaps>b.overlaps;});
     pairs.resize(kBurstPairs);
@@ -71,17 +96,24 @@ void Compare(std::vector<Body> input) {
     CHECK(got.bodies==boxed);
     CHECK(got.visits==visits);
     CHECK(got.total==total);
+    CHECK(got.cluster==cluster);
     for(unsigned i=0;i<kBurstOwners;++i) {
         const Crowd expected=owners[i].overlaps ? owners[i] : Crowd{};
         CHECK(got.crowds[i].owner==expected.owner);
         CHECK(got.crowds[i].bodies==expected.bodies);
         CHECK(got.crowds[i].overlaps==expected.overlaps);
         CHECK(got.crowds[i].self==expected.self);
+        CHECK(got.crowds[i].seen==expected.seen);
+        CHECK(got.crowds[i].layers==expected.layers);
+        for(unsigned k=0;k<3;++k)CHECK(got.crowds[i].kinds[k]==expected.kinds[k]);
     }
     for(unsigned i=0;i<kBurstPairs;++i) {
         CHECK(got.pairs[i].a==pairs[i].a);
         CHECK(got.pairs[i].b==pairs[i].b);
         CHECK(got.pairs[i].overlaps==pairs[i].overlaps);
+        CHECK(got.pairs[i].depth==pairs[i].depth);
+        CHECK(got.pairs[i].layersA==pairs[i].layersA);
+        CHECK(got.pairs[i].layersB==pairs[i].layersB);
     }
     unsigned tail=0;
     for(unsigned i=kBurstOwners;i<16;++i)tail+=owners[i].self;
@@ -105,6 +137,9 @@ void CheckSweep() {
             box.owner=rand32()%16;
             box.active=rand32()%3==0;
             box.boxed=rand32()%8!=0;
+            box.layer=static_cast<std::uint8_t>(rand32()%32);
+            box.kind=static_cast<Kind>(rand32()%3);
+            box.seen=rand32()%1000;
             for(unsigned d=0;d<3;++d) {
                 box.lo[d]=static_cast<float>(rand32()%40);
                 box.hi[d]=box.lo[d]+static_cast<float>(rand32()%13);
@@ -135,23 +170,162 @@ void CheckLimits() {
     CHECK(out.visits<=kBurstVisits);
 }
 
-void CheckTrigger() {
-    Trigger t{};
-    CHECK(!t.Take(40,0));
-    CHECK(!t.Take(41,1));
-    CHECK(!t.Take(39.99,2));
-    CHECK(!t.Take(40,3));
-    CHECK(!t.Take(40,4));
-    CHECK(t.Take(40,5));
-    for(unsigned n=1;n<12;++n) {
-        CHECK(!t.Take(100,n*5000.+4));
-        CHECK(t.Take(100,n*5000.+5));
+void CheckWatch() {
+    Watch t{};
+    double now=0.;
+    const auto take=[&](double ms) {now+=ms;return t.Take(ms,now);};
+    for(unsigned i=0;i<400;++i)CHECK(take(3)==Shot::none);
+    CHECK(t.Baseline()==3);
+    for(unsigned i=0;i<2;++i)CHECK(take(9.5)==Shot::none);
+    for(unsigned i=0;i<5;++i)CHECK(take(8)==Shot::none);
+    for(unsigned i=0;i<3;++i)CHECK(take(9)==Shot::none);
+    CHECK(take(9.5)==Shot::none);
+    CHECK(take(9.5)==Shot::none);
+    CHECK(take(9.5)==Shot::begin);
+    unsigned holds=0;
+    for(unsigned i=1;i<=600;++i) {
+        const auto shot=take(150);
+        if(shot==Shot::hold)++holds;
+        CHECK(shot==(i%34==0 && i<=136 ? Shot::hold : Shot::none));
+        CHECK(t.Baseline()==3);
     }
-    CHECK(!t.Take(100,60005));
+    CHECK(holds==4);
+    for(unsigned i=0;i<29;++i)CHECK(take(3)==Shot::none);
+    CHECK(take(8.5)==Shot::none);
+    for(unsigned i=0;i<29;++i)CHECK(take(3)==Shot::none);
+    CHECK(take(3)==Shot::end);
+    CHECK(t.Baseline()==-1);
+    for(unsigned i=0;i<50;++i)CHECK(take(3)==Shot::none);
+    for(unsigned i=0;i<5;++i)CHECK(take(39.99)==Shot::none);
+    CHECK(t.Baseline()==-1);
+    CHECK(take(40)==Shot::none);
+    CHECK(take(41)==Shot::none);
+    CHECK(take(39.99)==Shot::none);
+    for(unsigned n=1;n<12;++n) {
+        CHECK(take(40)==Shot::none);
+        CHECK(take(40)==Shot::none);
+        CHECK(take(40)==Shot::begin);
+        for(unsigned i=0;i<29;++i)CHECK(take(8)==Shot::none);
+        CHECK(take(8)==Shot::end);
+    }
+    for(unsigned i=0;i<10;++i)CHECK(take(100)==Shot::none);
     t.Reset();
-    CHECK(!t.Take(40,0));
-    CHECK(!t.Take(40,1));
-    CHECK(t.Take(40,2));
+    for(unsigned i=0;i<60;++i)CHECK(take(i%2 ? 3 : 1)==Shot::none);
+    CHECK(t.Baseline()==2);
+    for(unsigned i=0;i<4;++i)CHECK(take(8)==Shot::none);
+    now+=5001;
+    for(unsigned i=0;i<26;++i)CHECK(take(3)==Shot::none);
+    CHECK(t.Baseline()==-1);
+    CHECK(take(40)==Shot::none);
+    CHECK(take(40)==Shot::none);
+    CHECK(take(40)==Shot::begin);
+}
+
+void CheckGroups() {
+    Body boxes[65]{};
+    for(unsigned i=0;i<65;++i) {
+        auto& b=boxes[i];
+        b.index=i;
+        b.boxed=b.active=true;
+        b.kind=i<45 ? Kind::keyframed : Kind::moving;
+        b.layer=static_cast<std::uint8_t>(i<45 ? 17 : 6+i%3);
+        b.owner=i<45 ? 2 : 1;
+        b.hi[0]=b.hi[1]=b.hi[2]=2;
+    }
+    Overlaps out{};
+    Sweep(boxes,65,out);
+    CHECK(out.total==65*64/2);
+    CHECK(out.cluster==20);
+    CHECK(out.pairs[0].a==1 && out.pairs[0].b==2);
+    CHECK(out.pairs[0].overlaps==45*20 && !out.pairs[1].overlaps);
+    CHECK(out.pairs[0].layersA==0x1C0 && out.pairs[0].layersB==(1u<<17));
+    CHECK(out.pairs[0].depth==2);
+    CHECK(out.crowds[0].kinds[1]==45 && out.crowds[1].kinds[2]==20);
+    boxes[44].hi[0]=12;
+    for(unsigned i=57;i<65;++i){boxes[i].lo[0]=10;boxes[i].hi[0]=12;}
+    Sweep(boxes+44,21,out);
+    CHECK(out.cluster==12);
+}
+
+void CheckCaches() {
+    using edf::Put;
+    constexpr unsigned count=32769;
+    static unsigned char bodies[count][0xB0]{};
+    static unsigned bits[(count+31)/32]{};
+    static const unsigned char* objects[count]{};
+    static Owners owners{};
+    static Seen seen{};
+    static Body boxes[kBurstBodies]{};
+    unsigned char world[0x634]{},manager[0x40]{},storage[3][0xF00]{},slots[32]{},prop[0x28]{};
+    const unsigned char* blocks[]={storage[0],storage[1],storage[2]};
+    Put(world,0x38,&bodies[0][0]);Put(world,0x40,count);
+    Put(world,0xD8,slots);Put(world,0xE4,1u);
+    Put(slots,8,prop);Put(prop,8,bits);Put(prop,0x18,count);Put(prop,0x20,objects);
+    for(unsigned i=0;i<count;++i) {
+        Put(bodies[i],0x50,0xA5000000u+i);
+        Put(bodies[i],0x54,1u);
+        bodies[i][0x88]=1;
+        bits[i>>5]|=1u<<(i&31);
+        objects[i]=i<3 ? world : manager;
+    }
+    for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x8C,i<3 ? i+5 : 17u);
+    seen.Begin(world,3);
+    CHECK(ReadWorld(world,nullptr,owners,boxes,seen).broadphase==count);
+    Put(world,0x510,manager);
+    Put(manager,0x28,10);Put(manager,0x30,blocks);Put(manager,0x38,3);
+    for(unsigned i=0;i<3;++i) {
+        const auto n=static_cast<std::uint16_t>(i==2 ? 4 : 3);
+        Put(storage[i],0,n);
+        auto* entry=storage[i]+0x20;
+        for(unsigned j=0;j<n;++j) {
+            const unsigned a=j==2 ? 2 : 1,b=j==3 ? 2 : j==1 ? 32768 : 8192;
+            Put(entry,0,0xA5000000u+(i ? a : b));
+            Put(entry,4,0xA5000000u+(i ? b : a));
+            entry[9]=static_cast<unsigned char>(i+j+1);
+            entry+=entry[9]*16;
+        }
+    }
+    Caches out{};
+    int declared=0;
+    const auto walk=[&]() {
+        const bool ok=WalkCaches(world,owners,declared,out);
+        CHECK(ok==out.ok);
+        return ok;
+    };
+    CHECK(walk() && out.total==10 && !out.cut && !out.strangers);
+    CHECK(out.pairs[0].a==1 && out.pairs[0].b==2 && out.pairs[0].caches==9);
+    CHECK(out.pairs[0].layersA==0xC0 && out.pairs[0].layersB==(1u<<17));
+    CHECK(out.pairs[1].a==1 && out.pairs[1].b==1 && out.pairs[1].caches==1);
+    CHECK(out.pairs[1].layersA==64 && out.pairs[1].layersB==128);
+    Put(manager,0x28,11);
+    CHECK(!walk() && declared==11 && out.walked==10);
+    Put(manager,0x28,-1);
+    CHECK(!walk());
+    Put(manager,0x28,10);
+    storage[0][0x29]=0;
+    CHECK(!walk() && !out.walked);
+    storage[0][0x29]=239;
+    CHECK(!walk() && !out.walked);
+    storage[0][0x29]=238;
+    CHECK(!walk() && out.walked==1);
+    storage[0][0x29]=1;
+    blocks[1]=nullptr;
+    CHECK(!walk());
+    blocks[1]=storage[1];
+    Put(storage[0],0x20,0xA6002000u);
+    CHECK(walk() && out.strangers==1 && out.pairs[0].caches==8);
+    Put(storage[1],0x24,count);
+    CHECK(!walk() && out.strangers==2);
+    Put(manager,0x38,4097);
+    CHECK(!walk() && !out.walked);
+    Put(manager,0x38,-1);
+    CHECK(!walk());
+    Put(manager,0x38,3);
+    Put(manager,0x30,std::uintptr_t{0});
+    CHECK(!walk());
+    Put(world,0x510,std::uintptr_t{0});
+    CHECK(!walk() && declared==-1);
+    owners.Clear();
 }
 
 void CheckRead() {
@@ -185,7 +359,9 @@ void CheckRead() {
     static Owners owners{};
     Body boxes[8]{};
     CHECK(CollisionOwner(world,2)==nullptr);
-    const auto empty=ReadWorld(world,nullptr,owners,boxes);
+    static Seen seen{};
+    CHECK(seen.Begin(world,100));
+    const auto empty=ReadWorld(world,nullptr,owners,boxes,seen);
     CHECK(empty.total==6);
     CHECK(empty.broadphase==5);
     CHECK(empty.activeReach[3]==3);
@@ -194,7 +370,16 @@ void CheckRead() {
     Put(world,0xD8,slots);Put(world,0xE4,1u);
     Put(slots,8,prop);Put(prop,8,&bits);Put(prop,0x18,8u);Put(prop,0x20,objects);
     const float playerPos[3]{};
-    const auto t=ReadWorld(world,playerPos,owners,boxes);
+    Put(bodies[1],0x8C,0xA5000031u);
+    Put(bodies[2],0x50,0xA6000002u);
+    CHECK(!seen.Begin(world,126));
+    const auto t=ReadWorld(world,playerPos,owners,boxes,seen);
+    CHECK(boxes[1].layer==17 && boxes[1].seen==26);
+    CHECK(boxes[2].seen==0);
+    CHECK(seen.Begin(slots,130) && seen.Age(0xA5000001u)==0);
+    CHECK(!seen.Begin(slots,145) && seen.Age(0xA5000001u)==15);
+    CHECK(seen.Begin(slots,144) && seen.Age(0xA5000001u)==0);
+    CHECK(seen.Age(32768)==~0u);
     CHECK(t.active[0]==1 && t.stillActive[0]==1);
     CHECK(t.active[1]==1 && t.stillActive[1]==1);
     CHECK(t.active[2]==3 && t.stillActive[2]==1);
@@ -218,7 +403,9 @@ int main() {
     CheckTally();
     CheckSweep();
     CheckLimits();
-    CheckTrigger();
+    CheckWatch();
+    CheckGroups();
+    CheckCaches();
     CheckRead();
     std::printf("perf_bodies: %u checks passed\n",checks);
 }

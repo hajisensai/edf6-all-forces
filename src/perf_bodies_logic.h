@@ -17,6 +17,9 @@ struct Body {
     Reach reach;
     float lo[3],hi[3];
     bool boxed;
+    std::uint8_t layer;
+    unsigned seen=~0u;
+    unsigned parent,size;
 };
 
 struct Tally {
@@ -42,10 +45,20 @@ struct Tally {
     }
 };
 
-struct Crowd { std::uint32_t owner; unsigned bodies,overlaps,self; };
-struct Pair { std::uint32_t a,b; unsigned overlaps; };
+struct Crowd {
+    std::uint32_t owner;
+    unsigned bodies,overlaps,self,layers,kinds[3];
+    unsigned seen=~0u;
+};
+struct Pair { std::uint32_t a,b; unsigned overlaps,layersA,layersB; float depth; };
+struct CachePair { std::uint32_t a,b; unsigned caches,layersA,layersB; };
+struct Caches {
+    bool ok,cut;
+    unsigned total,strangers,walked;
+    CachePair pairs[kBurstPairs];
+};
 struct Overlaps {
-    unsigned bodies,visits,total;
+    unsigned bodies,visits,total,cluster;
     bool cut;
     Crowd crowds[kBurstOwners];
     Pair pairs[kBurstPairs];
@@ -59,24 +72,53 @@ inline bool More(const Pair& x,const Pair& y) noexcept {
     if(x.overlaps!=y.overlaps)return x.overlaps>y.overlaps;
     return x.a!=y.a ? x.a<y.a : x.b<y.b;
 }
+inline bool More(const CachePair& x,const CachePair& y) noexcept {
+    if(x.caches!=y.caches)return x.caches>y.caches;
+    return x.a!=y.a ? x.a<y.a : x.b<y.b;
+}
 template<class T,unsigned N>
 inline void Rank(T (&best)[N],T value) noexcept {
-    if(!value.overlaps || !More(value,best[N-1]))return;
+    if(!More(value,best[N-1]))return;
     unsigned i=N-1;
     while(i && More(value,best[i-1])){best[i]=best[i-1];--i;}
     best[i]=value;
 }
 
 // Zero is a real owner, so only the count can denote an unused slot.
-inline bool AddPair(Pair (&table)[1024],unsigned a,unsigned b) noexcept {
-    if(a>b)std::swap(a,b);
+inline bool AddPair(Pair (&table)[1024],const Body& x,const Body& y) noexcept {
+    const auto& left=x.owner<y.owner ? x : y;
+    const auto& right=x.owner<y.owner ? y : x;
+    const unsigned a=left.owner,b=right.owner;
     unsigned slot=((a*0x9E3779B1u)^(b*0x85EBCA77u))>>22;
     for(unsigned n=0;n<1024;++n,slot=(slot+1)&1023u) {
         auto& p=table[slot];
-        if(!p.overlaps){p={a,b,1};return true;}
-        if(p.a==a && p.b==b){++p.overlaps;return true;}
+        if(p.overlaps && (p.a!=a || p.b!=b))continue;
+        p.a=a;p.b=b;
+        ++p.overlaps;
+        p.layersA|=1u<<left.layer;
+        p.layersB|=1u<<right.layer;
+        float depth=std::min(x.hi[0],y.hi[0])-std::max(x.lo[0],y.lo[0]);
+        for(unsigned d=1;d<3;++d)
+            depth=std::min(depth,std::min(x.hi[d],y.hi[d])-std::max(x.lo[d],y.lo[d]));
+        p.depth=std::max(p.depth,depth);
+        return true;
     }
     return false;
+}
+
+inline unsigned Root(Body* bodies,unsigned i) noexcept {
+    while(bodies[i].parent!=i) {
+        bodies[i].parent=bodies[bodies[i].parent].parent;
+        i=bodies[i].parent;
+    }
+    return i;
+}
+
+inline void Include(Crowd& c,const Body& b) noexcept {
+    ++c.bodies;
+    ++c.kinds[static_cast<unsigned>(b.kind)];
+    c.layers|=1u<<b.layer;
+    c.seen=std::min(c.seen,b.seen);
 }
 
 inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
@@ -89,12 +131,16 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
         if(!b.boxed)continue;
         auto& c=owners[b.owner];
         c.owner=b.owner;
-        ++c.bodies;
+        Include(c,b);
         bodies[out.bodies++]=b;
     }
     std::sort(bodies,bodies+out.bodies,[](const Body& x,const Body& y) {
         return x.lo[0]!=y.lo[0] ? x.lo[0]<y.lo[0] : x.index<y.index;
     });
+    for(unsigned i=0;i<out.bodies;++i) {
+        bodies[i].parent=i;
+        bodies[i].size=1;
+    }
     // Bound even rejected candidates: long, thin boxes can share the entire X interval.
     bool stop=false;
     for(unsigned i=0;i<out.bodies && !stop;++i) {
@@ -109,39 +155,91 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
             if(a.owner==b.owner) {
                 ++owners[a.owner].self;
             } else {
-                if(!AddPair(table,a.owner,b.owner)){out.cut=stop=true;break;}
+                if(!AddPair(table,a,b)){out.cut=stop=true;break;}
                 ++owners[b.owner].overlaps;
             }
             ++owners[a.owner].overlaps;
             ++out.total;
+            // A moving platform must not join unrelated awake groups.
+            if(a.active && b.active && a.kind==Kind::moving && b.kind==Kind::moving) {
+                unsigned x=Root(bodies,i),y=Root(bodies,j);
+                if(x==y)continue;
+                if(bodies[x].size<bodies[y].size)std::swap(x,y);
+                bodies[y].parent=x;
+                bodies[x].size+=bodies[y].size;
+                out.cluster=std::max(out.cluster,bodies[x].size);
+            }
         }
     }
     // The top list alone loses self overlaps from less crowded objects.
+    for(const auto& c:owners)if(c.overlaps)Rank(out.crowds,c);
+    for(const auto& c:out.crowds)if(c.overlaps)owners[c.owner]={};
     for(const auto& c:owners) {
-        Rank(out.crowds,c);
-        out.remaining.bodies+=c.bodies;
-        out.remaining.overlaps+=c.overlaps;
-        out.remaining.self+=c.self;
+        auto& rest=out.remaining;
+        rest.bodies+=c.bodies;
+        rest.overlaps+=c.overlaps;
+        rest.self+=c.self;
+        rest.layers|=c.layers;
+        rest.seen=std::min(rest.seen,c.seen);
+        for(unsigned k=0;k<3;++k)rest.kinds[k]+=c.kinds[k];
     }
-    for(const auto& c:out.crowds) {
-        out.remaining.bodies-=c.bodies;
-        out.remaining.overlaps-=c.overlaps;
-        out.remaining.self-=c.self;
-    }
-    for(const auto& p:table)Rank(out.pairs,p);
+    for(const auto& p:table)if(p.overlaps)Rank(out.pairs,p);
 }
 
-struct Trigger {
-    unsigned consecutive=0,taken=0;
-    double last=0.;
-    bool Take(double ms,double nowMs) noexcept {
-        if(ms<40.){consecutive=0;return false;}
-        if(consecutive<3)++consecutive;
-        if(consecutive<3 || taken>=12 || (taken && nowMs-last<5000.))return false;
-        last=nowMs;
-        ++taken;
-        return true;
+enum class Shot : unsigned char { none,begin,hold,end };
+struct Watch {
+    Shot Take(double ms,double nowMs) noexcept {
+        if(high==3) {
+            const bool quiet=ms<40. && (ms<=8. || (base>=0. && ms<=2.*base));
+            low=quiet ? low+1 : 0;
+            if(low==30) {
+                high=low=used=next=pending=0;
+                base=-1.;
+                return Shot::end;
+            }
+            if(holds<4 && nowMs-last>=5000.) {
+                ++holds;
+                last=nowMs;
+                return Shot::hold;
+            }
+            return Shot::none;
+        }
+        if(taken==12)return Shot::none;
+        // Exclude even the candidate steps so a long event cannot raise its own threshold.
+        if(ms>=40. || (base>=0. && ms>8. && ms>3.*base)) {
+            if(++high<3)return Shot::none;
+            ++taken;
+            holds=0;
+            last=nowMs;
+            return Shot::begin;
+        }
+        high=0;
+        Record(ms,nowMs);
+        return Shot::none;
     }
     void Reset() noexcept { *this={}; }
+    double Baseline() const noexcept { return base; }
+
+private:
+    struct Sample { double ms,time; };
+    Sample samples[512]{};
+    unsigned high=0,low=0,holds=0,taken=0,used=0,next=0,pending=0;
+    double base=-1.,last=0.;
+
+    void Record(double ms,double nowMs) noexcept {
+        samples[next]={ms,nowMs};
+        next=(next+1)%512;
+        if(used<512)++used;
+        if(++pending<30)return;
+        pending=0;
+        double values[512];
+        unsigned n=0;
+        for(unsigned i=0;i<used;++i)
+            if(nowMs-samples[i].time<=5000.)values[n++]=samples[i].ms;
+        if(n<60){base=-1.;return;}
+        auto* mid=values+n/2;
+        std::nth_element(values,mid,values+n);
+        base=n%2 ? *mid : (*mid+*std::max_element(values,mid))*0.5;
+    }
 };
 }  // namespace crew::perfbodies
