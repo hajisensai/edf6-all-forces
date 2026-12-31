@@ -130,6 +130,7 @@ import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
+import modfiles  # noqa: E402
 TOOLS = os.path.join(ROOT, 'tools')   # tools/support_config.py (the ini's own editor)
 
 NAME = 'EDF6Autopilot'
@@ -319,7 +320,6 @@ def require_closed() -> None:
 def test_mount(game: str):
     """Inside the game lease. Only unmount our own isolated install, after the process exits."""
     import allforces_launch
-    import modfiles
     require_closed()
     if allforces_launch.is_mounted(game) or not os.path.isdir(os.path.join(game, modfiles.AF_DIR)):
         yield
@@ -433,10 +433,36 @@ def _write_manifest(game: str, entries: list[dict]) -> None:
         if os.path.exists(path):
             os.remove(path)
         return
-    os.makedirs(placed_dir(game), exist_ok=True)
-    with open(path + '.tmp', 'w', encoding='utf-8') as f:
-        json.dump(entries, f, indent=1)
-    os.replace(path + '.tmp', path)
+    modfiles.atomic_write(path, json.dumps(entries, indent=1).encode('utf-8'))
+
+
+def _remove_empty_placement_dirs(game: str) -> None:
+    folder = placed_dir(game)
+    for path in (os.path.join(folder, 'originals'), folder):
+        if os.path.isdir(path) and not os.listdir(path):
+            os.rmdir(path)
+
+
+def _backup(game: str, path: str, original: str) -> tuple[str, int]:
+    kept = os.path.join('originals', f'{NAME}.{os.urandom(16).hex()}.bak')
+    backup = os.path.join(placed_dir(game), kept)
+    os.makedirs(os.path.dirname(backup), exist_ok=True)
+    created = False
+    try:
+        with open(path, 'rb') as src, open(backup, 'xb') as dst:
+            created = True
+            stamp = os.fstat(src.fileno()).st_mtime_ns
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        if _sha(backup) != original:
+            raise OSError(f'{path}: backup digest mismatch')
+        return kept, stamp
+    except BaseException:
+        if created:
+            os.remove(backup)
+        _remove_empty_placement_dirs(game)
+        raise
 
 
 def _sha(path: str) -> str | None:
@@ -454,44 +480,61 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
     written, so whoever puts things back (restore_placed: the run's own end, or `drive.py restore` / `perfrun
     --restore` after a game that outlived the run) works from the disk, not from a driver that may be gone."""
     path = os.path.join(game, 'Mods', dest)
+    folder = placed_dir(game)
+    recovery = os.path.normcase(os.path.realpath(folder))
+    if os.path.commonpath([recovery, os.path.realpath(path)]) == recovery:
+        raise ValueError(f'{dest} is reserved for placement recovery')
     entries = _manifest(game)
     if any(os.path.normcase(e['dest']) == os.path.normcase(dest) for e in entries):
         raise RuntimeError(f'{dest} is already placed for this run')
     if new and os.path.lexists(path):
         raise FileExistsError(path)
-    os.makedirs(placed_dir(game), exist_ok=True)
-    original = _sha(path)
-    kept = None
-    if original is not None:
-        kept = dest.replace('/', '__').replace('\\', '__')
-        if os.path.lexists(os.path.join(placed_dir(game), kept)):
-            raise FileExistsError(os.path.join(placed_dir(game), kept))
+    original = None if new else _sha(path)
     # The folders this placement makes (none there yet), outermost first, under Mods: taken back with it (_unmake).
     made, up = [], os.path.dirname(dest.replace('\\', '/'))
     while up and not os.path.isdir(os.path.join(game, 'Mods', up)):
         made.insert(0, up)
         up = os.path.dirname(up)
-    # The entry (with its kept name) is on disk before the copy: no file in placed_dir is ever unrecorded. An entry
-    # whose copy or payload never came is harmless to restore_placed (the file still holds its original).
-    entries.append({'dest': dest, 'kept': kept, 'original_sha256': original,
-                    'payload_sha256': hashlib.sha256(payload).hexdigest(), 'made_dirs': made})
-    _write_manifest(game, entries)
+    # Record the unique sibling before creating it: restore can remove even a half-written file after a kill.
+    temp = f'{NAME}.{os.urandom(16).hex()}.tmp'
+    staged = os.path.join(os.path.dirname(path), temp)
+    digest = hashlib.sha256(payload).hexdigest()
+    kept, stamp = _backup(game, path, original) if original is not None else (None, None)
+    entries.append({'dest': dest, 'kept': kept, 'original_sha256': original, 'mtime_ns': stamp,
+                    'payload_sha256': digest, 'made_dirs': made, 'temp': temp})
+    created = False
     try:
-        if kept:
-            shutil.copy2(path, os.path.join(placed_dir(game), kept))   # bytes and mtime
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        f = open(path, 'xb' if new else 'wb')
-    except BaseException:
-        # nothing of the payload written: this placement never happened (its copy and its entry taken back)
-        if kept and os.path.lexists(os.path.join(placed_dir(game), kept)):
-            os.remove(os.path.join(placed_dir(game), kept))
-        _unmake(game, entries.pop())
         _write_manifest(game, entries)
-        if not entries and not os.listdir(placed_dir(game)):
-            os.rmdir(placed_dir(game))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(staged, 'xb') as f:
+            created = True
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        if _sha(staged) != digest:
+            raise OSError(f'{dest}: staged payload digest mismatch')
+        if original is not None:
+            if _sha(path) != original:
+                raise RuntimeError(f'{dest} changed during placement; left untouched')
+            # A writer outside the lease can still slip between this check and replace.
+            os.replace(staged, path)
+        else:
+            os.rename(staged, path)   # Windows: fails atomically if another file arrived meanwhile
+    except BaseException:
+        # An exclusive create that failed never owned the sibling. Never remove the destination here.
+        if created:
+            if os.path.lexists(staged):
+                os.remove(staged)
+            elif _sha(path) != original:
+                # Interrupted just after the rename: restore still needs the entry and the backup.
+                raise
+        _unmake(game, entries.pop())
+        if _manifest(game) != entries:  # publication may itself have been interrupted
+            _write_manifest(game, entries)
+        if kept:
+            os.remove(os.path.join(folder, kept))
+        _remove_empty_placement_dirs(game)
         raise
-    with f:   # a write failing from here on leaves the entry: restore_placed puts the original back
-        f.write(payload)
     print('placed', dest, 'over the original' if original is not None else '(new)')
 
 
@@ -509,7 +552,6 @@ def replace_placed(game: str, dest: str, payload: bytes) -> None:
     # A crash on either side of replace must leave the current bytes recognisable by restore_placed.
     entry['previous_sha256'] = entry['payload_sha256']
     entry['payload_sha256'] = hashlib.sha256(payload).hexdigest()
-    import modfiles
     _write_manifest(game, entries)
     modfiles.atomic_write(path, payload)
     del entry['previous_sha256']
@@ -521,6 +563,8 @@ def _unmake(game: str, entry: dict) -> None:
     (something else put in it since: it and those over it stay)."""
     for rel in reversed(entry.get('made_dirs', [])):
         path = os.path.join(game, 'Mods', rel)
+        if not os.path.exists(path):
+            continue  # an earlier restore may already have removed the inner folder
         if not os.path.isdir(path) or os.listdir(path):
             return
         os.rmdir(path)
@@ -542,41 +586,76 @@ def restore_placed(game: str) -> bool:
     someone else is left as it is, with its original and its manifest entry kept (said so). The game must be closed.
     True when nothing is left."""
     require_closed()
+    entries = _manifest(game)
     left = []
-    for e in reversed(_manifest(game)):
+    for e in reversed(entries):
+        if e.get('restored'):
+            continue  # already committed, only the backup may still need removing
         path = os.path.join(game, 'Mods', e['dest'])
+        if 'temp' in e:
+            if not re.fullmatch(rf'{re.escape(NAME)}\.[0-9a-f]{{32}}\.tmp', e['temp']):
+                raise ValueError(f"invalid placement temporary name: {e['temp']!r}")
+            staged = os.path.join(os.path.dirname(path), e['temp'])
+            if os.path.lexists(staged):
+                os.remove(staged)
         kept = os.path.join(placed_dir(game), e['kept']) if e['kept'] else None
         now = _sha(path)
         if now in (e['payload_sha256'], e.get('previous_sha256', '')) and now != e['original_sha256']:
             if kept is None:
                 os.remove(path)
                 print('removed', path)
-            elif _sha(kept) == e['original_sha256']:
-                shutil.copy2(kept, path)
-                print('restored', path, 'byte for byte')
             else:
-                print('the kept original is missing or changed: left as it is:', path)
-                left.append(e)
-                continue
+                data = modfiles.read(kept)
+                if data is None or hashlib.sha256(data).hexdigest() != e['original_sha256']:
+                    print('the kept original is missing or changed: left as it is:', path)
+                    left.append(e)
+                    continue
+                stamp = e.get('mtime_ns', os.stat(kept).st_mtime_ns)
+                modfiles.atomic_write(path, data, mtime_ns=stamp)
+                if _sha(path) != e['original_sha256']:
+                    raise OSError(f'{path}: restored digest mismatch')
+                print('restored', path, 'byte for byte')
         elif now != e['original_sha256']:
             print('changed by someone else during the run: left as it is:', path,
                   f'(its original kept at {kept})' if kept else '')
             left.append(e)
             continue
-        if kept and os.path.exists(kept):
-            os.remove(kept)
+        elif kept and e.get('mtime_ns') is not None:
+            # The payload may have been byte-identical to the original.
+            stat = os.stat(path)
+            if stat.st_mtime_ns != e['mtime_ns']:
+                os.utime(path, ns=(stat.st_atime_ns, e['mtime_ns']))
         _unmake(game, e)
+        e['restored'] = True
     left.reverse()
+    # A crash before this commit repeats the digest checks. After it, replay only the deletions,
+    # even for older backups whose names would otherwise look like unrecorded originals.
+    if len(left) < len(entries):
+        _write_manifest(game, entries)
+        for e in entries:
+            if e.get('restored') and e['kept']:
+                kept = os.path.join(placed_dir(game), e['kept'])
+                if os.path.exists(kept):
+                    os.remove(kept)
     _write_manifest(game, left)
-    if os.path.exists(os.path.join(placed_dir(game), 'manifest.json.tmp')):   # a manifest write that never finished
-        os.remove(os.path.join(placed_dir(game), 'manifest.json.tmp'))
-    stray = unrecorded_placed(game, left)
+    for name in ('manifest.json.tmp', 'manifest.json.tmp-edf6'):
+        tmp = os.path.join(placed_dir(game), name)
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    stray = []
+    for name in unrecorded_placed(game, left):
+        # In the reserved namespace an unpublished backup can only precede the target swap:
+        # the manifest must be durable before that swap. Never infer ownership of old flat names.
+        parent, leaf = os.path.split(name)
+        if parent == 'originals' and re.fullmatch(rf'{re.escape(NAME)}\.[0-9a-f]{{32}}\.bak', leaf):
+            os.remove(os.path.join(placed_dir(game), name))
+        else:
+            stray.append(name)
+    _remove_empty_placement_dirs(game)
     for name in stray:
         print('!!! not in the manifest, left as it is:', os.path.join(placed_dir(game), name),
               '(an original kept by an earlier run: an older drive.py that recorded none, or a run killed while '
               f'placing; it was Mods/{name.replace("__", "/")}): put it back or delete it by hand, then restore again')
-    if not left and not stray and os.path.isdir(placed_dir(game)):
-        os.rmdir(placed_dir(game))
     if os.path.isfile(os.path.join(plugins(game), NAME + '.session.json')):
         uninstall(game)
     return not left and not stray
@@ -595,6 +674,10 @@ def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
     except FileNotFoundError:
         return []
     known = {'manifest.json'} | {e['kept'] for e in entries if e['kept']}
+    originals = os.path.join(placed_dir(game), 'originals')
+    if os.path.isdir(originals):
+        names.remove('originals')
+        names.extend(os.path.join('originals', name) for name in os.listdir(originals))
     return sorted(n for n in names if n not in known)
 
 
@@ -692,14 +775,16 @@ class Gate:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.state = Gate.OPEN
+        self.quit_sent = False
         self.pid: int | None = None              # the EDF6.exe the run itself started: the only one its `during` may end
 
     def end(self, state: int, then: Callable[[], None] | None = None) -> None:
-        """At least `state` from now on, and `then` (the quit command) done under the same lock."""
+        """Block writers even when quit fails. Only a successful callback consumes the command."""
         with self.lock:
             self.state = max(self.state, state)
-            if then:
+            if self.state == state == Gate.QUITTING and not self.quit_sent and then is not None:
                 then()
+                self.quit_sent = True
 
     def writing(self, release: bool = False):  # noqa: ANN201 - a context manager holding the lock
         """The lock held for one write: RunEnded once the end began (a key's release: once CLOSED only)."""
