@@ -4,7 +4,6 @@
 #include "gpufx_ao12.h"
 #include "../render_coverage.h"
 #include "gpufx_lighting12.h"
-#include "gpufx_compute12.h"
 #include "gpufx_sky12.h"
 #include "gpufx_leaf12.h"
 #include "gpufx_plant12_game.h"
@@ -2947,16 +2946,14 @@ bool Install() noexcept {
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
     const bool cpuTrace=sessionConfig.debug && coverage::Requested();
-    const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
     const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
         sessionConfig.nativeMesh12 || sessionConfig.nativeInstance12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
-        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 ||
+        sessionConfig.nativePlant12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
     coverage::Tick(debugSession);
-    compute12::SetOffline(wantCompute && offline);
     const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
     SetNativeMesh12Offline((sessionConfig.nativeMesh12 || sessionConfig.nativeInstance12 || debugDraw) && offline);
     ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 || debugDraw) && offline);
@@ -3198,7 +3195,6 @@ void RevokeScene() noexcept {
     sceneReleased=true;
     coverageOffline.store(false,std::memory_order_release);
     coverage::Tick(false);
-    compute12::SetOffline(false);
     SetNativeMesh12Offline(false);
     ui12::SetOffline(false);
     SetNativeSky12Offline(false);

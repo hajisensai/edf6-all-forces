@@ -126,7 +126,6 @@
     bool nativeInterface12=false;   // Offline single-sample masks and validated 8x composites, retaining all samples
     bool nativeHud12=false;         // Verify native 8x HUD strips independently from the frame compositor in offline missions
     bool nativeTrails12=false;      // Validate and submit supported trails and particle strips on native D3D12 in confirmed offline sessions
-    bool nativeCompute12=false;     // Offline native D3D12 particle and wind computation with verified GPU handoff
     bool nativeMarks12=false;       // Verify and submit ordered decal draws offline, using the current decal output
     bool nativePlant12=false;       // Verify and draw vegetation offline with matching live wind data
     bool nativeLeaf12=false;        // Validate leaf and billboard vertex generation before using native DX12 offline
@@ -871,7 +870,6 @@
     n.nativeInterface12=ReadBool(L"NativeInterface12",n.nativeInterface12);
     n.nativeHud12=ReadBool(L"NativeHud12",n.nativeHud12);
     n.nativeTrails12=ReadBool(L"NativeTrails12",n.nativeTrails12);
-    n.nativeCompute12=ReadBool(L"NativeCompute12",n.nativeCompute12);
     n.nativeMarks12=ReadBool(L"NativeMarks12",n.nativeMarks12);
     n.nativePlant12=ReadBool(L"NativePlant12",n.nativePlant12);
     n.nativeLeaf12=ReadBool(L"NativeLeaf12",n.nativeLeaf12);
@@ -1813,6 +1811,7 @@
 #undef EDF6_CONFIG_RETIRED
     {L"FrameD3D12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"NativePresent12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeCompute12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"HeliMoveGain","the flight controller's gains are fixed"},
     {L"HeliBrakeGain","the flight controller's gains are fixed"},
     {L"HeliClimbGain","the flight controller's gains are fixed"},

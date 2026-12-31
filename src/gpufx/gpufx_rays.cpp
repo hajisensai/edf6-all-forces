@@ -492,8 +492,8 @@ struct Bridge::Impl {
         const HRESULT imported=graphics->OpenSharedFence(share,IID_PPV_ARGS(&produced));CloseHandle(share);
         return Ok(imported,"DX11 producer import");
     }
-    // D3D11On12 imports can cost a millisecond per pair. Spread them over
-    // frames and leave the first actual pack + producer signal its own slot.
+    // Spread shared texture imports over frames so the first actual pack
+    // and producer signal have their own slot.
     void AttachNext() noexcept {
         reason=S_FALSE;
         if(!attached && !AttachFences())return;
