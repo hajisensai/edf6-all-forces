@@ -240,6 +240,70 @@ void Routing() {
         CHECK(!q.Stats().refused && !q.Stats().spilled);
     }
 }
+// Mirror just the ownership operation of 111F910. Consumption lives
+// beyond publication. Neither the producer's old address nor a second
+// drain may release the resource.
+struct Resource {
+    unsigned owners=1,destroyed=0;
+    void Release() noexcept {
+        --owners;
+        if(!owners)++destroyed;
+    }
+};
+struct Reference {void* object;Resource* owner;};
+static_assert(sizeof(Reference)==sizeof(Cell));
+struct ReleaseSink:Ring {
+    bool header=false;
+    unsigned published=0;
+    Reference consumer{};
+    void Commit(std::uint32_t n) noexcept {
+        const auto* frame=&memory[at];
+        if(!header) {
+            std::uintptr_t handler=0;
+            std::memcpy(&handler,frame,sizeof(handler));
+            header=n==1 && handler==0x1120B90;
+        } else if(n==1 && !consumer.owner)std::memcpy(&consumer,frame,sizeof(consumer));
+        Ring::Commit(n);
+    }
+    void Submit() noexcept {++published;}
+    bool Fence() noexcept {
+        if(!header || !published || !consumer.owner || consumer.object!=consumer.owner)return false;
+        consumer.owner->Release();
+        consumer={};header=false;
+        return true;
+    }
+};
+void Ownership() {
+    int id=0;
+    Resource resource;
+    Reference input{&resource,&resource};
+    Window window;
+    ReleaseSink sink;
+    const Table::Packet shape{2,{1,1}};
+    auto token=window.Begin(&id,12,true);
+    CHECK(window.Start(token,&id,0x111F910,shape,false)==Route::NeedBoundary);
+    CHECK(resource.owners==1 && input.owner==&resource);
+    CHECK(window.Flush(token,Boundary::End,sink)==false); // sink reported an unavailable fence
+    CHECK(window.Stats().refused && input.owner==&resource && !resource.destroyed);
+    Window admitted;
+    token=admitted.Begin(&id,13,true);
+    sink.at=sink.limit-1; // head and body on opposite sides of the wrap
+    CHECK(admitted.Start(token,&id,0x111F910,shape,true)==Route::Buffered);
+    auto* header=admitted.Reserve(token,1);CHECK(header);*header={};
+    const std::uintptr_t release=0x1120B90;
+    std::memcpy(header,&release,sizeof(release));
+    CHECK(admitted.Commit(token,1));
+    auto* body=admitted.Reserve(token,1);CHECK(body);
+    std::memcpy(body,&input,sizeof(input));input={};
+    CHECK(admitted.Commit(token,1) && admitted.FinishPacket(token));
+    CHECK(resource.owners==1 && !input.owner && !input.object);
+    CHECK(admitted.Publish(token)==Route::Buffered);
+    CHECK(admitted.Flush(token,Boundary::End,sink));
+    CHECK(resource.owners==1 && sink.wraps==1 && sink.published==1 && sink.consumer.owner==&resource);
+    CHECK(!admitted.Flush(token,Boundary::End,sink));
+    CHECK(sink.Fence() && resource.destroyed==1 && !resource.owners && !sink.consumer.owner);
+    CHECK(admitted.Stats().ordered.units==2 && !admitted.Stats().ordered.wrong);
+}
 void Spill() {
     int ringId=0;
     Window q(1);
@@ -264,7 +328,7 @@ void Spill() {
 }
 } // namespace
 int main() {
-    RandomReplay();GroupLifetime();CellsAndKeep();AdmissionAndErrors();Routing();Spill();
+    RandomReplay();GroupLifetime();CellsAndKeep();AdmissionAndErrors();Routing();Ownership();Spill();
     std::printf("picture ring failures=%d\n",failures);
     return failures?1:0;
 }
