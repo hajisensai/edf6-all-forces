@@ -197,6 +197,13 @@ void KeepShadow() noexcept {
     recording=nullptr;
     if(!intact || wrong)Refuse(intact ? "projection input mismatch" : "changed recording ownership");
 }
+bool KeepMarkerPins(const void* system,std::uint64_t& fence) noexcept {
+    if(!storage || recording || !storage->inFlight || !storage->frame.mapped ||
+       !system || storage->frame.owner!=system || !RenderFencesPassed(fence))return false;
+    // An intervening fence can cover the world but cannot retire this UI.
+    storage->submitted=fence;
+    return true;
+}
 
 void DropShadow() noexcept {
     // Reset can run before a render fence. Release only at an observed

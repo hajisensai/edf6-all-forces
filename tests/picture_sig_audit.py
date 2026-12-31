@@ -69,7 +69,7 @@ def check(dll):
     # particular, the projection copy alone is not a valid marker owner.
     camera = (Path(__file__).resolve().parents[1]/'src'/'picture_camera.cpp').read_text(encoding='utf8')
     names = {k: int(v,16) for k,v in re.findall(
-        r'\b(marksCall|marksFn|timeCall|timeFn|environment|renderer)=0x([0-9A-F]+)',camera)}
+        r'\b(marksCall|marksFn|timeCall|timeFn|environment|renderer|ghostDraw)=0x([0-9A-F]+)',camera)}
     for family in ('marks','time'):
         site = names[family+'Call']
         signature = re.search(r'\b'+family+r'Code\[\]=\{([^}]+)\}',camera).group(1)
@@ -80,7 +80,7 @@ def check(dll):
                         (names['timeCall']-14,names['renderer']),(0x119784D,names['renderer'])):
         assert at+7+struct.unpack_from('<i',data,at+3)[0] == expected
     assert names['marksFn']==0x11977F0 and names['timeFn']==0x112BAA0
-    assert struct.unpack_from('<Q',data,0x1768C10+5*8)[0]-pe.OPTIONAL_HEADER.ImageBase==0xF7B80
+    assert struct.unpack_from('<Q',data,0x1768C10+5*8)[0]-pe.OPTIONAL_HEADER.ImageBase==names['ghostDraw']==0xF7B80
     code.detail=True
     for at,base_register,offset in (
             (0x11977FF,'rcx',0x4D8),(0x118D99E,'rdi',0x208),

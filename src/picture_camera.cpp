@@ -21,6 +21,7 @@ using camera::Byte;
 using TimeFn=void(__fastcall*)(void*,void*,float);
 using MarksFn=void(__fastcall*)(void*);
 constexpr unsigned marksCall=0x7058B7,marksFn=0x11977F0;
+constexpr unsigned ghostDraw=0xF7B80;
 constexpr unsigned timeCall=0x1198E33,timeFn=0x112BAA0;
 constexpr unsigned environment=0x2139A90,renderer=0x2136FF0;
 constexpr Byte marksCode[]={0x48,0x8B,0x0D,0xA1,0xD0,0x9A,0x01,0xE8,0x34,0x1F,0xA9,0x00};
@@ -69,6 +70,11 @@ bool installed=false;
 
 bool Safe(const void* p,std::size_t size) noexcept {return edf::Readable(p,size);}
 bool Current() noexcept {return store && Now().camera && store->frame.Current(Epoch());}
+bool KnownMarkerReader() noexcept {
+    // 118D98F dispatches through this slot after queueing the pointer.
+    // An unknown override could read fields the private image lacks.
+    return detail::Get<const Byte*>(image,detail::ghost+5*sizeof(void*))==image+ghostDraw;
+}
 
 bool BindWindow(Byte* system) noexcept {
     auto& s=*store;
@@ -96,6 +102,7 @@ bool BindWindow(Byte* system) noexcept {
         if(!source || source==target || !control)return false;
         const bool ghost=detail::Get<const void*>(target,0)==image+detail::ghost;
         if(ghost) {
+            if(!KnownMarkerReader())return false;
             // The gun and the shot recorder only compare the player key.
             // They must not turn this opaque address into a simulation read.
             std::memcpy(target+0x360,source+0x360,sizeof(void*));
@@ -141,7 +148,7 @@ void __fastcall MarksHook(void* system) {
     auto* input=static_cast<Byte*>(system);
     if(input && Current() && store->frame.drawn && store->frame.alpha<1.f && !store->pending) {
         __try {
-            if(RenderFencesPassed(store->fence) && store->marks.Build(input,store->frame,Epoch())) {
+            if(KeepMarkerPins(system,store->fence) && store->marks.Build(input,store->frame,Epoch())) {
                 input=store->marks.slots;
                 store->pending=true;
                 ++counts.marked;
@@ -162,7 +169,7 @@ void __fastcall TimeHook(void* env,void* render,float t) {
 
 bool InstallCalls() noexcept {
     if(!image || !edf::Matches(image,marksCall-7,marksCode,sizeof marksCode) ||
-       !edf::Matches(image,timeCall-14,timeCode,sizeof timeCode))return false;
+       !edf::Matches(image,timeCall-14,timeCode,sizeof timeCode) || !KnownMarkerReader())return false;
     Byte a[5]{},b[5]{};
     auto* marks=static_cast<Byte*>(edf::AllocateNearThunk(image+marksCall,reinterpret_cast<void*>(&MarksHook)));
     auto* time=static_cast<Byte*>(edf::AllocateNearThunk(image+timeCall,reinterpret_cast<void*>(&TimeHook)));
