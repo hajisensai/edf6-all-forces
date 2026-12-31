@@ -46,6 +46,10 @@ namespace picture {
 unsigned poseInstalls=0,poseResets=0;
 unsigned cameraInstalls=0,cameraResets=0;
 unsigned roundInstalls=0,roundResets=0;
+bool particleListener=false,particleActive=false;
+void InstallParticleWindow() noexcept {particleListener=roundInstalls==1;}
+void SelectParticleWindow(bool enabled) noexcept {particleActive=particleListener && enabled;}
+void ResetParticles() noexcept {particleActive=false;}
 bool InstallRounds() noexcept {++roundInstalls;return cameraInstalls==1 && poseInstalls==1;}
 void ResetRounds() noexcept {++roundResets;}
 bool InstallCameras() noexcept {++cameraInstalls;return poseInstalls==1;}
@@ -165,6 +169,19 @@ int main(int argc,char** argv) {
         Latch();
         Check(roundInstalls==1 && Now().rounds && Now().camera && Now().poses && Now().record,
               "rounds are downstream of camera and pose publication");
+        Check(particleListener && !particleActive,"particle observation requires an explicit request");
+        config.snapshotEffects=1;
+        Latch();
+        Check(particleActive && !Now().effects && Now().Bits()==15u,"partial does not set full effects capability");
+        config.pictureThread=1;
+        Latch();
+        Check(!particleActive && !Now().effects,"a rejected thread request cannot arm partial effects");
+        config.pictureThread=0;config.snapshotRounds=0;
+        Latch();
+        Check(!particleActive,"a missing round request cannot arm partial effects");
+        config.snapshotRounds=1;config.snapshotEffects=0;
+        Latch();
+        Check(!particleActive,"disarm without another mode transition");
         config.snapshotProbe=1;
         Latch();
         Check(!Now().rounds && roundResets,"probe withdraws the private draw stage");

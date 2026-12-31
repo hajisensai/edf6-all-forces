@@ -44,6 +44,11 @@ float fraction=0;
 camera::Frame display;
 bool cameraBeforePose=false,roundCamera=false,roundHeld=false,retiredBeforeCamera=false;
 float roundPhase=-1.f;
+bool particlesBound=false,particlesRetired=false;
+void ProjectParticles(float alpha) noexcept {
+    particlesBound=roundHeld && display.drawn && !owned && alpha==roundPhase;
+}
+void FinishParticles() noexcept {if(particlesBound)particlesRetired=roundHeld && display.drawn;}
 void DrawRounds(float alpha) noexcept {
     roundCamera=display.drawn && !owned;roundPhase=alpha;roundHeld=true;
 }
@@ -688,6 +693,7 @@ void CameraWindow() {
           Near(World(cam2),Pose(.1f,1,0,.5f).m),"no live camera blend or pending restore");
     Fence();
     Check(!FrameRateDrawnEye(cam,eye) && Same(World(cam),b.m,64),"fence retires the private image");
+    Check(picture::particlesBound && picture::particlesRetired,"particle subset stays inside the round lifetime");
     Check(picture::roundCamera && picture::roundPhase==.25f && picture::retiredBeforeCamera && !picture::roundHeld,
           "rounds project after camera, before poses and retire before the camera");
     picture::active={};
