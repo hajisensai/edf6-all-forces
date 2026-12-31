@@ -109,7 +109,7 @@
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
     bool poseCommitAudit=false;     // audit captured poses at the next registration or flush and again at window close; sampled per update window
     bool objectCommitFold=true;     // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
-    bool slot5Work=true;
+    bool slot5Work=false;
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
     bool bulletBlocks=true;         // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
@@ -125,7 +125,7 @@
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
     bool overloadNoCatchUp=true;    // avoid the 3-tick catch-up spiral under sustained simulation overload: clamp to 1 step/frame while overloaded, keep normal catch-up for isolated spikes (frame_rate_logic.h OverloadPace); live
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
-    bool simLod=true;               // Update distant idle unit poses and wheel contacts every two or three steps.
+    bool simLod=false;              // Update distant idle unit poses and wheel contacts every two or three steps.
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
