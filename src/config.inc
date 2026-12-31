@@ -8,6 +8,9 @@
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
     int worldFlushEvery=8;          // draw batches between two mid-view Flushes while the occlusion queries are read a frame late; 0: the first alone
     int sceneMeasure=0;             // with debug: 1 samples the scene draws (SCENE lines), 2 keeps the hooks in and samples nothing
+    int sceneOcclusion=0;           // main view: 0 the game's occlusion queries, 1 the same without waiting, 2 none and no depth prepass, 3 also our own test against an earlier depth; live
+    int sceneTerrain=0;             // 1 draws the terrain chunks with our own loop; live
+    int scenePoses=0;               // 1 writes the map groups' poses into one ring buffer; live
     int perfGpuTime=0;              // with debug: 1 GPU time by pass, recording halves, ring writers (startup); 2 the same hooks idle, 1 <-> 2 live
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
@@ -745,6 +748,9 @@
     n.perfCombat=ReadBool(L"PerfCombat",n.perfCombat);
     n.worldFlushEvery=ReadInt(L"WorldFlushEvery",static_cast<DWORD>(n.worldFlushEvery));
     n.sceneMeasure=ReadInt(L"SceneMeasure",static_cast<DWORD>(n.sceneMeasure));
+    n.sceneOcclusion=ReadInt(L"SceneOcclusion",static_cast<DWORD>(n.sceneOcclusion));
+    n.sceneTerrain=ReadInt(L"SceneTerrain",static_cast<DWORD>(n.sceneTerrain));
+    n.scenePoses=ReadInt(L"ScenePoses",static_cast<DWORD>(n.scenePoses));
     n.perfGpuTime=ReadInt(L"PerfGpuTime",static_cast<DWORD>(n.perfGpuTime));
     n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
     n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
@@ -1382,6 +1388,9 @@
     n.perfProbe=static_cast<int>(FixInt("PerfProbe",n.perfProbe,0,2));
     n.worldFlushEvery=static_cast<int>(FixInt("WorldFlushEvery",n.worldFlushEvery,0,256));
     n.sceneMeasure=static_cast<int>(FixInt("SceneMeasure",n.sceneMeasure,0,2));
+    n.sceneOcclusion=static_cast<int>(FixInt("SceneOcclusion",n.sceneOcclusion,0,3));
+    n.sceneTerrain=static_cast<int>(FixInt("SceneTerrain",n.sceneTerrain,0,1));
+    n.scenePoses=static_cast<int>(FixInt("ScenePoses",n.scenePoses,0,1));
     n.perfGpuTime=static_cast<int>(FixInt("PerfGpuTime",n.perfGpuTime,0,2));
     n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
     n.d3dCalls=static_cast<int>(FixInt("D3DCalls",n.d3dCalls,0,2));

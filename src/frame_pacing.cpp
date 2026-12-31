@@ -35,6 +35,7 @@
 #include "native_body_math.h"
 #include "native_bone_update.h"
 #include "scene_draw/measure.h"
+#include "scene_draw/view_events.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -122,6 +123,7 @@ constexpr unsigned char kProcessCall[]={0x48,0x8B,0x54,0x24,0x30,0x48,0x8B,0x4C,
 constexpr unsigned kCommands[]={0x11E21B8,0x11E2247,0x11E3B42,0x11E3E1C,0x11E3FD1,
                                 0x11E410C,0x11E41F5,0x11E42E6,0x11E42E6,0x11E4270};
 struct WorldView {
+    void* camera;
     void* commander;
     unsigned command;
     pacing::WorldFlushPolicy policy;
@@ -155,7 +157,7 @@ unsigned InstallMaterials() noexcept {
     return n;
 }
 void ProcessView(void* camera,void* commander) {
-    WorldView view{commander,~0u,{0,UmbraLatentQueriesActive(),static_cast<unsigned>(Cfg().worldFlushEvery)},0,0,0};
+    WorldView view{camera,commander,~0u,{0,UmbraLatentQueriesActive(),static_cast<unsigned>(Cfg().worldFlushEvery)},0,0,0};
     auto* const previous=activeView;
     activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
     const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;
@@ -163,10 +165,12 @@ void ProcessView(void* camera,void* commander) {
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
     const bool palettes=(activeView || previous) && BeginPaletteView();
     scenedraw::NoteView(true);
+    if(activeView)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),true);
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
         scenedraw::NoteView(false);
+        if(activeView)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),false);
         if(palettes)EndPaletteView(Cfg().debug && (Cfg().perfCombat || Cfg().perfProbe));
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
@@ -186,21 +190,27 @@ void ProcessView(void* camera,void* commander) {
         flushQueries.fetch_add(view.queries,std::memory_order_relaxed);
     }
 }
-void WorldCommand(void* commander,unsigned command) {
+void WorldCommand(unsigned char* commander,unsigned command) {
     auto* const view=activeView;
     const auto before=view ? view->command : ~0u;
     if(view)view->command=view->commander==commander ? command : ~0u;
     scenedraw::NoteBarrier(command);
+    if(view && view->commander==commander && scenedraw::SkipCommand(commander,command)) {
+        view->command=before;
+        return;
+    }
     __try {
         reinterpret_cast<void(*)(void*,unsigned)>(image+kCommander)(commander,command);
+        if(view && view->commander==commander && command==3)scenedraw::NoteCollected(view->camera,commander);
     } __finally {
         if(view)view->command=before;
     }
 }
 void WorldFlush(ID3D11DeviceContext* context) noexcept {
     if(auto* const view=activeView) {
-        if(view->command==4 && (trialsurface::wantViewport.load(std::memory_order_acquire) ||
-                                trialsurface::windowEdge.load(std::memory_order_acquire)))
+        // Without the depth prepass command 4 never runs, so command 1 must take the one-time viewport check.
+        if((view->command==4 || view->command==1) && (trialsurface::wantViewport.load(std::memory_order_acquire) ||
+                                                      trialsurface::windowEdge.load(std::memory_order_acquire)))
             trialsurface::Viewport(context,view->commander);
         ++view->requests;
         if(!view->policy.Submit(view->command))return;

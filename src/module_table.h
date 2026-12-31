@@ -89,6 +89,9 @@
 #include "render_arrays.h"
 #include "perf_probe.h"
 #include "scene_draw/measure.h"
+#include "scene_draw/occlusion.h"
+#include "scene_draw/terrain.h"
+#include "scene_draw/map_poses.h"
 #include "perf_d0.h"
 #include "nan_watch.h"
 #include "cling_hit.h"
@@ -374,6 +377,9 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
     M(kAirstrikes,"airstrikes",nullptr) \
     M(kCrew,"crew",nullptr) \
+    M(kSceneOcclusion,"scene occlusion",kLoadOnly) \
+    M(kSceneTerrain,"scene terrain",kLoadOnly) \
+    M(kSceneMapPoses,"scene map poses",kLoadOnly) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
     M(kSceneMeasure,"scene measure",kLoadOnly) \
     M(kPerfD0,"perf d0",kLoadOnly) \
@@ -669,6 +675,9 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBulletExpandCull,&Install<&InstallBulletExpandCullSettle>},   // after damagestats' settle redirect: chains it, arms the cut
     {IP::kLast,Id::kBlastPresent,&Install<&InstallBlastPresent>},   // the burst effects' shake call sites 0x2E6262 / 0x2E7AB1 (blast_present.cpp)
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
+    {IP::kLast,Id::kSceneOcclusion,&Install<&scenedraw::InstallOcclusion>},
+    {IP::kLast,Id::kSceneTerrain,&Install<&scenedraw::InstallTerrain>},
+    {IP::kLast,Id::kSceneMapPoses,&Install<&scenedraw::InstallMapPoses>},
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
     {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
