@@ -551,6 +551,10 @@ K('ObjectUpdateMT', 'objectUpdateMT', INT, '1',
       '; 开启后这些纯计算交给工作线程并行做，主线程在需要结果的时候（帧内射线查询、改位置、删对象、本轮对象更新结束）按原顺序逐个提交。',
       '; 1 = 开（默认），0 = 原版（全在主线程）。碰撞体、布娃娃相关的异常可改成 0 对照；Debug=1 时日志会抽样核对结果（OBJMT MISMATCH）。',
       '; 启动时为 1 才装上；运行中改成 0 下一帧起全交主线程，再改回 1 恢复（同一次启动内对照用）。')),
+K('ObjectCommitFold', 'objectCommitFold', BOOL, True,
+  note=("with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window",),
+  ini=(
+      '; 对象更新多核的提交阶段：1 = 提前认领，没有变化的收尾也交给工作线程（默认）；0 = 旧做法，只用于同一局内对照耗时。',)),
 K('ScenePool', 'scenePool', BOOL, True,
   note=("the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)",),
   ini=(

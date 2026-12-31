@@ -78,6 +78,7 @@ void WindowOpen(void* arg) noexcept {
     edf::FinishStepPrefetch();
     engine.stock.lock(arg);
     engine.measure=Cfg().perfProbe!=0;
+    engine.foldCommit=Cfg().objectCommitFold;
     engine.Open();
     // One decision for this complete update window. A worker fault stays latched in Engine::Open.
     if(!Cfg().objectUpdateMT)engine.open=false;

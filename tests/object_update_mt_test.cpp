@@ -4,6 +4,7 @@
 //  ③ 0 / 1 / 8 个工作线程、两种 MXCSR 结果相同；工作线程异常交回原版（guard page）、part 过多交回原版；
 //  ④ flush 触发：窗口外 / 非游戏线程现算、重复登记、容量、窗口结束、过滤层判断、闸门 cave 实跑；
 // 再给一组串行原版 vs 登记 + 并行的耗时（中位数）。没有 EDF.dll 时 SKIP（77）。
+#define OBJMT_TEST
 #include "object_update_mt_logic.h"
 #include <algorithm>
 #include <array>
@@ -869,7 +870,8 @@ void Signatures() {
           image[kImmediateFortress]==0xE8 && image[kNodeWrite]==0xE8,"vehicle tail and synchronous fortress calls");
     const CodeRange changed[]{{kBodyQuaternion,0x98BF22,kRotationCode[1].fnv^1ull}};
     CHECK(!OriginalSequence(image,changed),"modified conversion refused");
-    CHECK(At<unsigned char*>(image+kReader,0x80)==image+kReadBody &&
+    CHECK(At<unsigned char*>(image+kReader,0x70)==image+kIsAdded &&
+          At<unsigned char*>(image+kReader,0x80)==image+kReadBody &&
           At<unsigned char*>(image+kReader,0xF8)==image+kReadMotion,"native reader slots");
     std::printf("signatures: %zu code ranges, all proxy calls and %u gate sites match\n",
                 std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(hordePaths)+std::size(kRotationCode)+std::size(kMotionCode)+std::size(syncPaths),kGateCount);
@@ -974,7 +976,7 @@ void ParallelDetachedCommit(World& w) {
             std::memcpy(rawWorld+0x18+0x760,&flagOnly,8);
         }
         const unsigned totalBodies=count*(nodesPer+1)+16;
-        auto* const bodyArr=static_cast<unsigned char*>(w.Take(std::size_t{totalBodies}*0xB0,64));
+        auto* const bodyArr=static_cast<unsigned char*>(w.Take(std::size_t{totalBodies}*0xB0,4096));
         std::memcpy(rawWorld+0x38,&bodyArr,8);
         std::memcpy(rawWorld+0x40,&totalBodies,4);
         auto* const shapeObj=static_cast<unsigned char*>(w.Take(0x60,16));
@@ -1109,14 +1111,16 @@ void ParallelDetachedCommit(World& w) {
         const Snapshot ref=Take(w);
         const std::initializer_list<unsigned> workerSets=tc.count>1000 ? std::initializer_list<unsigned>{8u}
                                                                        : std::initializer_list<unsigned>{0u,1u,8u};
-        for(const unsigned workers:workerSets) {
+        for(const unsigned workers:workerSets)for(const bool fold:{true,false}) {
             auto* const e=new Engine();
             CHECK(e->Init(image,workers),"parallel commit init");
+            e->foldCommit=fold;
             CHECK(e->stock.parallelCommit,"parallelCommit verified on EDF.dll");
             const Layout l=buildReal(137,tc.count,tc.nodesPer,tc.alias,tc.linkPair,tc.listener);
             calls.clear();
             RunEngine(*e,l,1);
-            CHECK(Same(ref,Take(w),tc.name),"%s (%u workers) differs from stock 0xE51570!",tc.name,workers);
+            CHECK(Same(ref,Take(w),tc.name),"%s (%u workers, fold %d) differs from stock 0xE51570!",tc.name,workers,fold);
+            CHECK(!e->claimAhead || fold,"%s: claimed ahead with the fold off",tc.name);
             if(workers>0 && tc.expectParallel) {
                 const unsigned minNodes=tc.count>1000 ? tc.count*tc.nodesPer : 3000u;
                 CHECK(e->stats.parallelFlushes>=1 && e->stats.parallelNodes.load()>=minNodes,
@@ -1127,6 +1131,241 @@ void ParallelDetachedCommit(World& w) {
             }
             e->Shutdown();delete e;
         }
+    }
+
+    // A fresh native reader and one motion record make both the membership
+    // test and a detached mode-2 transform go through the DLL's real slots.
+    const auto nativeScene=[&](unsigned count,unsigned nodes,bool aliases=false) {
+        auto l=buildReal(137,count,nodes,aliases,false,false);
+        auto* const reader=image+kReader;
+        std::memcpy(w.base+0x20,&reader,8);
+        auto* const motion=w.Take(0x80);
+        std::memcpy(w.base+0x178,&motion,8);
+        const unsigned one=1;
+        std::memcpy(w.base+0x180,&one,4);
+        auto* const islands=At<int*>(w.base,0x138);
+        for(unsigned i=0;i<count;++i)islands[kWorldIds+i]=0;
+        return l;
+    };
+    const auto firstPart=[](const Layout& l,unsigned i){return At<unsigned char*>(l.containers[i],kCParts);};
+    const auto firstNode=[&](const Layout& l,unsigned i){return At<unsigned char*>(firstPart(l,i),kPartNode);};
+    const auto wrapper=[&](const Layout& l,unsigned i){return At<unsigned char*>(firstNode(l,i),kNodeBody);};
+    const auto snapshot=[&](){return Snapshot{{w.base,w.base+w.used},calls};};
+    const auto restore=[&](const Snapshot& s) {
+        std::memcpy(w.base,s.memory.data(),s.memory.size());
+        calls.clear();
+    };
+    const auto drain=[](Engine& e) {
+        unsigned index;
+        while(e.TryClaim(index))e.Run(index);
+        for(unsigned i=0;i<e.pending;++i)
+            while(!e.tasks[i].done.load(std::memory_order_acquire))SwitchToThread();
+    };
+
+    // Include both the cold phase-1 path and the next batch's early claims.
+    for(const unsigned count:{1u,63u,64u,65u,512u,2048u}) {
+        const auto l=nativeScene(count,24);
+        calls.clear();
+        const auto initial=snapshot();
+        RunStock(l);
+        const auto ref=snapshot();
+        for(const unsigned workers:{0u,1u,6u}) {
+            Engine e;
+            CHECK(e.Init(image,workers) && e.threadCount==workers,"worker set %u",workers);
+            for(unsigned batch=0;batch<2;++batch) {
+                restore(initial);
+                RunEngine(e,l);
+                const bool parallel=workers && count>=64;
+                CHECK(Same(ref,snapshot(),"folded commit") && !e.disabled && !e.stats.handedBack &&
+                      e.stats.parallelFlushes==(parallel ? batch+1 : 0) && e.claimAhead==parallel &&
+                      e.tasks[0].claimed==(parallel && batch==1),"batch %u x 24, workers=%u pass=%u",count,workers,batch);
+            }
+            e.Shutdown();
+        }
+    }
+
+    enum class Change { Aliases,NodeBody,WorldBody,Listener,NewlyEligible,Relocate,Mode2Id,Unreadable,Exception,Unmasked,Captured };
+    for(const auto change:{Change::Aliases,Change::NodeBody,Change::WorldBody,Change::Listener,Change::NewlyEligible,
+                           Change::Relocate,Change::Mode2Id,Change::Unreadable,Change::Exception,Change::Unmasked,Change::Captured}) {
+        const auto l=nativeScene(65,16,change==Change::Aliases);
+        auto* const bodies=At<unsigned char*>(w.base,0x38);
+        const std::size_t bodyBytes=std::size_t{At<unsigned>(w.base,0x40)}*0xB0;
+        void* const replacement=w.Take(bodyBytes,64);
+        auto* const part=firstPart(l,0);
+        auto* const target=static_cast<unsigned char*>(w.Take(0x110));
+        auto* const other=wrapper(l,1);
+        if(change==Change::Aliases || change==Change::Mode2Id) {
+            std::memcpy(target,change==Change::Aliases ? other : wrapper(l,0),0x110);
+            const unsigned mode=2;
+            std::memcpy(part+kPartMode,&mode,4);
+            std::memcpy(part+kPartBody,&target,8);
+        }
+        if(change==Change::NewlyEligible)bodies[0xB0+0x88]=1;
+        const auto changeLive=[&] {
+            auto* const k=l.containers[0]+kCCompound;
+            switch(change) {
+            case Change::NodeBody:std::memcpy(firstNode(l,0)+kNodeBody,&other,8);break;
+            case Change::WorldBody:std::memcpy(k+kKWorldBody,l.containers[1]+kCCompound+kKWorldBody,8);break;
+            case Change::Listener:w.base[0x18+0x760]=2;break;
+            case Change::NewlyEligible:bodies[0xB0+0x88]=0;break;
+            case Change::Relocate:std::memcpy(replacement,bodies,bodyBytes);std::memcpy(w.base+0x38,&replacement,8);break;
+            case Change::Mode2Id:std::memcpy(target+kBodyId,other+kBodyId,4);break;
+            default:break;
+            }
+        };
+        calls.clear();
+        const auto initial=snapshot();
+        changeLive();
+        RunStock(l);
+        const auto ref=snapshot();
+        restore(initial);
+        Engine e;
+        CHECK(e.Init(image,6),"change test init");
+        e.claimAhead=true;
+        static std::atomic<unsigned> faults;
+        faults.store(0);
+        e.onFault=[](EXCEPTION_POINTERS* info,void*) {
+            if(info->ExceptionRecord->ExceptionCode==0xE0000123u)++faults;
+            else faults.fetch_add(2);
+        };
+        if(change==Change::Exception)e.beforeClaim=[](unsigned i){if(!i)RaiseException(0xE0000123u,0,0,nullptr);};
+        DWORD old=0;
+        if(change==Change::Unreadable)CHECK(VirtualProtect(bodies,4096,PAGE_NOACCESS,&old),"deny body page");
+        e.Open();
+        const unsigned csr=_mm_getcsr();
+        if(change==Change::Unmasked)_mm_setcsr((csr&~0x3Fu)&~_MM_MASK_OVERFLOW);
+        e.Register(l.containers[0],change==Change::Captured);
+        _mm_setcsr(csr);
+        // Force both SEH cases onto a worker. A lone small captured pose can
+        // deliberately leave the pool asleep until the next registration.
+        if(change==Change::Unreadable || change==Change::Exception)
+            while(!e.tasks[0].done.load(std::memory_order_acquire))SwitchToThread();
+        for(unsigned i=1;i<l.containers.size();++i)e.Register(l.containers[i]);
+        drain(e);
+        if(change==Change::Unreadable)CHECK(VirtualProtect(bodies,4096,old,&old),"restore body page");
+        const bool fault=change==Change::Exception;
+        const bool av=change==Change::Unreadable;
+        CHECK(e.tasks[0].claimed==(!fault && !av && change!=Change::Captured) &&
+              e.claimTable->overflow.load()==(av || fault),"early claim state %d",int(change));
+        changeLive();
+        e.Close();
+        const bool parallel=change==Change::Aliases || change==Change::Unmasked || change==Change::Captured;
+        CHECK(e.stats.parallelFlushes==unsigned(parallel) && e.disabled==fault && e.stats.faults==unsigned(fault) &&
+              faults.load()==unsigned(fault) && e.stats.handedBack==unsigned(fault) &&
+              Same(ref,snapshot(),"claim recheck"),"change %d flush=%u faults=%u",int(change),e.stats.parallelFlushes,e.stats.faults);
+        if(change==Change::Aliases)CHECK(!e.tasks[1].r.nodes[0].committed && !e.quietTail.load(),"mode 2 excludes mode 1");
+        if(change==Change::Unmasked)CHECK(!e.quietTail.load() && e.stats.parallelNodes.load()==64*16,"unmasked nodes only");
+        e.Shutdown();
+    }
+
+    // Cross product of body membership, shape tolerance and XYZ equality.
+    // A real +70 hit, a live island, a sleeping island and no island are distinct.
+    {
+        const auto l=nativeScene(96,16);
+        RunStock(l);
+        auto* const islands=At<int*>(w.base,0x138);
+        At<int*>(w.base,0x128)[4]=-1;
+        auto* const bodies=At<unsigned char*>(w.base,0x38);
+        bodies[0x88]=1;
+        const float margins[]{-0.0f,0.25f,std::numeric_limits<float>::quiet_NaN()};
+        for(unsigned i=0;i<96;++i) {
+            auto* const k=l.containers[i]+kCCompound;
+            auto* const shape=At<unsigned char*>(k,kKShape);
+            auto* const wb=At<unsigned char*>(k,kKWorldBody);
+            if(i%4==0)std::memcpy(wb+kBodyId,bodies+0x50,4);
+            else islands[kWorldIds+i]=(i%4==1 ? 0 : i%4==2 ? 1 : -1);
+            std::memcpy(shape+0x20,&margins[(i/4)%3],4);
+            shape[0x4C]^=1; // W differs even when the three significant lanes agree
+            if((i/12)%2)shape[(i/24)%2 ? 0x40 : 0x58]^=1;
+            std::memset(k+kKAabb,0xA5,32);
+            k[kKDone]=0;
+        }
+        calls.clear();
+        const auto initial=snapshot();
+        RunStock(l);
+        const auto ref=snapshot();
+        restore(initial);
+        Engine e;
+        CHECK(e.Init(image,6),"tail init");
+        RunEngine(e,l);
+        CHECK(e.quietTail.load() && e.stats.committed==96 && Same(ref,snapshot(),"tail effects"),"activation and shape side effects");
+        for(unsigned i=0;i<96;++i)
+            CHECK(e.tasks[i].tailDone==(i%24<2),"worker tail %u",i);
+        e.Shutdown();
+    }
+
+    {
+        const auto l=nativeScene(64,16);
+        calls.clear();
+        RunStock(l);
+        const auto ref=snapshot();
+        Engine e;
+        CHECK(e.Init(image,1),"generation stress init");
+        static Engine* observing;
+        static unsigned begins;
+        observing=&e;begins=0;
+        // Observe Begin itself: checking queue after Flush cannot distinguish a
+        // reset after publication, since registration runs on the same thread.
+        e.claimTable->beforeBegin=[] {
+            const auto q=observing->queue.load();
+            if(Engine::Published(q)==64 && Engine::Claimed(q)==64 && (q>>48)==(begins&65535u))++begins;
+        };
+        for(unsigned i=0;i<70000;++i) {
+            RunEngine(e,l);
+            if(begins!=i+1 || e.claimTable->nodeGen!=(i+1)%255+1 || e.claimTable->bodyGen!=(i+1)%65535+1 ||
+               e.stats.parallelNodes.load()!=(i+1)*1024 || e.tasks[0].claimed!=(i!=0) || !e.tasks[0].tailDone) {
+                CHECK(false,"claim generation or stale ownership at flush %u",i);
+                break;
+            }
+        }
+        CHECK(e.stats.parallelFlushes==70000 && Same(ref,snapshot(),"generation wrap"),"70000 stable batches");
+        RunEngine(e,Layout{{l.containers[0]}});
+        const auto gen=e.claimTable->bodyGen;
+        CHECK(!e.claimAhead && e.tasks[0].claimed,"first small batch drains early claims");
+        RunEngine(e,Layout{{l.containers[0]}});
+        CHECK(e.claimTable->bodyGen==gen && !e.tasks[0].claimed,"small flushes skip table reset");
+        e.Shutdown();
+    }
+
+    // Same non-captured 512 x 24 workload on both revisions. Measure just the
+    // stock Engine counters and report wait separately from the commit median.
+    {
+        const auto l=nativeScene(512,24);
+        Engine e;
+        CHECK(e.Init(image,6),"fold timing init");
+        e.measure=true;
+        LARGE_INTEGER freq;
+        QueryPerformanceFrequency(&freq);
+        const double tickMs=1000.0/static_cast<double>(freq.QuadPart);
+        for(unsigned moving=0;moving<2;++moving) {
+            std::array<double,101> commit{},wait{},total{};
+            for(unsigned rep=0;rep<commit.size()+8;++rep) {
+                if(moving)for(auto* c:l.containers) {
+                    auto* const parts=At<unsigned char*>(c,kCParts);
+                    for(unsigned j=0;j<24;++j)if(j%5) {
+                        const auto* bind=At<const void*>(parts+j*kPartStride,kPartBind);
+                        auto* bone=At<unsigned char*>(At<void*>(bind,0x40),0);
+                        const float tx=At<float>(bone,0xE0)+(rep%2 ? 0.05f : -0.05f);
+                        std::memcpy(bone+0xE0,&tx,4);
+                    }
+                }
+                e.stats.Reset();
+                const auto start=std::chrono::steady_clock::now();
+                RunEngine(e,l);
+                const auto elapsed=std::chrono::steady_clock::now()-start;
+                CHECK(e.stats.parallelNodes.load()==512*24 && !e.stats.handedBack,"timed batch fully parallel");
+                if(rep<8)continue;
+                commit[rep-8]=static_cast<double>(e.stats.commitTicks)*tickMs;
+                wait[rep-8]=static_cast<double>(e.stats.waitTicks)*tickMs;
+                total[rep-8]=std::chrono::duration<double,std::milli>(elapsed).count();
+            }
+            std::sort(commit.begin(),commit.end());
+            std::sort(wait.begin(),wait.end());
+            std::sort(total.begin(),total.end());
+            std::printf("512x24 %s, 6 workers, median 101: commit %.4f ms wait %.4f ms total %.4f ms\n",
+                        moving ? "80% moving" : "stationary",commit[50],wait[50],total[50]);
+        }
+        e.Shutdown();
     }
 
     // 2. Timing: stock serial 0xE51570 vs parallel detached commit (600 containers x 12 nodes = 7200 real hknpBody).

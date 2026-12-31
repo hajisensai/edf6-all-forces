@@ -97,6 +97,7 @@
     int havokWorkers=0;             // the Havok worker pool's thread count set through the pool's own setNumThreads 0x130FF70 before a step (havok_mt.cpp); 0 the stock count (physical cores - 1, hkHardwareInfo 0x20B8470+0x18); read every step (docs/re/havok-mt-re.md §14)
     bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
+    bool objectCommitFold=true;     // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
     bool bulletBlocks=true;         // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
@@ -842,6 +843,7 @@
     n.havokWorkers=ReadInt(L"HavokWorkers",static_cast<DWORD>(n.havokWorkers));
     n.havokCastCull=ReadBool(L"HavokCastCull",n.havokCastCull);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
+    n.objectCommitFold=ReadBool(L"ObjectCommitFold",n.objectCommitFold);
     n.scenePool=ReadBool(L"ScenePool",n.scenePool);
     n.scenePoolHelp=ReadBool(L"ScenePoolHelp",n.scenePoolHelp);
     n.bulletBlocks=ReadBool(L"BulletBlocks",n.bulletBlocks);
