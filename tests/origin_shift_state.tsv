@@ -296,6 +296,9 @@ src/distant_pose.h	Eyes.Lens	eye,near2,forward	scratch	首个投影时使用的�
 src/distant_pose.h	Storage	first,last	elsewhere	原点移动时 distant::Reset 作废全部历史，下一次 Draw 重新写入本帧首尾骨骼后才允许同帧复用
 src/distant_pose.h	Clip	root	elsewhere	frame_rate_view.cpp 的原点移动回调调用 distant::Reset，舍弃整个历史，下一帧重取视觉采样
 src/frame_rate_view.cpp	Camera	prev,cur,shown	moved	相机前后两步矩阵的平移部分由 frame_rate_view.cpp 钩子平移；shown 是当帧写出的结果
+src/picture_camera_logic.h	PictureCamera	world,fov	frame	只在本次录制窗口内有效，下一窗口按已平移的相机重新构造
+src/picture_camera_logic.h	Pair	prev,cur	frame	窗口内复制已经由 frame_rate_view.cpp 原点回调平移的前后两步矩阵
+src/picture_camera_logic.h	Input	world,marks,fov	frame	本帧窗口入口的原始相机与世界标记，用于校验画面操作未影响模拟
 src/frame_rate_view.cpp	Root	prev,cur	moved	骑乘 / 步行根的前后两步矩阵，frame_rate_view.cpp 钩子平移其平移部分
 src/gear.cpp	Gear	bind	local	起落架骨骼的绑定矩阵，父骨骼系
 src/gravity.cpp	Near	at	frame	一次扫描的栈上结果
