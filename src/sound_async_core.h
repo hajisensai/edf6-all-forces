@@ -77,6 +77,7 @@ public:
     void Pause(std::uint32_t token,int paused) noexcept;
     void Category(std::uint32_t category,float volume) noexcept;
     void Tick() noexcept;                         // once a game frame: the playbacks' states are read back after it
+    void MarkEnded(std::uint32_t token) noexcept; // publish a status result without releasing the slot
 
     bool Playing(std::uint32_t token) const noexcept;             // memory only, no lock
     std::int64_t TimeMs(std::uint32_t token) noexcept;            // CRI's own answer, from the first ask; -1 when not playing. Drains when the start is still queued

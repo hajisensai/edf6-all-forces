@@ -672,8 +672,12 @@ void SwitchCues() {
     Check(engine->Inline(),"frame parked the sound worker");
     const auto locks=rec.statusLocks,queries=rec.statusQueries,unlocks=rec.statusUnlocks;
     Check(Playing(f.handles[0]),"carried token resolves to a live CRI id");
+    const auto instance=f.handles[0].instance;
+    const auto token=At<std::uint32_t>(instance,0x10);
+    Check(engine->Playing(token) && engine->Real(token)==1000,"carried instance owns the first playback");
     rec.ended.insert(1000);
     Check(!Playing(f.handles[0]),"inline sees natural end before tick");
+    Check(!engine->Playing(token),"inline publishes natural end before switching back");
     Check(StatusHook(kNoPlayback)==3 && rec.statusQueries==queries+2 &&
           rec.statusLocks==locks+2 && rec.statusUnlocks==unlocks+2,"one lock pair per real status only");
     rec.categoryMod=5;
@@ -684,9 +688,13 @@ void SwitchCues() {
     Params cold{219};
     Check(Play(0,f.handles[9],cold) && rec.cueQueries==10,"inline cold cue");
     rec.categoryMod=7;
+    Check(f.Contains(instance),"ended instance awaits native cleanup");
+    const auto drains=engine->Read().drains;
     testConfig.soundAsync=1;
-    Frame(true);
+    FrameHook(f.system,1.0f/60);
     Check(!engine->Inline(),"frame resumed the sound worker");
+    Check(!f.Contains(instance) && engine->Read().drains==drains,
+          "first threaded native update removes the ended instance without a drain");
     Check(Play(0,f.handles[10],p) && rec.cueQueries==10 && f.NewCategory(f.handles[10])==p.cue%7,
           "old cache entry survived inline unchanged");
     Check(Play(0,f.handles[11],cold) && rec.cueQueries==11 && f.NewCategory(f.handles[11])==cold.cue%7,

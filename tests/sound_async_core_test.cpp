@@ -1,4 +1,10 @@
+#include "../src/sound_async_core.h"
+
+// Count only the engine's event allocations, excluding the recorder's own gates.
+static std::atomic<unsigned> eventCreates{0};
+#define CreateEventW(...) (++eventCreates,::CreateEventW(__VA_ARGS__))
 #include "../src/sound_async_core.cpp"
+#undef CreateEventW
 
 #include <array>
 #include <cstdio>
@@ -10,6 +16,10 @@
 
 namespace crew::soundasync {
 struct EngineTest {
+    static bool ParkConsumed(Engine& engine) {
+        return WaitForSingleObject(engine.impl->parked,0)==WAIT_TIMEOUT;
+    }
+
     static bool InlineLocks(Engine& engine) {
         auto& e=*engine.impl;
         if (!TryAcquireSRWLockExclusive(&e.queue)) return false;
@@ -377,6 +387,8 @@ void Reuse() {
     const auto b=e.Start(players);
     Check((a&8191)==(b&8191) && a!=b,"FIFO reuse advances generation");
     Check(!e.Playing(a) && e.Playing(b),"only new generation live");
+    e.MarkEnded(a);
+    Check(e.Playing(b),"stale end cannot finish a reused slot");
     e.Stop(a,false);
     e.Update(players,a);
     e.Pause(a,1);
@@ -650,6 +662,23 @@ void ParkBoundary() {
           after.back().thread==after.front().thread,"resume on the same worker without replay");
 }
 
+void RepeatedPark() {
+    Fixture f;
+    auto& e=f.e;
+    const auto created=eventCreates.load();
+    for (unsigned round=1;round<=1000;++round) {
+        e.Category(round,1);
+        e.SetInline(true);
+        // The worker publishes its count through kPark before acknowledging this round.
+        const auto s=e.Read();
+        Check(e.Inline() && s.threadCommands==2*round && s.inlineCommands==0,
+              "worker completed this round's category and park before handoff");
+        Check(EngineTest::ParkConsumed(e),"no park signal carried into the next round");
+        e.SetInline(false);
+    }
+    Check(eventCreates.load()==created,"mode switches allocate no events after open");
+}
+
 void InlineLifetime() {
     Recorder r;
     Engine e(Recorder::Table());
@@ -801,6 +830,7 @@ void ConcurrentSwitch() {
 
 int main() {
     ParkBoundary();
+    RepeatedPark();
     InlineLifetime();
     InlineLocks();
     RandomOrder();

@@ -168,7 +168,11 @@ int __fastcall StatusHook(Id id) noexcept {
     stockCri.lock();
     const auto status=stockCri.statusLocked(real);
     stockCri.unlock();
-    return status==3 ? 3 : 2;
+    if (status==3) {
+        engine->MarkEnded(id);
+        return 3;
+    }
+    return 2;
 }
 void __fastcall UpdateHook(void* p,Id id) noexcept {
     if (!armed.load()) stockCri.update(p,id);

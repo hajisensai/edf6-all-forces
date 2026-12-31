@@ -72,7 +72,7 @@ struct Engine::Impl {
     const CriTable cri;
     SRWLOCK queue=SRWLOCK_INIT,closing=SRWLOCK_INIT,signaling=SRWLOCK_INIT;
     SRWLOCK running=SRWLOCK_INIT;
-    HANDLE wake=nullptr,ended=nullptr,thread=nullptr,resume=nullptr;
+    HANDLE wake=nullptr,ended=nullptr,thread=nullptr,parked=nullptr,resume=nullptr;
     std::atomic<bool> inlined{false};
     std::size_t parkTail=0;
     DWORD threadId=0;
@@ -330,7 +330,7 @@ struct Engine::Impl {
                     count=i+1;
                     self.parkTail=count;
                     const auto resumeEvent=self.resume;
-                    if (!SetEvent(reinterpret_cast<HANDLE>(cmd.p))) std::abort();
+                    if (!SetEvent(self.parked)) std::abort();
                     if (WaitForSingleObject(resumeEvent,INFINITE)!=WAIT_OBJECT_0) std::abort();
                     timedOut=false;
                     break;
@@ -355,13 +355,15 @@ bool Engine::Open() noexcept {
     if (e.thread) return true;
     e.wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     e.ended=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    e.parked=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     e.resume=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    if (e.wake && e.ended && e.resume) e.thread=CreateThread(nullptr,0,Impl::Run,&e,0,&e.threadId);
+    if (e.wake && e.ended && e.parked && e.resume) e.thread=CreateThread(nullptr,0,Impl::Run,&e,0,&e.threadId);
     if (!e.thread) {
         if (e.wake) CloseHandle(e.wake);
         if (e.ended) CloseHandle(e.ended);
+        if (e.parked) CloseHandle(e.parked);
         if (e.resume) CloseHandle(e.resume);
-        e.wake=e.ended=e.resume=nullptr;
+        e.wake=e.ended=e.parked=e.resume=nullptr;
         return false;
     }
     e.mode=Impl::Mode::kRunning;
@@ -376,22 +378,16 @@ void Engine::SetInline(bool on) noexcept {
     auto& e=*impl;
     if (Inline()==on) return;
     Guard closeGuard(e.closing);
-    HANDLE parked;
     bool notify;
     {
         Guard guard(e.queue);
         if (e.mode!=Impl::Mode::kRunning) return;
         if (!on) return e.ResumeLocked();
-        parked=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        if (!parked) std::abort();
-        auto cmd=Make(kPark);
-        cmd.p=reinterpret_cast<std::uint64_t>(parked);
-        notify=e.PushLocked(e.Local(),cmd);
+        notify=e.PushLocked(e.Local(),Make(kPark));
     }
     if (notify) e.Signal();
-    // closing keeps the thread handle alive through the entire handoff.
-    if (!WaitForSignal(parked,e.thread)) std::abort();
-    CloseHandle(parked);
+    // Under closing, each kPark has one acknowledgement consumed before the next handoff.
+    if (!WaitForSignal(e.parked,e.thread)) std::abort();
     e.TakeOver();
 }
 
@@ -415,6 +411,7 @@ void Engine::Close() noexcept {
     Guard guard(e.signaling);
     CloseHandle(e.thread);
     CloseHandle(e.ended);
+    CloseHandle(e.parked);
     CloseHandle(e.resume);
     CloseHandle(e.wake);
     e.wake=nullptr;
@@ -579,6 +576,10 @@ void Engine::Category(std::uint32_t category,float volume) noexcept {
 }
 
 void Engine::Tick() noexcept { impl->Submit(Make(kTick)); }
+
+void Engine::MarkEnded(std::uint32_t token) noexcept {
+    if (token!=kNoPlayback) impl->Finish(token);
+}
 
 bool Engine::Playing(std::uint32_t token) const noexcept {
     return token!=kNoPlayback && impl->slots[Index(token)].state.load(std::memory_order_acquire)==Live(token);
