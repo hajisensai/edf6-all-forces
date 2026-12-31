@@ -550,15 +550,17 @@ struct Renderer::Impl {
             default:return Fail(s,"unsupported texture");
             }
             desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            for(auto& p:packets) {
-                for(const auto& previous:p.input)if(previous.bridge) {
-                    D3D11_TEXTURE2D_DESC t{};previous.bridge->GetDesc(&t);
-                    if(t.Width!=desc.Width || t.Height!=desc.Height || t.MipLevels!=desc.MipLevels || t.Format!=desc.Format)continue;
-                    bool busy=false;
-                    for(const auto& current:images)if(current.image.bridge.Get()==previous.bridge.Get()){busy=true;break;}
-                    if(!busy){sample.image=previous;break;}
+            if(ReusesImage(sample.cacheImmutable)) {
+                for(auto& p:packets) {
+                    for(const auto& previous:p.input)if(previous.bridge) {
+                        D3D11_TEXTURE2D_DESC t{};previous.bridge->GetDesc(&t);
+                        if(t.Width!=desc.Width || t.Height!=desc.Height || t.MipLevels!=desc.MipLevels || t.Format!=desc.Format)continue;
+                        bool busy=false;
+                        for(const auto& current:images)if(current.image.bridge.Get()==previous.bridge.Get()){busy=true;break;}
+                        if(!busy){sample.image=previous;break;}
+                    }
+                    if(sample.image.bridge)break;
                 }
-                if(sample.image.bridge)break;
             }
             if(!sample.image.bridge && !sample.image.Open(graphics.Get(),device.Get(),desc,s))return false;
             ++s.uploads;
@@ -761,9 +763,14 @@ struct Renderer::Impl {
         retirement.unconfirmed=true;
         ID3D12CommandList* list=packet.list.Get();queue->ExecuteCommandLists(1,&list);
         s.executed=count;s.proof=proof!=nullptr;
-        for(const auto& entry:images) {
-            if(entry.cacheImmutable && entry.original && entry.image.gpu)
-                post12::StoreImmutable12(entry.original.Get(),entry.image.gpu.Get());
+        for(auto& entry:images) {
+            if(!entry.cacheImmutable || !entry.original || !entry.image.bridge || !entry.image.gpu)continue;
+            post12::StoreImmutable12(entry.original.Get(),entry.image.gpu.Get());
+            // The cache owns this copy now. Keep the native reference for the
+            // GPU, drop every writable alias so no later group can fill it.
+            for(auto& item:packets)for(auto& input:item.input)
+                if(input.bridge.Get()==entry.image.bridge.Get())input.bridge.Reset();
+            entry.image.bridge.Reset();
         }
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {

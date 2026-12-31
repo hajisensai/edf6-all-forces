@@ -15,6 +15,7 @@ using Microsoft::WRL::ComPtr;
 #define REQUIRE(expr) do {if(!(expr)){std::printf("marks12 failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do {const auto result_=(expr);if(FAILED(result_)){std::printf("marks12 failed line %d: %s %08lX\n",__LINE__,#expr,result_);return false;}}while(0)
 bool Contracts() {
+    REQUIRE(!ReusesImage(true) && ReusesImage(false));
     namespace m=crew::material12;
     REQUIRE(!m::Mask(false,false) && m::Mask(true,false)==0x1f &&
             m::Mask(false,true)==0x6f && m::Mask(true,true)==0x7f);
@@ -115,8 +116,9 @@ struct Rig {
         if(stride){desc.StructureByteStride=stride;desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;}
         D3D11_SUBRESOURCE_DATA init{data,0,0};HR(d->CreateBuffer(&desc,data?&init:nullptr,buffer));return true;
     }
-    bool Material(UINT k,bool bc3) {
+    bool Material(UINT k,bool bc3,bool immutable=false,bool variant=false) {
         D3D11_TEXTURE2D_DESC desc{};desc.Width=desc.Height=64;desc.SampleDesc.Count=desc.ArraySize=1;desc.MipLevels=7;
+        if(immutable)desc.Usage=D3D11_USAGE_IMMUTABLE;
         desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.Format=bc3?DXGI_FORMAT_BC3_UNORM:DXGI_FORMAT_BC1_UNORM;
         const UINT stride=bc3?4:2;
         D3D11_SUBRESOURCE_DATA init[7]{};std::vector<UINT> blocks[7];
@@ -126,12 +128,13 @@ struct Rig {
                 auto* bytes=blocks[i].data()+j*stride;
                 if(bc3){bytes[0]=0xffff;bytes+=2;}
                 bytes[0]=k==0?0xf800ffff:k==1?0x841f845f:k==2?0x00000000:0x003f007f;
+                if(variant && !bc3)bytes[0]=0x0000ffe0;
                 bytes[1]=(j&1u) && k==3?0x55555555u:0;
             }
             init[i]={blocks[i].data(),n*stride*4,n*n*stride*4};
         }
         ComPtr<ID3D11Texture2D> texture;HR(d->CreateTexture2D(&desc,init,&texture));
-        HR(d->CreateShaderResourceView(texture.Get(),nullptr,&material[k]));
+        HR(d->CreateShaderResourceView(texture.Get(),nullptr,material[k].ReleaseAndGetAddressOf()));
         return true;
     }
     bool Init() {
@@ -280,6 +283,50 @@ struct Rig {
         }
         return offset==live.size();
     }
+    bool Group(const std::vector<UINT>& list,bool proof,UINT uploads,std::vector<BYTE>& baseline) {
+        std::vector<BYTE> initial,live;
+        const UINT total=UINT(list.size());
+        Clear();REQUIRE(Snapshot(initial));
+        for(UINT i=0;i<total;++i){Bind(list[i],i);c->DrawIndexed(35,0,0);}
+        REQUIRE(Snapshot(baseline));
+        Clear(!proof);Stats s{};
+        for(UINT i=0;i<total;++i) {
+            Bind(list[i],i);
+            Request r{c,35,&producer.Published(),1,nullptr,&Layout};
+            REQUIRE(batch.Add(r,s));
+        }
+        batch.Finish(s);
+        REQUIRE(s.uploads==uploads);
+        if(proof) {
+            REQUIRE(s.Qualified() && s.approved && s.original==total);
+            REQUIRE(Snapshot(live) && live==baseline);
+        } else {
+            REQUIRE(s.committed==total && s.executed==total && !s.original && !s.proof);
+            REQUIRE(Snapshot(live) && Compare(baseline,live,initial,s.mask==8u?width*height*4:0));
+        }
+        return true;
+    }
+    bool Swap() {
+        const std::vector<UINT> list{4,1,0};
+        std::vector<BYTE> baseA,baseB,again;
+        for(UINT i=0;i<4;++i)REQUIRE(Material(i,i==1,true));
+        const auto a=material[0];
+        REQUIRE(Group(list,true,4,baseA));
+        REQUIRE(Material(0,false,true,true));
+        const auto b=material[0];
+        REQUIRE(Group(list,false,1,baseB) && baseB!=baseA);
+        material[0]=a;
+        REQUIRE(Group(list,false,0,again) && again==baseA);
+        REQUIRE(Material(0,false,false,true));
+        REQUIRE(Group(list,false,1,again) && again==baseB);
+        material[0]=a;
+        REQUIRE(Group(list,false,0,again) && again==baseA);
+        material[0]=b;
+        REQUIRE(Group(list,false,0,again) && again==baseB);
+        bool retired=false;
+        for(UINT i=0;i<4000 && !retired;++i){retired=batch.TryRetire(c);if(!retired)Sleep(1);}
+        REQUIRE(retired);return true;
+    }
     bool Run(const std::vector<UINT>& list) {
         std::vector<BYTE> baseline,proof,live,replayed,initial;
         const UINT total=UINT(list.size());
@@ -357,6 +404,7 @@ int main(int argc,char** argv) {
             for(UINT i=0;ok && i<6;++i)ok=rig.Run({i});
             if(ok)ok=rig.Run({4,5,0,1,2,3,0,1,4,5});
         }
+        if(ok)ok=rig.Swap();
         dc->ClearState();
     }
     dc->Flush();
