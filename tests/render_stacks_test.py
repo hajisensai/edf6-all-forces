@@ -1,0 +1,181 @@
+"""Offline render stack attribution and per-step reporting."""
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import combined_bench as bench
+import render_stacks as stacks
+
+
+VIEW = 'EDF.dll+11b5a70 EDF.dll+111b95b'
+SAMPLE = f'T 7 15 @404 EDF.dll+11e4107 {VIEW}'
+
+
+class RenderStacks(unittest.TestCase):
+    def test_groups(self):
+        cases = [
+            ('idle', 'ntdll.dll+1 EDF.dll+111b968 EDF.dll+11e4106'),
+            ('umbra', 'Umbra_sandlot.dll+8680 EDF.dll+11e4400'),
+            ('view other', 'EDF6VehicleCrew.dll+11e2247'),
+            ('pass1 map', 'EDF.dll+10ee90 EDF.dll+175000 EDF.dll+11e2247'),
+            ('pass1 terrain', 'EDF.dll+6bf9f0 EDF.dll+10f990 EDF.dll+11e3ae7'),
+            ('pass1 animated', 'EDF.dll+6c2c10 EDF.dll+11e3ae7'),
+            ('pass1 world end', 'EDF.dll+11e3ae7'),
+            ('pass1 other', 'EDF.dll+176200 EDF.dll+11e3b41 EDF.dll+11e4106'),
+            ('prepass map', 'EDF.dll+1761ff EDF.dll+11e3fd1'),
+            ('prepass terrain', 'EDF.dll+10ee90 EDF.dll+11e410b'),
+            ('prepass animated', 'EDF.dll+6bfcff EDF.dll+11e4105'),
+            ('prepass world end', 'EDF.dll+11e4108 EDF.dll+11e3ae7'),
+            ('prepass other', 'd3d11.dll+175000 EDF.dll+11e4109'),
+            ('collect', 'EDF.dll+11e3e1c umbra_sandlot.dll+8680'),
+            ('flush', 'win32u.dll+2 EDF.dll+175123 EDF.dll+11e4106'),
+            ('flush', 'ntdll.dll+3 EDF.dll+11e4107'),
+            ('query issue', 'EDF.dll+11e410c ntdll.dll+4'),
+            ('query read', 'EDF.dll+11e41f5'),
+            ('command other', 'EDF.dll+11e4270'),
+            ('command other', 'EDF.dll+11e435c umbra.dll+1'),
+        ]
+        lines = ['D EDF.dll 0 0', 'C total 99', 'T 7 0 d1 EDF.dll+111ba01', 'T 7 0 d2',
+                 'T 7 0 d3 umbra.dll+1 EDF.dll+11b5c80 EDF.dll+111ba00']
+        for name, inner in cases:
+            line = f'T 7 123 d5 {inner} {VIEW}'
+            self.assertEqual(stacks.classify(line.split()[4:]), name)
+            lines.append(line)
+        report = stacks.analyze(lines)
+        groups = report['groups']
+        self.assertEqual({k: v['samples'] for k, v in groups.items()},
+                         {**{k: 1 for k, _ in cases}, 'non-view': 1, 'flush': 2, 'command other': 2})
+        self.assertEqual(report['busy'], 20)
+        self.assertAlmostEqual(report['idle_pct'], 100/21)
+        self.assertIsNone(groups['idle']['busy_pct'])
+        self.assertEqual(groups['flush']['busy_pct'], 10)
+        self.assertAlmostEqual(groups['flush']['error95_pp'], 13.1480797, places=5)
+        self.assertEqual(groups['flush']['waits'], 2)
+        self.assertEqual(groups['query issue']['waits'], 0)
+        self.assertEqual(sum(v['busy_pct'] or 0 for v in groups.values()), 100)
+
+    def test_chains(self):
+        samples = [f'T 7 0 @5 d3d11.dll+{i} EDF.dll+11e4106 {VIEW} ntdll.dll+7' for i in range(6)]
+        chains = stacks.analyze(samples + samples[-1:])['groups']['flush']['chains']
+        self.assertEqual(len(chains), 5)
+        self.assertEqual(chains[0]['samples'], 2)
+        self.assertEqual(chains[0]['frames'], ('EDF.dll+111b95b', 'EDF.dll+11b5a70', 'EDF.dll+11e4106', 'd3d11.dll+5'))
+
+    def test_cli(self):
+        def run(*args):
+            with patch('sys.argv', ['render_stacks', *map(str, args)]), redirect_stdout(io.StringIO()) as output:
+                stacks.main()
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp)/'first', Path(tmp)/'second'
+            first.write_text((SAMPLE + '\n')*99 + 'T 42 0 @0 EDF.dll+1100\n', encoding='utf8')
+            second.write_text(SAMPLE, encoding='utf8')
+            self.assertEqual(run(first).splitlines()[0], 'too few samples')
+            self.assertNotIn('too few samples', run(first, second))
+            self.assertEqual(json.loads(run('--json', first))['warning'], 'too few samples')
+            report = json.loads(run('--json', first, second))
+            self.assertEqual(report['busy'], 100)
+            self.assertIsNone(report['warning'])
+            self.assertEqual(report['groups']['flush']['chains'][0]['samples'], 100)
+            self.assertEqual(stacks.analyze([])['busy'], 0)
+            self.assertEqual(stacks.analyze(['T 7 0 @5 EDF.dll+111b968'])['idle_pct'], 100)
+
+
+class StepReport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def table(self, sequence, log):
+        start = time.mktime((2026, 12, 30, 23, 59, 55, 0, 0, -1))
+        steps = [dict(ini=[f'Mode={name}'], windows={'cpu': [start+15*i, start+15*i+11]})
+                 for i, name in enumerate(sequence)]
+        (self.root/'vehiclecrew.log').write_text(log, encoding='utf8')
+        with redirect_stdout(io.StringIO()):
+            bench.steps_table(self.root, dict(steps=steps))
+        return (self.root/'steps.md').read_text(encoding='utf8')
+
+    def test_windows(self):
+        folder = self.root/'step-01'
+        folder.mkdir()
+        (folder/'stacks.txt').write_text(SAMPLE, encoding='utf8')
+        table = self.table('AB', """[00:00:00.000] PERF GPU CHECK process=999
+[00:00:00.200] PERF LIMIT step=1 n=10 crossed=0/0/0 ms=8 before=6 fence=2 tail=0 views=3/10/4
+[00:00:00.201] PERF FLUSH views=2 requested=100 submitted=50 queries=3
+[00:00:00.202] PERF VISIBLE a frame: umbra collects 1.0, visible 160 (view 0 120, view 1 40, other 0)
+[00:00:00.203] PERF RENDER 10 presents: the call 0.1 ms; submits a frame by pass 11 21 0 0 0
+[00:00:00.204] PERF GPU a frame: occlusion query reads 45.0 (10.0 not in yet, 3.0 waiting), 1.600 ms (waiting 0.350, worst call 0.2)
+[00:00:00.205] PERF GPU CHECK process=4.25 engine0=4.10 MHz=100/200
+[00:00:00.206] OCCL view=0 tested=100 hidden=25
+[00:00:05.200] PERF LIMIT step=2 n=30 crossed=0/0/0 ms=12 before=10 fence=1 tail=1 views=1/6/2
+[00:00:05.201] PERF FLUSH views=3 requested=200 submitted=150 queries=0
+[00:00:05.202] PERF VISIBLE a frame: umbra collects 2.0, visible 160 (view 0 80, view 1 80, other 0)
+[00:00:05.203] PERF RENDER 30 presents: the call 0.2 ms; submits a frame by pass 15 25 0 0 0
+[00:00:05.204] PERF GPU a frame: occlusion query reads 55.0 (0.0 not in yet, 0.0 waiting), 0.100 ms (waiting 0.000, worst call 0.1)
+[00:00:05.205] PERF GPU CHECK process=5.75 engine0=5.00
+[00:00:06.000] OCCL tested=20 hidden=15
+[00:00:06.001] PERF GPU CHECK process=999
+[00:00:16.000] PERF GPU CHECK process=? (ok=0)
+[00:00:16.001] OCCL tested=0 hidden=0
+""")
+        rows = [[v.strip() for v in line.split('|')[1:-1]] for line in table.splitlines()[:4]]
+        self.assertEqual(rows[0][7:], ['views CPU ms', 'before', 'fence', 'visible view 0', 'pass0', 'pass1',
+                                       'query reads', 'query wait ms', 'gpu process ms', 'occl hidden'])
+        self.assertEqual(list(map(float, rows[2][2:7])), [40, 11, 9, 40, 60])
+        self.assertEqual(list(map(float, rows[2][7:])), [3.5, 9, 1.25, 100, 13, 23, 50, .175, 5, .5])
+        self.assertEqual(rows[3][2:], ['']*15)
+        self.assertIn('## Step 1 render stacks', table)
+        self.assertIn('| flush | 1 | 100.00 |', table)
+        self.assertNotIn('EDF.dll', table)
+        self.assertNotIn('Step 2 render stacks', table)
+
+    def test_pairs(self):
+        log = '\n'.join(f'[00:00:{1+i*15:02}.000] PERF LIMIT step=1 n=1 crossed=0 ms=5 before=3 fence=2 views=1/{wall}/{cpu}'
+                        for i, (wall, cpu) in enumerate([(10, 6), (13, 5), (9, 4), (10, 8)]))
+        table = self.table('ABBA', log)
+        self.assertIn('## Paired steps', table)
+        self.assertIn('| Mode=B | views wall ms | 13.0 | 9.0 | 11.0 | 3.0 | -1.0 | 1.0 | unclear |', table)
+        self.assertIn('| Mode=B | views CPU ms | 5.0 | 4.0 | 4.5 | -1.0 | -4.0 | -2.5 |  |', table)
+        self.assertNotIn('## Paired steps', self.table('ABAB', log))
+        self.assertNotIn('## Paired steps', self.table('ABA', log))
+
+    def test_options(self):
+        for args in (['--step-stacks', '3'], ['--step-stacks', '0'],
+                     ['--step', '11:A=0', '--step-stacks', '2'], ['--step', '11:A=0', '--step-stacks', '11']):
+            with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as exit_code:
+                bench._parse_args(['out', *args])
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn('--step-stacks', errors.getvalue().splitlines()[-1])
+        for seconds in (None, 0, 3, 10):
+            opts = [] if seconds is None else ['--step-stacks', str(seconds)]
+            _, args = bench._parse_args(['out', '--step', '11:A=0', '--step', '13:A=1', *opts])
+            self.assertEqual(args.step_stacks, seconds or 0)
+            self.assertEqual(args.seconds, 24 + 2*(seconds or 0))
+
+    def test_step_sample(self):
+        _, args = bench._parse_args(['out', '--step', '22:A=0', '--step-stacks', '6'])
+        marks = {}
+
+        def sample(folder, warm, cpu, stacks_s, interval, step, presentmon, busy):
+            self.assertEqual((folder, cpu, stacks_s), (str(self.root/'step-01'), 22, 6))
+            step['windows'] = dict(cpu=[1, 23], stacks=[23, 29])
+
+        gate = Mock()
+        gate.writing.return_value = nullcontext()
+        with (patch.object(bench.perfrun, 'log_mark'), patch.object(bench.perfrun, 'wait_reload', return_value=None),
+              patch.object(bench.drive, 'replace_placed'), patch.object(bench.drive, 'edit_ini'),
+              patch.object(bench.perfrun, 'sample', sample)):
+            bench.run_steps(args, self.root, None, None, gate, None, marks, Mock())
+        self.assertEqual(marks['windows']['cpu'], [1, 23])
+        self.assertEqual(marks['steps'][0]['windows']['stacks'], [23, 29])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 from pathlib import Path
+from statistics import mean
 import time
 
 import _paths  # noqa: F401
@@ -24,6 +25,7 @@ import make_land_battleship
 import gamedir
 import perfrun
 import perf_report
+import render_stacks
 import rootcpk
 import steel_tide
 import steel_airfield
@@ -668,45 +670,138 @@ def run_steps(args, out, game, log, gate, effective, marks, busy):
             raise RuntimeError(why)
         folder = out / f'step-{i + 1:02d}'
         folder.mkdir()
-        perfrun.sample(str(folder), STEP_WARM, seconds, 0, 3, step, args.presentmon, busy=busy)
+        perfrun.sample(str(folder), STEP_WARM, seconds, args.step_stacks, 3, step, args.presentmon, busy=busy)
         if step.get('error') or 'windows' not in step:
             raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
         # The budgets of the whole battle: from the first step's sample to the last one's.
         marks['windows'] = {'cpu': [marks['steps'][0]['windows']['cpu'][0], step['windows']['cpu'][1]]}
 
 
-def steps_table(out, marks):
-    """Whole five-second PERF LIMIT / FLUSH rows inside each step: the views' wall time and the frame, milliseconds."""
-    limit = re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/')
-    flush = re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)')
+_STEP_COLUMNS = {
+    'frames': 'frames', 'frame_ms': 'frame ms', 'views_wall_ms': 'views wall ms',
+    'submits': 'submits a view', 'requests': 'requested a view',
+    'views_cpu_ms': 'views CPU ms', 'before': 'before', 'fence': 'fence',
+    'visible_view_0': 'visible view 0', 'pass0': 'pass0', 'pass1': 'pass1',
+    'query_reads': 'query reads', 'query_wait_ms': 'query wait ms',
+    'gpu_process_ms': 'gpu process ms', 'occl_hidden': 'occl hidden',
+}
+_STEP_PATTERNS = {
+    'limit': re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/([\d.]+)?'),
+    'flush': re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)'),
+    'visible': re.compile(r'\] PERF VISIBLE .*?view 0 ([\d.]+)'),
+    'passes': re.compile(r'\] PERF RENDER .*?submits a frame by pass ([\d.]+) ([\d.]+)'),
+    'queries': re.compile(r'\] PERF GPU a frame: occlusion query reads ([\d.]+) \([^)]*\), [\d.]+ ms \(waiting ([\d.]+)'),
+    'gpu': re.compile(r'\] PERF GPU CHECK .*?\bprocess=([\d.]+)'),
+    'occl': re.compile(r'\bOCCL .*?\btested=(\d+).*?\bhidden=(\d+)'),
+}
+
+
+def _step_rows(log):
     stamp = re.compile(r'\[(\d+):(\d+):([\d.]+)\]')
-    rows = []
-    for line in (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace').splitlines():
-        a, b, t = limit.search(line), flush.search(line), stamp.match(line)
-        if t and (a or b):
-            rows.append((int(t[1])*3600 + int(t[2])*60 + float(t[3]), a, b))
-    lines = ['| step | ini | frames | frame ms | views wall ms | submits a view | requested a view |', '|---|---|---:|---:|---:|---:|---:|']
-    for i, step in enumerate(marks.get('steps', []), 1):
+    for line in log.splitlines():
+        t = stamp.match(line)
+        if not t:
+            continue
+        for kind, pattern in _STEP_PATTERNS.items():
+            if m := pattern.search(line):
+                number = int if kind == 'flush' else float
+                values = tuple(number(v) if v is not None else None for v in m.groups())
+                if kind == 'limit':
+                    fields = dict(re.findall(r'\b(before|fence)=([\d.]+)', line))
+                    values += tuple(float(fields[k]) if k in fields else None for k in ('before', 'fence'))
+                yield int(t[1])*3600 + int(t[2])*60 + float(t[3]), kind, values
+                break
+
+
+def _weighted(rows, weight, value):
+    samples = [(r[weight], r[value]) for r in rows if r[value] is not None]
+    total = sum(w for w, v in samples)
+    return round(sum(w*v for w, v in samples)/total, 4) if total else None
+
+
+def _average(values):
+    return round(mean(values), 4) if values else None
+
+
+def _table_row(*cells):
+    return '| ' + ' | '.join('' if cell is None else str(cell) for cell in cells) + ' |'
+
+
+def _paired_table(steps):
+    settings = [tuple(s['ini']) for s in steps]
+    if not steps or len(steps) % 2 or settings != settings[::-1] or any('windows' not in s for s in steps):
+        return []
+    half = len(steps) // 2
+    lines = ['', '## Paired steps (delta = setting minus first setting)', '',
+             '| ini | metric | first half | second half | mean | delta first | delta second | delta mean | verdict |',
+             '|---|---|---:|---:|---:|---:|---:|---:|---|']
+    pairs = {}
+    for i, ini in enumerate(settings[:half]):
+        pairs.setdefault(ini, []).append((steps[i], steps[-1-i]))
+    for key, label in _STEP_COLUMNS.items():
+        by_ini = {}
+        for ini, matches in pairs.items():
+            values = []
+            for side in zip(*matches):
+                samples = [s[key] for s in side]
+                values.append(_average(samples) if None not in samples else None)
+            values.append(_average(values) if None not in values else None)
+            by_ini[ini] = values
+        baseline = by_ini[settings[0]]
+        for ini, values in by_ini.items():
+            delta = [round(v-b, 4) if v is not None and b is not None else None for v, b in zip(values, baseline)]
+            unclear = None not in delta and delta[0]*delta[1] < 0
+            lines.append(_table_row(' '.join(ini), label, *values, *delta, 'unclear' if unclear else ''))
+    return lines
+
+
+def steps_table(out, marks):
+    """Use only whole five-second rows in each clean CPU window."""
+    rows = list(_step_rows((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')))
+    steps = marks.get('steps', [])
+    reported = list(steps)
+    lines = [_table_row('step', 'ini', *_STEP_COLUMNS.values()), '|---|---|' + '---:|'*len(_STEP_COLUMNS)]
+    for i, step in enumerate(steps, 1):
         if 'windows' not in step:
             continue
         begin, end = step['windows']['cpu']
-        inside = [r for r in rows if 5.1 <= (r[0] - perfrun.tod(begin)) % 86400 <= end - begin]
-        lim = [tuple(map(float, r[1].groups())) for r in inside if r[1]]
-        flu = [tuple(map(int, r[2].groups())) for r in inside if r[2]]
+        inside = {kind: [] for kind in _STEP_PATTERNS}
+        for timestamp, kind, values in rows:
+            if 5.1 <= (timestamp - perfrun.tod(begin)) % 86400 <= end - begin:
+                inside[kind].append(values)
+        lim, flu = inside['limit'], inside['flush']
         n, seen, views = sum(v[0] for v in lim), sum(v[2] for v in lim), sum(v[0] for v in flu)
         step['frames'] = int(n)
         step['frame_ms'] = round(sum(v[0]*v[1] for v in lim)/n, 4) if n else None
         step['views_wall_ms'] = round(sum(v[2]*v[3] for v in lim)/seen, 4) if seen else None
         step['submits'] = round(sum(v[2] for v in flu)/views, 2) if views else None
         step['requests'] = round(sum(v[1] for v in flu)/views, 2) if views else None
-        lines.append(f'| {i} | {" ".join(step["ini"])} | {step["frames"]} | {step["frame_ms"]} | {step["views_wall_ms"]} | '
-                     f'{step["submits"]} | {step["requests"]} |')
+        step['views_cpu_ms'] = _weighted(lim, 2, 4)
+        step['before'] = _weighted(lim, 0, 5)
+        step['fence'] = _weighted(lim, 0, 6)
+        step['visible_view_0'] = _average([v[0] for v in inside['visible']])
+        step['pass0'] = _average([v[0] for v in inside['passes']])
+        step['pass1'] = _average([v[1] for v in inside['passes']])
+        step['query_reads'] = _average([v[0] for v in inside['queries']])
+        step['query_wait_ms'] = _average([v[1] for v in inside['queries']])
+        step['gpu_process_ms'] = _average([v[0] for v in inside['gpu']])
+        step['occl_hidden'] = _average([hidden/tested for tested, hidden in inside['occl'] if tested])
+        # Keep the frame count in run.json while distinguishing missing rows from measured zeroes.
+        if not lim:
+            reported[i-1] = dict(step, frames=None)
+        lines.append(_table_row(i, ' '.join(step['ini']), *(reported[i-1][key] for key in _STEP_COLUMNS)))
+    lines.extend(_paired_table(reported))
+    for i, step in enumerate(steps, 1):
+        path = out / f'step-{i:02d}' / 'stacks.txt'
+        if path.is_file():
+            lines.extend(['', f'## Step {i} render stacks ({" ".join(step["ini"])})', ''])
+            lines.extend(render_stacks.group_table(render_stacks.read_files([path])))
     text = '\n'.join(lines) + '\n'
     (out/'steps.md').write_text(text, encoding='utf8')
     print(text)
 
 
-def main():
+def _parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--expect-surface', type=parse_surface,
@@ -718,6 +813,8 @@ def main():
     parser.add_argument('--warm', type=int, default=25)
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
+    parser.add_argument('--step-stacks', type=int, choices=(0, *range(3, 11)), metavar='S',
+                        help='sample stacks after each --step CPU window (0 or 3-10 seconds, default 0)')
     parser.add_argument('--busy-wait', type=float, default=busy_gate.BUSY_WAIT, metavar='S',
                         help='the most the sampling may pause for a machine too busy to measure on (tools/busy_gate.py)')
     parser.add_argument('--ini', action='append', default=[])
@@ -741,13 +838,21 @@ def main():
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.step_stacks is not None and not args.step:
+        parser.error('--step-stacks requires --step')
+    args.step_stacks = args.step_stacks or 0
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.step:
-        args.seconds = sum(seconds for seconds, _ in args.step)
+        args.seconds = sum(seconds + args.step_stacks for seconds, _ in args.step)
         if args.stacks or args.pve:
             parser.error('--step takes neither --stacks nor --pve')
+    return parser, args
+
+
+def main():
+    parser, args = _parse_args(None)
     if args.report or args.compare_msaa or args.compare_terrain:
         if args.expect_surface or args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
@@ -787,7 +892,7 @@ def main():
     # Mounting moves Mods-AllForces to Mods. A comparison requested by
     # installed DLL path must still use exactly the originally selected bytes.
     symbols = perfrun.keep_symbols(str(crew), str(out))
-    if args.crew_build or args.stacks:
+    if args.crew_build or args.stacks or args.step_stacks:
         saved = out / 'symbols' / crew.name
         saved.parent.mkdir(exist_ok=True)
         if not symbols:

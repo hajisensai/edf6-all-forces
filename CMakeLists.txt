@@ -2265,6 +2265,7 @@ add_test(NAME combined_arms_mission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOU
 add_test(NAME landship_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_landship_pack.py")
 add_test(NAME range_tracked_reuse COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/range_tracked_reuse_test.py")
 add_test(NAME perfrun COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/perfrun_test.py")
+add_test(NAME render_stacks COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/render_stacks_test.py")
 add_test(NAME d3d_calls_collect COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/d3d_calls_collect_test.py")
 set_tests_properties(perfrun d3d_calls_collect PROPERTIES TIMEOUT 170)
 add_test(NAME d3d_calls_report COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/d3d_calls_report_test.py")
