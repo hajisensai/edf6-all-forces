@@ -6,5 +6,5 @@
 namespace crew::snapshot {
 bool InstallProbe() noexcept;
 void ResetProbe() noexcept;     // mission start
-void ProbeSceneOver() noexcept; // the scene's objects are about to be freed (mission.cpp)
+void ProbeSceneOver() noexcept; // the scene's objects are about to be freed (frameobjects::SceneOver)
 }
