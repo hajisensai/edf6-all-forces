@@ -37,6 +37,7 @@ set_source_files_properties(src/trace_rec.cpp PROPERTIES COMPILE_DEFINITIONS "ED
 target_sources(EDF6VehicleCrew PRIVATE src/edf41robo.cpp)
 # The Nix's torso twist (its own line: the source list above is where every feature branch adds).
 target_sources(EDF6VehicleCrew PRIVATE src/nix.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/sound_async.cpp src/sound_async_core.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/edf41mother401.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/edf41deiroi.cpp)
 # Every class in every seat (ini AllClassesRide; its own line, as above).
@@ -1647,6 +1648,8 @@ add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}
 add_test(NAME worldmap_buildings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_buildings.py")
 add_test(NAME streamworld_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_guard.py")
 add_test(NAME streamworld_parked_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" streamworld_parked_guard)
+add_test(NAME sound_async_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" sound_async_guard)
+set_tests_properties(sound_async_guard PROPERTIES TIMEOUT 170)
 add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_underlay_writer_settled.py")
 add_test(NAME zw_build_groups COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_zw_build_groups.py")
 add_test(NAME jet_extents_once COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_jet_extents_once.py")

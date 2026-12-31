@@ -30,6 +30,7 @@ guards!(
     player_identity_guard,
     redirect_owner_guard,
     rescue_support_guard,
+    sound_async_guard,
     streamworld_parked_guard,
     streamworld_props_voxel_guard,
 );

@@ -58,6 +58,7 @@
 #include "soldier_type_patches.h"
 #include "sightzoom_api.h"
 #include "sound.h"
+#include "sound_async.h"
 #include "stab_api.h"
 #include "strikes.h"
 #include "turretcam_api.h"
@@ -188,6 +189,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kRenderArrays,"render arrays",kLoadOnly) \
     M(kDx12Renderer,"DX12 frame backend",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
+    M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
@@ -455,6 +457,8 @@ constexpr InstallEntry kInstalls[]={
     // six player classes (soldier_classes.cpp): before the game status, whose constructor reads the mode data's
     // SoldierInit (SetMode 0xDC460 from 0xD6722)
     {IP::kBeforeGameStatus,Id::kSoldierClasses,&Install<&InstallSoldierClasses>},
+    // All redirects must precede sound system initialization at 0x7AE100.
+    {IP::kBeforeAppInit,Id::kSoundAsync,&Install<&InstallSoundAsync>},
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
