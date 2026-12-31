@@ -46,6 +46,7 @@ struct alignas(16) Job {
     float to[4];
     float extent[4];
     unsigned char* core;
+    std::uint64_t padding = 0;  // Keep each job's SSE operands aligned in arrays.
 };
 struct Batch {
     const Native* native;
