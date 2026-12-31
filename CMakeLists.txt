@@ -1908,6 +1908,15 @@ set_tests_properties(frame_pacing_sigs PROPERTIES SKIP_RETURN_CODE 77)
 # The unlimited frame rate's stage 2 sites (src/frame_rate.cpp, docs/re/unlimited-fps-re.md): the gate, the guards, the input, the sync interval.
 add_test(NAME frame_rate_sigs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/frame_rate_sig_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(frame_rate_sigs PROPERTIES SKIP_RETURN_CODE 77)
+# Same-thread queue model and the private binary read as data. No production transition is installed here.
+foreach(part IN ITEMS ring umbra)
+    add_executable(picture_${part}_test EXCLUDE_FROM_ALL tests/picture_${part}_test.cpp)
+    target_include_directories(picture_${part}_test PRIVATE src)
+    target_compile_options(picture_${part}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_test(NAME picture_${part} COMMAND picture_${part}_test)
+endforeach()
+add_test(NAME picture_ring_sigs COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/picture_ring_sig_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(picture_ring_sigs PROPERTIES SKIP_RETURN_CODE 77)
 # Each of the two waits installed on its own checks only (tests/frame_pacing_install_guard.py).
 add_test(NAME frame_pacing_install_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/frame_pacing_install_guard.py")
 # FrameRateCap=0 installs nothing above 59.94 Hz; the developer switch FrameRateDev is gone (guards/src/frame_rate_off_guard.rs).
@@ -2075,6 +2084,7 @@ set_target_properties(flight_spread_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$
 set(EDF6_OFFLINE_CHECKS log_test common_host_check save_mode_check pjet_kinds pjet_energy_check atmo_check heli_aim_check heli_fire_check
     nix_twist_check seat_aim_check rounds_check turret_cam_check turret_lead_check warn_check grape_turret_check vehicle_ram_check gravity_check katyusha_rack_check katyusha_cab_check barga_aim_check stab_check vsound_check map_cam_check map_cmd_check crawl_check hector_ai_check edf41_fortress_check map_marks_check hud_cue_check emc_check ultimate_check barrage_check sortie_check sound_place_check surround_check sound_event_check sound_engine_check jet_mix_check wing_engine_check proteus_check sidecar_board_check map_hud_check pause_clock_check hudtext_check gunship_muzzle_check exhaust_pose_check airbound_check rotor_clear_check hover_lift_check view_clip_check npc_ai_check npc_mobility_check npc_backpack_check sazabi_pose_check sazabi_flight_check sazabi_funnel_check gunsight_check reticle_check formation_check pickup_check map_buttons_check scopeview_check sazabi_assist_check armor_hud_check seat_switch_check ground_contact_check transport_check seat_events_check airdrop_check aim_line_want_check air_chase_check wasted_fire_check rubble_pass_check enemy_points_check body_mark_check hit_predict_check own_round_check exhaust_nozzles_check smoke_trail_check damage_stats_check dmgnum_check fp_view_check fp_flash_check cockpit_canvas_check unlock_ported_check firecontrol_check hash_index_check npc_grid_check frame_pacing_check fp_aim_check frame_rate_check scope_pip_check andryusha_check ride_along_check world_text_check jet_escort_check flight_spread_check)
 add_custom_target(offline_checks DEPENDS ${EDF6_OFFLINE_CHECKS} hud_view jet_obstacle_sim)
+add_dependencies(offline_checks picture_ring_test picture_umbra_test)
 add_dependencies(offline_checks transport_runtime_test edf41fortress_runtime_test npc_backpack_native_check)
 add_dependencies(offline_checks apc_troops_owner_test)
 add_dependencies(offline_checks objref_test)
