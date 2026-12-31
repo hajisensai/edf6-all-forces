@@ -105,8 +105,8 @@ struct alignas(16) Camera {
         if(!data || Get<std::uint64_t>(source,0x188)!=cascades ||
            Get<std::uint64_t>(source,0x180)<cascades)return Shadow::kUnavailable;
         const bool same=carry && source==original && control==owner && type==kind && data==sourceLayers;
-        // The first 0x260 hold the SceneCamera base. No list ownership or
-        // UI traversal is carried over: 11977F0 uses the original System.
+        // The first 0x260 hold the SceneCamera base. The projection image
+        // has no child list. The UI command uses a separate marker image.
         std::memcpy(object,source,0x200);
         std::memset(object+0x200,0,0x20);
         std::memcpy(object+0x220,source+0x220,0x40);

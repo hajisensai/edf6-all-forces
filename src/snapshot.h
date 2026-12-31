@@ -58,6 +58,7 @@ static_assert(sizeof(RootRow)==80);
 // space, bit for bit what the stock recording draws: relative to the root it could not be checked against it.
 struct BoneRow { float m[12]; };
 struct CameraRow { float world[16]; float fov; std::uint32_t view; float zNear,zFar; };
+struct EnvironmentRow { float shaderTime; std::uint32_t paused; };
 
 class SnapshotBuffer;
 

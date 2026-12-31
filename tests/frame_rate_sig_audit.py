@@ -222,8 +222,20 @@ check(len(deletes) == 1, 'System::Update deletes its objects (0x1195F20) before 
 check(re.search(r'RedirectCall\(image\+kRecordCall,image\+kRecordDraw,reinterpret_cast<void\*>\(&RecordHook\)', record_src), 'RecordHook')
 check(re.search(r'Matches\(image,kRecordCall-14,kRecordSig,sizeof\(kRecordSig\)\)', record_src), 'kRecordSig checked before patching')
 check('renderrecord::SetProject(renderrecord::Slot::kFrameRate,&BeforeProject);' in view, 'the frame rate poses in its render_record projection turn')
-check(re.search(r'recordOpen=true;\s*void\* const r=reinterpret_cast<RecordDrawFn>\(image\+kRecordDraw\)\(sys,a,b\);\s*recordOpen=false;', record_src),
-      'RecordHook opens the recording for its call only (closed when it returns)')
+# Both branches have a single owner. The front must finish (including
+# cleanup) before the window can select the back half's actual System.
+hook = re.search(r'void\* RecordHook\([^)]*\) \{(.*?)\n\}',record_src,re.S)
+body = re.sub(r'//[^\n]*|\s+', '', hook[1]) if hook else ''
+check('}else{recordOpen=true;result=reinterpret_cast<RecordDrawFn>(image+kRecordDraw)(sys,a,b);'
+      'recordOpen=false;}' in body and body.count('kRecordDraw')==1,
+      'RecordHook opens the unchanged recording for its call only')
+check('if(halves.front&&halves.enabled()){collecting=true;__try{halves.front(sys,a,b);}'
+      '__finally{collecting=false;}void*constcopy=halves.window(sys);drawingCopy=copy!=nullptr;'
+      'recordOpen=true;__try{result=halves.back(copy?copy:sys,a,b);}'
+      '__finally{recordOpen=false;if(drawingCopy){drawingCopy=false;halves.complete();}}}' in body and
+      body.count('recordOpen=true;')==body.count('recordOpen=false;')==2 and
+      body.count('halves.front(')==body.count('halves.back(')==1,
+      'RecordHook opens only the back half once, including when the original System is selected')
 check('scopelens::SetBeforeProject(&ProjectHook)' in record_src and 'SetBeforeProject' not in view,
       'the projection is shared by render_record.cpp alone')
 check(re.search(r'if\(first\)ProjectStart\(\);', view), 'the samples and poses at the recording\'s first projection only')

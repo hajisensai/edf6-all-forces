@@ -46,6 +46,7 @@
 #include "frame_rate_view.h"
 #include "picture_modes.h"
 #include "picture_poses.h"
+#include "picture_camera.h"
 #include "distant_pose.h"
 #include "sim_lod.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
@@ -370,6 +371,7 @@ void* FrameEndHook(void* a,void* b,void* c,void* d) {
 #endif
     poseDue=false;
     if(on) {
+        picture::FinishCameras(); // release the borrowed camera view before the pose reader closes it
         RestoreFrame();
         tickpose::Flush();   // R1: the draw poses the ticks left to the fence (frame_rate_tick_pose.cpp)
     }
@@ -400,6 +402,7 @@ void PoseFrame() noexcept {
 // every other object's root as the last tick left it and the recording copied it, before fps-7 writes the player's),
 // then the poses when due.
 void ProjectStart() noexcept {
+    if(picture::Now().camera)picture::DrawCameras(alphaNow);
     if(picture::Now().poses) {
         // The original recording already populated all current poses.
         // A missing snapshot therefore leaves the exact current frame.
@@ -422,6 +425,15 @@ void ProjectStart() noexcept {
     }
 #if defined(EDF6VehicleCrew_EXPORTS)
     distant::Eyes eyes{};
+    if(picture::Now().camera) {
+        const picture::PictureCamera* views=nullptr;
+        const auto count=picture::PictureCameras(&views);
+        for(unsigned i=0;i<count;++i) {
+            if(views[i].cut || !eyes.Add(views[i].world,views[i].fov)){eyes.count=0;break;}
+        }
+        distant::Begin(eyes,alphaNow);
+        return; // simlod received the unblended view inside the window
+    }
     for(const Camera& c:cameras)if(c.camera && c.havePrev && c.age<=1) {
         if(c.cut || !eyes.Add(c.cur,c.curFov)){eyes.count=0;break;}
     }
@@ -481,6 +493,7 @@ void CameraStepHook(void* camera,void* arg) {
 void BeforeProject(void* camera,const int*,bool first) noexcept {
     if(!on)return;
     if(first)ProjectStart();
+    if(picture::Now().camera)return;
     if(alphaNow>=1.0f || !camera)return;
     Camera* const c=Find(camera);
     if(!c || !c->havePrev || c->written)return;
@@ -518,6 +531,16 @@ void BeforeProject(void* camera,const int*,bool first) noexcept {
 
 picture::PosePlayer picture::PoseSubject() noexcept {
     return {root.human,root.humanCtrl,root.vehicle,root.vehicleCtrl,root.inst};
+}
+
+bool picture::CameraSteps(const void* id,picture::camera::Pair& pair) noexcept {
+    const auto* c=id?Find(id):nullptr;
+    if(!on || !c)return false;
+    std::memcpy(pair.prev,c->prev,sizeof pair.prev);
+    std::memcpy(pair.cur,c->cur,sizeof pair.cur);
+    pair.prevFov=c->prevFov;pair.curFov=c->curFov;
+    pair.havePrev=c->havePrev;pair.age=c->age;pair.cut=c->cut;
+    return true;
 }
 
 namespace framerateview {
@@ -597,9 +620,13 @@ void FrameRateCameraCut(const void* camera) noexcept {
     }
 }
 
-float FrameRateAlpha() noexcept { return on ? alphaNow : 1.0f; }
+float FrameRateAlpha() noexcept {
+    if(!on)return 1.f;
+    return picture::Now().camera ? picture::PictureAlpha(alphaNow) : alphaNow;
+}
 
 bool FrameRateDrawnEye(const void* camera,float eye[3]) noexcept {
+    if(on && picture::Now().camera)return picture::PictureEye(camera,eye);
     if(!on || alphaNow>=1.0f || !camera || !eye)return false;
     const Camera* const c=Find(camera);
     if(!c || !c->havePrev || c->age)return false;

@@ -128,7 +128,8 @@ add_executable(picture_modes_test EXCLUDE_FROM_ALL tests/picture_modes_test.cpp)
 target_include_directories(picture_modes_test PRIVATE src)
 target_compile_options(picture_modes_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME picture_modes COMMAND picture_modes_test)
-target_sources(EDF6VehicleCrew PRIVATE src/picture_modes.cpp src/picture_record.cpp src/picture_shadow.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/picture_modes.cpp src/picture_record.cpp src/picture_shadow.cpp
+    src/picture_camera.cpp)
 add_executable(picture_shadow_test EXCLUDE_FROM_ALL tests/picture_shadow_test.cpp src/picture_shadow.cpp)
 target_include_directories(picture_shadow_test PRIVATE src common)
 target_compile_options(picture_shadow_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -3653,6 +3654,12 @@ target_link_libraries(frame_rate_view_test PRIVATE edf6common)
 target_compile_options(frame_rate_view_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks frame_rate_view_test)
 add_test(NAME frame_rate_view COMMAND frame_rate_view_test)
+# Interpolation only changes the private camera bound to a recording window.
+add_executable(picture_camera_test EXCLUDE_FROM_ALL tests/picture_camera_test.cpp)
+target_include_directories(picture_camera_test PRIVATE src common)
+target_compile_options(picture_camera_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks picture_camera_test)
+add_test(NAME picture_camera COMMAND picture_camera_test)
 # The render recording's single owner (src/render_record.cpp): 0x1198FA4 redirected once, the frame rate's and the first
 # person's turns in order, each alone.
 add_executable(render_record_test EXCLUDE_FROM_ALL tests/render_record_test.cpp)
