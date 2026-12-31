@@ -35,7 +35,7 @@ class HandOver(unittest.TestCase):
     def test_stays_here(self):
         for args, laptops, env, launches in (
                 (['run'], None, None, None), (['run'], {}, None, None), (['run'], {'a': {}}, {live_place.HERE: '1'}, None),
-                (['--help'], {'a': {}}, None, None), (['restore'], {'a': {}}, None, lambda a: a[:1] == ['run'])):
+                (['--help'], {'a': {}}, None, None), (['--report=x'], {'a': {}}, None, None), (['restore'], {'a': {}}, None, lambda a: a[:1] == ['run'])):
             with self.subTest(args=args, laptops=laptops, env=env):
                 self.assertEqual(self.go(args, laptops, env, launches), (True, None))
 
@@ -62,6 +62,51 @@ class Localize(unittest.TestCase):
                                 'out/run.log', 'run.log'])
         self.assertEqual(sorted(files), ['inputs/1/EDF6AutoTurret.dll', 'inputs/1/EDF6VehicleCrew.dll',
                                          'inputs/3/assets/a/b.sgo', 'tmp/case.json'])
+
+
+    def test_a_build_folder_sends_only_what_is_read(self):
+        with tempfile.TemporaryDirectory() as build:
+            for name in ('Mods/Plugins/EDF6VehicleCrew.dll', 'EDF6VehicleCrew.map', 'huge.obj'):
+                path = os.path.join(build, *name.split('/'))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, 'w').close()
+            args, files = remote_live.localize(['s.py', '--build', build])
+        at = 'inputs/0/' + os.path.basename(build)
+        self.assertEqual(args, ['s.py', '--build', at])
+        self.assertEqual(sorted(files), [f'{at}/EDF6VehicleCrew.map', f'{at}/Mods/Plugins/EDF6VehicleCrew.dll'])
+
+    def test_this_builds_plugins_whatever_folder_it_is_typed_in(self):
+        args = remote_live.with_plugins(['tests/autopilot/drive.py', 'run', 'range'])
+        self.assertIn(os.path.join(remote_live.ROOT, remote_live.CREW) + '=Plugins/EDF6VehicleCrew.dll', args)
+        self.assertEqual(remote_live.under(args[4].partition('=')[0], remote_live.ROOT), remote_live.CREW)
+
+
+class WhichLaptop(unittest.TestCase):
+    def go(self, state, answers, open_=()):
+        """(exit code, [(laptop, queued)]) of a run with those probes and those answers."""
+        sent = []
+
+        def upload(cfg, args, anyway, queue=False):
+            sent.append((cfg['name'], queue))
+            if answers[len(sent) - 1] is None:
+                raise ConnectionError('cut')
+            return 'job'
+        with tempfile.TemporaryDirectory() as out, patch.object(remote_live, 'OUT', out), \
+                patch.object(remote_live, 'laptop', lambda n: {'name': n, 'open': n in open_}), \
+                patch.object(remote_live, 'probe', lambda c: state[c['name']]), patch.object(remote_live, 'upload', upload), \
+                patch.object(remote_live.os, 'makedirs'), patch('builtins.open'), \
+                patch.object(remote_live, 'fetch', lambda c, j: answers[len(sent) - 1]):
+            return remote_live.run(list(state), ['s.py'], False), sent
+
+    def test_order(self):
+        no = remote_live.REFUSED
+        for state, answers, open_, want in (
+                ({'a': 1, 'b': 0}, [0], 'a', (0, [('b', False)])),                          # the free one first
+                ({'a': 1, 'b': 0}, [no, 0], 'a', (0, [('b', False), ('a', True)])),         # its owner is there: a's queue
+                ({'a': 0, 'b': 0}, [None, 1], '', (1, [('a', False), ('b', False)])),       # a failed test is the answer
+                ({'a': 1, 'b': 255}, [], '', (no, [])), ({'a': 0}, [no], '', (no, [('a', False)]))):
+            with self.subTest(state=state, answers=answers):
+                self.assertEqual(self.go(state, answers, open_), want)
 
 
 if __name__ == '__main__':

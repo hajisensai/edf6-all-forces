@@ -49,7 +49,7 @@ def run(main: Callable[[], int | None], script: str, launches: Callable[[list[st
     one of OFFLINE is among them)."""
     args = sys.argv[1:]
     starts = launches(args) if launches else True
-    if not starts or OFFLINE.intersection(args) or not elsewhere():
+    if not starts or OFFLINE.intersection(a.partition('=')[0] for a in args) or not elsewhere():
         return main()
     name = os.path.relpath(os.path.abspath(script), ROOT).replace(os.sep, '/')
     print(f'live_place: {name} runs on a test laptop', flush=True)

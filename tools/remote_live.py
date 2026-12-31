@@ -2,7 +2,8 @@
 我这台电脑平时要用」).
 
   python tools/remote_live.py kit                 the zip its owner unpacks and double-clicks once (build/remote-live/)
-  python tools/remote_live.py connect NAME USER@NUMBER   remember a laptop, put the portable Python there, check it
+  python tools/remote_live.py connect NAME USER@NUMBER [D:/EDF6RemoteTest]   remember a laptop, put the portable Python there
+                                                      (everything in that folder when given), check it
   python tools/remote_live.py open NAME [off]     its owner does not use it: tests never wait for it to be idle, run at
                                                   normal priority, and the game window is on screen, in front, for
                                                   the owner to watch
@@ -65,20 +66,22 @@ TUNNEL_KEY = os.path.join(os.path.dirname(KEY), 'edf6_remote_tunnel')
 OUT = os.path.join(ROOT, 'build', 'remote-live')
 LAPTOP = '127.0.0.1'         # at the entry
 REFUSED = live_place.NOT_RUN    # remote_live_agent.py's too: the laptop is in use
-FOLDER_LIMIT = 300e6        # a folder named in ARGS larger than this is not a test's input
+INPUT_LIMIT = 300e6         # more than this named in ARGS is not a test's input
 BASE = 'EDF6RemoteTest'     # the folder in the owner's profile everything of ours is in
 OPENSSH = ('https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi',
            'ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9')
 PYTHON = 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip'
 PACKAGES = ('pillow==11.0.0', 'numpy==2.4.4')
 SOURCES = ('pylib', 'tools', 'testrange', 'tests', 'autoturret/tools', 'data', 'i18n', 'edf5campaign', 'CMakeLists.txt',
-           'edf5port/*.py', 'edf5port/*.json', 'edf41port/*.py', 'edf41port/*.json')
+           'EDF6VehicleCrew.ini', 'edf5port/*.py', 'edf5port/*.json', 'edf41port/*.py', 'edf41port/*.json')
 CREW = 'build/Mods/Plugins/EDF6VehicleCrew.dll'
 TURRET = 'build/Mods/Plugins/EDF6AutoTurret.dll'
 BUILT = (CREW, TURRET, 'build/tools/EDF6Autopilot.dll')
-PERF_BUILT = ('build/rip_sampler.exe', 'build/Mods/Plugins/EDF6VehicleCrew.pdb')
+PERF_BUILT = ('build/rip_sampler.exe', 'build/perf_ruler.exe', 'build/Mods/Plugins/EDF6VehicleCrew.pdb')
+MAP = 'build/EDF6VehicleCrew.map'
+BUILD_PARTS = (CREW, TURRET, *PERF_BUILT, MAP)    # what of another build's folder (--build DIR) a script reads
 BESIDE = ('EDF6AutoTurret.dll', 'EDF6VehicleCrew.pdb')    # what a script looks for next to a VehicleCrew it is given
-# These need the plugins alone; every other script gets the symbols and the sampler too, when they are built.
+# These need the plugins alone; every other script gets the symbols and the measuring tools too, when they are built.
 PLAIN = ('tests/autopilot/drive.py', 'tests/autopilot/live.py', 'tests/autopilot/smokecap_run.py')
 # ASCII only: cmd.exe reads it in the machine's own code page.
 STARTER = r'''@echo off
@@ -193,10 +196,10 @@ def unpack(cfg: dict, archive: str, folder: str) -> None:
     """The local tar.gz `archive` unpacked into the new remote `folder` (under BASE)."""
     win = folder.replace('/', '\\')
     if ssh(cfg, f'cmd /c "mkdir {win}"'):
-        raise SystemExit(f'remote_live: cannot make {folder} there')
+        raise ConnectionError(f'cannot make {folder} there')
     put(cfg, archive, f'{folder}/upload.tar.gz')
     if ssh(cfg, f'cmd /c "%SystemRoot%\\System32\\tar.exe -xf {folder}/upload.tar.gz -C {folder} && del {win}\\upload.tar.gz"'):
-        raise SystemExit(f'remote_live: cannot unpack into {folder} there')
+        raise ConnectionError(f'cannot unpack into {folder} there')
 
 
 def portable_python() -> tuple[str, str]:
@@ -242,7 +245,7 @@ def localize(args: list[str]) -> tuple[list[str], dict[str, str]]:
     PATH,PATH are looked into as well."""
     files: dict[str, str] = {}
 
-    def there(word: str) -> str:
+    def there(word: str, build: bool = False) -> str:
         path = os.path.abspath(word)
         rel = under(path, ROOT)
         folder = os.path.isdir(path) and bool(re.search(r'[\\/]', word))
@@ -250,15 +253,16 @@ def localize(args: list[str]) -> tuple[list[str], dict[str, str]]:
             rel = rel or f'inputs/{len(files)}/{os.path.basename(path)}'
             found = [path]
             if folder:
-                found = [os.path.join(base, n) for base, _, names in os.walk(path) for n in names]
-                if sum(map(os.path.getsize, found)) > FOLDER_LIMIT:
-                    raise SystemExit(f'remote_live: {word} is too large to send to a laptop')
+                found = [os.path.join(base, n) for base, _, names in os.walk(path) for n in names] if not build else \
+                    [p for p in (os.path.join(path, *f.split('/')[1:]) for f in BUILD_PARTS) if os.path.isfile(p)]
             elif os.path.basename(path) == 'EDF6VehicleCrew.dll':
                 found += [p for p in (os.path.join(os.path.dirname(path), n) for n in BESIDE) if os.path.isfile(p)]
             top = path if folder else os.path.dirname(path)
             for f in found:
                 at = f'{rel}/{under(f, top)}' if folder else f'{rel.rpartition("/")[0]}/{os.path.basename(f)}'.lstrip('/')
                 files[at] = f
+            if sum(map(os.path.getsize, files.values())) > INPUT_LIMIT:
+                raise SystemExit(f'remote_live: {word} is too large to send to a laptop')
             return rel
         if os.path.isabs(word):
             return rel or f'out/{os.path.basename(path)}'
@@ -275,7 +279,7 @@ def localize(args: list[str]) -> tuple[list[str], dict[str, str]]:
             return ','.join(map(there, parts))
         return there(arg)
 
-    return [args[0], *map(each, args[1:])], files
+    return [args[0], *(there(a, True) if before == '--build' else each(a) for before, a in zip(args, args[1:]))], files
 
 
 def job_files(script: str) -> list[str]:
@@ -283,7 +287,7 @@ def job_files(script: str) -> list[str]:
                             check=True, capture_output=True).stdout.decode('utf-8').split('\0')
     built = BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
     if script not in PLAIN:
-        built += tuple(f for f in PERF_BUILT if f not in built and os.path.isfile(os.path.join(ROOT, f)))
+        built += tuple(f for f in (*PERF_BUILT, MAP) if f not in built and os.path.isfile(os.path.join(ROOT, f)))
     missing = [f for f in built if not os.path.isfile(os.path.join(ROOT, f))]
     if missing:
         raise SystemExit(f'remote_live: build first, missing: {missing}')
@@ -295,10 +299,11 @@ def with_plugins(args: list[str]) -> list[str]:
     if args[0].replace('\\', '/') != 'tests/autopilot/drive.py' or args[1:2] != ['run'] or \
             any('EDF6VehicleCrew.dll' in a for a in args):
         return args
-    return [*args, '--place', f'{CREW}=Plugins/EDF6VehicleCrew.dll', '--place', f'{TURRET}=Plugins/EDF6AutoTurret.dll']
+    crew, turret = (os.path.join(ROOT, f) for f in (CREW, TURRET))    # whole paths: the caller may stand in another checkout
+    return [*args, '--place', f'{crew}=Plugins/EDF6VehicleCrew.dll', '--place', f'{turret}=Plugins/EDF6AutoTurret.dll']
 
 
-def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
+def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True, queue: bool = False) -> str:
     job = time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(2)
     os.makedirs(OUT, exist_ok=True)
     archive, spec = (os.path.join(OUT, job + ext) for ext in ('.tar.gz', '.json'))
@@ -313,6 +318,7 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     try:
         with open(spec, 'w', encoding='utf-8') as f:
             json.dump({'args': args, 'anyway': anyway or cfg.get('open', False), 'visible': cfg.get('open', False),
+                       'queue': queue,
                        'sha256': {f: digest(at) for f, at in files.items() if f.startswith(('build/', 'inputs/'))}}, f)
         with tarfile.open(archive, 'w:gz', compresslevel=6) as tar:
             for f, at in files.items():
@@ -333,7 +339,12 @@ def agent(cfg: dict, job: str, *args: str) -> int:
 
 
 def fetch(cfg: dict, job: str) -> int:
-    rc = agent(cfg, job, 'start', f'.\\{BASE}\\jobs\\{job}')
+    try:
+        rc = agent(cfg, job, 'start', f'.\\{BASE}\\jobs\\{job}')
+    except KeyboardInterrupt:
+        ssh(cfg, f'cmd /c "type nul > {BASE}\\jobs\\{job}\\cancel"')
+        print(f'remote_live: a test still queued is called off; one already running goes on: python tools/remote_live.py fetch {job}')
+        raise
     if rc == 255:
         print(f'remote_live: connection lost, the test goes on there: python tools/remote_live.py fetch {job}')
         return rc
@@ -355,13 +366,20 @@ def run(names: list[str], args: list[str], anyway: bool) -> int:
     if not names:
         raise SystemExit('remote_live: no laptop yet: `kit`, then `connect NAME USER@NUMBER`')
     state = {name: probe(laptop(name)) for name in names}
-    for name in sorted(names, key=lambda n: state[n] == 1):
-        cfg = laptop(name)
+    for name in names:
         if state[name] not in (0, 1):
             print(f'remote_live: {name} cannot be reached', flush=True)
-            continue
+    # The free ones first, no queueing: another session may have taken one since, and the next may be free. Then the queues.
+    turns = [(n, False) for n in names if state[n] == 0]
+    turns += [(n, True) for n in names if state[n] in (0, 1) and (anyway or laptop(n).get('open'))]
+    for name, queue in turns:
+        cfg = laptop(name)
         print(f'remote_live: on {name}', flush=True)
-        job = upload(cfg, args, anyway)
+        try:
+            job = upload(cfg, args, anyway, queue=queue)
+        except (ConnectionError, subprocess.CalledProcessError) as e:
+            print(f'remote_live: could not send the test to {name}: {e}', flush=True)
+            continue
         os.makedirs(os.path.join(OUT, job))
         with open(os.path.join(OUT, job, 'laptop.txt'), 'w', encoding='utf-8') as f:
             f.write(name)
@@ -380,7 +398,8 @@ def rejoin(job: str) -> int:
         return fetch(laptop(f.read()), job)
 
 
-def connect(name: str, target: str) -> int:
+def connect(name: str, target: str, folder: str = '') -> int:
+    """`folder`: where everything of ours goes there, on another drive than the profile's (D:/EDF6RemoteTest)."""
     user, _, number = target.rpartition('@')
     if not user or not number.isdigit() or int(number) not in tunnel()['ports']:
         raise SystemExit('remote_live: connect NAME USER@NUMBER')
@@ -388,6 +407,12 @@ def connect(name: str, target: str) -> int:
     cfg = {'user': user, 'number': int(number), 'python': python}
     if ssh(cfg, 'cmd /c "ver"'):
         raise SystemExit(f'remote_live: cannot log in to laptop {number}')
+    if folder:
+        if not re.fullmatch(r'[A-Za-z]:[\\/][\w\\/-]+', folder):
+            raise SystemExit(f'remote_live: {folder!r}: a plain full path, like D:/EDF6RemoteTest')
+        win = folder.replace('/', '\\')
+        if ssh(cfg, f'cmd /c "if not exist {BASE} (if not exist {win} mkdir {win}) & (if not exist {BASE} mklink /J {BASE} {win})"'):
+            raise SystemExit(f'remote_live: cannot put {BASE} at {folder} there')
     if ssh(cfg, f'cmd /c "if not exist {BASE}\\{python}\\python.exe exit 1"'):
         ssh(cfg, f'cmd /c "if exist {BASE}\\{python} rmdir /s /q {BASE}\\{python}"')    # an upload cut short
         unpack(cfg, archive, f'{BASE}/{python}')
@@ -410,7 +435,7 @@ def main(argv: list[str]) -> int:
     cmd, rest = (argv[0], argv[1:]) if argv else ('', [])
     if cmd == 'kit' and not rest:
         return kit()
-    if cmd == 'connect' and len(rest) == 2:
+    if cmd == 'connect' and len(rest) in (2, 3):
         return connect(*rest)
     if cmd == 'open' and len(rest) in (1, 2) and rest[1:] in ([], ['off']):
         remember(rest[0], laptop(rest[0]) | {'open': rest[1:] != ['off']})

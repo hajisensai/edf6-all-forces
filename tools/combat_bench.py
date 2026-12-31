@@ -899,6 +899,8 @@ def main():
         return rc if analyze is None else analyze(out) or rc
 
     if args.pve:
+        if live_place.refusal():
+            parser.error('--pve captures on this machine, and tests belong on the laptops: build, then run it without --pve')
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')
         import combat_remote
