@@ -97,11 +97,15 @@ try {
         -User 'S-1-5-18' -RunLevel Highest -Force | Out-Null
     Start-ScheduledTask -TaskName $task
 
+    # 插着电时不自动睡眠（待机会断开隧道、暂停测试）；屏幕照常关，用电池时不变。
+    & powercfg.exe /change standby-timeout-ac 0
+    & powercfg.exe /change hibernate-timeout-ac 0
+
     $info = "用户名: $User`r`n编号: $port"
     try { Set-Clipboard $info } catch { }
     Write-Host "`n弄好了！把下面两行发给朋友（已经复制好，直接去微信里粘贴就行）：`n" -ForegroundColor Green
     Write-Host $info -ForegroundColor Yellow
-    Write-Host "`n平时保持开机、插着电、Steam 登录着就可以。"
+    Write-Host "`n平时保持开机、插着电、开着盖、Steam 登录着就可以。插电时的自动睡眠已经关掉（屏幕照常会黑）。"
 } catch {
     Write-Host "`n没弄成，把这个窗口截图发给朋友：" -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
