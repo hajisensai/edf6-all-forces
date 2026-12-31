@@ -68,9 +68,10 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            byte for byte afterwards (repeatable)
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
           --calls 0|1|2    D3D11 calls: off, counts or sampled timing (default EDF6_D3D_CALLS or 1).
-                           --ini D3DCalls=N takes precedence. Recording affects frame times.
+                           --ini D3DCalls=N takes precedence. Recording affects frame times. 0 is written to the
+                           run's ini as well, so an installed ini with recording on cannot slow the run.
           --calls-out DIR  collect new records under DIR/<session> after exit (default: repo tmp/d3d-calls)
-          --no-calls-upload  keep records local (also EDF6_D3D_CALLS_UPLOAD=0)
+          --no-calls-upload  keep records local (also EDF6_D3D_CALLS_UPLOAD=0; only developer accounts upload)
           --audible        the run plays its sound (default: silent, checked at the end); ask the user first
           --normal-priority  the game at normal priority, no higher (default: below normal)
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
@@ -959,17 +960,22 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     put_back, silent = [False], [False]
     mode = records.mode_of(calls, ini)
     directory = plugins(game)
-    if mode and not os.path.isfile(os.path.join(directory, 'EDF6VehicleCrew.ini')):
-        print('D3D11 calls: no EDF6VehicleCrew.ini, not recorded')
-        mode = 0
-        ini = tuple(s for s in ini if records.ini_value((s,)) is None)
-    if mode:
-        try:
-            before = records.existing(directory)
-        except OSError as e:
-            # Without the pre-launch snapshot we cannot safely identify this run's files.
-            print(f'D3D11 calls: snapshot failed: {e!r}')
+    # A run that places its own ini decides everything in it: a second placement of the same file is refused.
+    own_ini = any(item.partition('=')[2].replace('\\', '/').lower() == 'plugins/edf6vehiclecrew.ini' for item in place)
+    if own_ini or not os.path.isfile(os.path.join(directory, 'EDF6VehicleCrew.ini')):
+        if mode:
+            print(f'D3D11 calls: {"the run places its own" if own_ini else "no"} EDF6VehicleCrew.ini, not recorded')
             mode = 0
+            ini = tuple(s for s in ini if records.ini_value((s,)) is None)
+    else:
+        if mode:
+            try:
+                before = records.existing(directory)
+            except OSError as e:
+                # Without the pre-launch snapshot we cannot safely identify this run's files.
+                print(f'D3D11 calls: snapshot failed: {e!r}')
+                mode = 0
+                ini = tuple(s for s in ini if records.ini_value((s,)) is None)
         ini = records.with_mode(ini, mode)
     try:
         rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,

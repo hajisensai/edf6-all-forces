@@ -1263,6 +1263,18 @@ _CALLS_KEYS = frozenset('format plugin build edf session segment phase content m
                         'mode sampleInterval tscHz emptyTicks health presentThread modules rows'.split())
 
 
+_CALLS_TEXT = re.compile(r'[^\\/:@\x00-\x1f\x7f]{0,128}')
+
+
+def _calls_text(value: object) -> bool:
+    """Every name in a record is a short plain one: no path, address or log line hides at any depth."""
+    if isinstance(value, str):
+        return _CALLS_TEXT.fullmatch(value) is not None
+    if isinstance(value, dict):
+        return all(_calls_text(k) and _calls_text(v) for k, v in value.items())
+    return not isinstance(value, list) or all(map(_calls_text, value))
+
+
 def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
     buf = io.BytesIO()
     session = version = ''
@@ -1277,18 +1289,16 @@ def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
             data = path.read_bytes()
             try:
                 record = json.loads(data.decode('utf-8'))
+                plain = _calls_text(record)
             except (ValueError, RecursionError) as e:
                 raise HubError('invalid record JSON') from e
             if (not isinstance(record, dict) or type(record.get('format')) is not int or record['format'] != 1
                     or record.keys() - _CALLS_KEYS or record.get('session', session) != session):
                 raise HubError('invalid record format or fields')
-            modules = record.get('modules', [])
-            if not isinstance(modules, list) or any(
-                    not isinstance(m, list) or len(m) != 2 or not isinstance(m[0], str)
-                    or re.search(r'[\\/:]', m[0]) for m in modules):
-                raise HubError('invalid module name')
+            if not plain:
+                raise HubError('text other than a plain name in the record')
             version = record.get('plugin', '')
-            if not isinstance(version, str) or re.search(r'[\\/:\r\n]', version):
+            if not isinstance(version, str):
                 raise HubError('invalid plugin version')
             archive.writestr(zipfile.ZipInfo(path.name, (1980, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
             if buf.tell() > CALLS_ZIP_MAX:
@@ -1330,7 +1340,11 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
     try:
         name, data, version = _pack_calls(paths)
         title = CALLS_TITLE + time.strftime('%Y-%m', time.gmtime())
-        reports = _calls_request(hub, '/api/state')['reports']
+        state = _calls_request(hub, '/api/state')
+        # Testers' accounts are saved in the same file: only the developer agreed to have test runs submitted.
+        if state['me']['role'] != 'dev':
+            raise HubError('not a developer account')
+        reports = state['reports']
         rid = min((int(r['id']) for r in reports
                    if r['author'] == hub.user and _calls_heading(r) == title), default=None)
         if rid is None:
@@ -1400,10 +1414,11 @@ def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
         raise HubError('expected --month YYYY-MM')
     root = Path(out)
     root.mkdir(parents=True, exist_ok=True)
-    files = []
+    files, bad = [], []
     for report in _calls_request(hub, '/api/reports?since=0')['reports']:
         heading = _calls_heading(report)
-        if not heading.startswith(CALLS_TITLE) or not _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]):
+        # Anyone can send a player report (machine_id) under this title.
+        if report.get('machine_id') or not heading.startswith(CALLS_TITLE) or not _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]):
             continue
         if month is not None and heading != CALLS_TITLE + month:
             continue
@@ -1411,8 +1426,14 @@ def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
             match = _CALLS_ARCHIVE.fullmatch(entry['name'])
             if not match or (root / match[1]).exists():
                 continue
-            data = _calls_request(hub, f'/file/{int(entry["id"])}')
-            files.extend(_unpack_calls(data, root / match[1]))
+            try:
+                data = _calls_request(hub, f'/file/{int(entry["id"])}')
+                files.extend(_unpack_calls(data, root / match[1]))
+            except Exception as e:
+                # One broken attachment must not hide every session after it; the caller still fails below.
+                bad.append(f'{match[1]}: {e if isinstance(e, HubError) else type(e).__name__}')
+    if bad:
+        raise HubError(f'{len(files)} new file(s) saved, {len(bad)} archive(s) skipped ({"; ".join(bad)})')
     return files
 
 

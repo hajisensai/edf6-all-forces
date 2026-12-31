@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 import zipfile
 from contextlib import redirect_stdout
 from email import policy
@@ -23,6 +24,7 @@ MEMBER = f'calls-{SESSION}-02.json'
 ARCHIVE = f'd3d-calls-{SESSION}.zip'
 MONTH = '2026-12'
 TITLE = '[d3d-calls] D3D11 调用记录 ' + MONTH
+DEV = dict(role='dev')
 RECORD = dict(format=1, plugin='6.7.0', session=SESSION, segment=2, modules=[['EDF.dll', '678CCB46']], rows=[])
 
 
@@ -88,8 +90,8 @@ class CallsTest(unittest.TestCase):
         similar = dict(id=2, author=self.hub.user, note=TITLE + ' extra')
         reports = [other, similar]
         own = [dict(id=i, author=self.hub.user, note=TITLE + '\n说明') for i in (12, 8)]
-        self.replies.extend([(200, dict(reports=reports)), (200, dict(id=8)), (200, dict(ok=True)),
-                             (200, dict(id=8, files=1)), (200, dict(reports=reports + own)), (200, dict(id=8, files=1))])
+        self.replies.extend([(200, dict(me=DEV, reports=reports)), (200, dict(id=8)), (200, dict(ok=True)),
+                             (200, dict(id=8, files=1)), (200, dict(me=DEV, reports=reports + own)), (200, dict(id=8, files=1))])
         output = io.StringIO()
         with redirect_stdout(output), patch.object(self.hub, 'request', wraps=self.hub.request) as send:
             self.assertTrue(testhub.submit_calls(self.paths))
@@ -145,6 +147,15 @@ class CallsTest(unittest.TestCase):
         with patch.object(http.client.HTTPResponse, 'begin', timeout):
             self.assertIn('TimeoutError', self.check_failure(0))
 
+    def test_tester_account_sends_nothing(self):
+        self.replies.append((200, dict(me=dict(role='tester'), reports=[dict(id=8, author=self.hub.user, note=TITLE)])))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(testhub.submit_calls(self.paths))
+        self.assertEqual([r[:2] for r in self.requests], [('GET', '/api/state')])
+        self.assertEqual(self.requests[0][3], b'')
+        self.assertIn('not submitted (not a developer account)', output.getvalue())
+
     def test_no_account(self):
         del os.environ['EDF6_TESTHUB_AUTH']
         output = io.StringIO()
@@ -156,6 +167,8 @@ class CallsTest(unittest.TestCase):
 
     def test_validation_before_network(self):
         for change in (dict(format=2), dict(format=True), dict(extra='no'),
+                       dict(build='C:\\Users\\name'), dict(build='x' * 129), dict(plugin=7), dict(health={'a/b': 1}),
+                       dict(health=dict(lost=[['context', 'line\nline', 1]])), dict(rows=[[0, 'name@host']]),
                        *(dict(modules=[[name, '678CCB46']]) for name in ('x/y', 'x\\y', 'x:y'))):
             with self.subTest(change=change):
                 self.file.write_bytes(json.dumps({**RECORD, **change}).encode())
@@ -216,6 +229,31 @@ class CallsTest(unittest.TestCase):
             testhub.pull_calls(self.hub, str(self.out), None)
         self.assertEqual(list(self.out.iterdir()), [])
 
+    def test_pull_skips_bad_archives_and_player_reports(self):
+        def packed(session, *names):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, 'w') as archive:
+                for name in names:
+                    archive.writestr(name, b'good')
+            return f'd3d-calls-{session}.zip', data.getvalue()
+
+        twice, good = 'b' * 16, 'c' * 16
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)   # the duplicate name is the case under test
+            repeated = packed(twice, *[f'calls-{twice}-00.json'] * 2)
+        archives = [(ARCHIVE, b'not a zip'), repeated, packed(good, f'calls-{good}-00.json')]
+        self.replies.extend([(200, dict(reports=[
+            dict(note=TITLE, machine_id='player', files=[dict(id=1, name='d3d-calls-' + 'd' * 16 + '.zip')]),
+            dict(note=TITLE, machine_id='', files=[dict(id=i, name=name) for i, (name, _) in enumerate(archives, 2)])])),
+            *((200, data) for _, data in archives)])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(testhub.main(['calls', 'pull', '--out', str(self.out)]), 1)
+        self.assertEqual([p.name for p in self.out.iterdir()], [good])
+        self.assertEqual([r[1] for r in self.requests][1:], ['/file/2', '/file/3', '/file/4'])
+        self.assertIn(f'1 new file(s) saved, 2 archive(s) skipped ({SESSION}: BadZipFile; {twice}: FileExistsError)',
+                      output.getvalue())
+
     def test_daily_pull(self):
         report = dict(note=TITLE, author='tester', files=[], result='info', case_id=None)
         self.replies.append((200, dict(reports=[dict(report, id=5, machine_id='player'),
@@ -229,7 +267,7 @@ class CallsTest(unittest.TestCase):
         self.assertIn('skipped 1 d3d-calls report(s)', output.getvalue())
 
     def test_cli_push(self):
-        self.replies.extend([(200, dict(reports=[dict(id=8, author=self.hub.user, note=TITLE)])),
+        self.replies.extend([(200, dict(me=DEV, reports=[dict(id=8, author=self.hub.user, note=TITLE)])),
                              (200, dict(id=8, files=1)), (500, {})])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(testhub.main(['calls', 'push', str(self.root)]), 0)

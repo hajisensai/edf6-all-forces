@@ -4,8 +4,8 @@
 #include <intrin.h>
 #include <cstdio>
 #include <cwchar>
+#include <exception>
 #include <iterator>
-#include <new>
 #include "record.h"
 #include "table.h"
 #include "../config.h"
@@ -19,6 +19,7 @@ namespace crew::d3dcalls {
 namespace {
 constexpr unsigned capacity=8;
 constexpr int limit=256;
+constexpr std::size_t pendingLimit=8;
 struct Boundary {
     int number;
     const char* phase;
@@ -148,7 +149,15 @@ class Writer {
         dirty=!Save(file);
         if(final) {
             // A failed final write must keep its own snapshot across later boundaries.
-            if(dirty)pending.push_back(std::move(file));
+            if(dirty) {
+                // A full disk must not keep a whole session's text in the game's memory.
+                if(pending.size()==pendingLimit) {
+                    Log("D3DCALLS segment dropped, not writable: %ls",pending.front().path.c_str()+std::wcslen(session.folder)+1);
+                    pending.erase(pending.begin());
+                    missed.fetch_add(1,relaxed);
+                }
+                pending.push_back(std::move(file));
+            }
             dirty=false;
             Log("D3DCALLS segment=%d phase=%s frames=%llu rows=%zu lost=%llu vptrLost=%llu",
                 current.number,current.phase,h.frames,rows.size(),lost,h.health.vptrLost);
@@ -165,7 +174,6 @@ public:
                 Log("D3DCALLS wait error=%lu",GetLastError());
                 return;
             }
-            const auto retryCount=wake==WAIT_TIMEOUT ? pending.size() : 0;
             // Observe the terminal overflow before draining, so none of the eight preceding entries can be skipped.
             const bool exhausted=overflowAtLimit.load(std::memory_order_acquire);
             bool changed=false;
@@ -182,9 +190,8 @@ public:
                 return;
             }
             Publish(Mark(0,"",-1,-1),false,changed);
-            for(auto i=retryCount;i>0;--i) {
-                if(Save(pending[i-1]))pending.erase(pending.begin()+static_cast<std::ptrdiff_t>(i-1));
-            }
+            // One failure is enough to tell the disk is still full.
+            while(wake==WAIT_TIMEOUT && !pending.empty() && Save(pending.front()))pending.erase(pending.begin());
         }
     }
 };
@@ -193,8 +200,9 @@ DWORD WINAPI WriteThread(void*) noexcept {
     try {
         SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
         Writer{}.Run();
-    } catch(const std::bad_alloc&) {
-        Log("D3DCALLS out of memory");
+    } catch(const std::exception& e) {
+        // Out of memory also surfaces as a stream or length error; none of them may end the game.
+        Log("D3DCALLS stopped: %s",e.what());
     }
     active.store(false,std::memory_order_release);
     return 0;

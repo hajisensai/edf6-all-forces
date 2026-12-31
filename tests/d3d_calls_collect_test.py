@@ -22,6 +22,11 @@ class Modes(unittest.TestCase):
             self.assertEqual(records.mode_of(2, ('D3DCalls=bad', ' d3dCALLS = 0 ', 'Other=1')), 0)
             self.assertEqual(records.mode_of(None, ('D3DCalls=2',)), 2)
 
+    def test_off_is_written(self):
+        self.assertEqual(records.with_mode(('Debug=1',), 0), ('Debug=1', 'D3DCalls=0'))
+        self.assertEqual(records.with_mode((), 2), ('D3DCalls=2',))
+        self.assertEqual(records.with_mode(('d3dcalls=1',), 0), ('d3dcalls=1',))
+
     def test_bad_values(self):
         with patch.dict(os.environ, EDF6_D3D_CALLS=''):
             with self.assertRaisesRegex(SystemExit, 'EDF6_D3D_CALLS.*0, 1 or 2'):

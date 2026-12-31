@@ -38,7 +38,8 @@ def mode_of(asked: int | None, ini: tuple[str, ...]) -> int:
 
 
 def with_mode(ini: tuple[str, ...], mode: int) -> tuple[str, ...]:
-    if mode and ini_value(ini) is None:
+    # Off is written too: the installed ini may have recording on, which would slow a run reported as mode 0.
+    if ini_value(ini) is None:
         return (*ini, f'{KEY}={mode}')
     return ini
 

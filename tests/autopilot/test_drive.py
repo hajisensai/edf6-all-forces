@@ -750,6 +750,32 @@ class DriverTest(unittest.TestCase):
             self.assertEqual('D3D11 calls: no EDF6VehicleCrew.ini, not recorded' in output.getvalue(),
                              options.get('calls') != 0)
 
+    def test_calls_off_overrides_the_installed_ini(self):
+        ini = self.plugins / 'EDF6VehicleCrew.ini'
+        raw = b'[VehicleCrew]\nD3DCalls=2\n'
+        ini.write_bytes(raw)
+        for failure, options in ((None, {'calls': 0}), (OSError('locked'), {'ini': ('D3DCalls=1',)})):
+            with patch.object(drive.records, 'existing', side_effect=failure), patch.object(drive.records, 'collect') as collect, \
+                 patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(
+                     ini.read_bytes(), b'[VehicleCrew]\nD3DCalls=0\n')) as launch, \
+                 patch.object(drive, 'wait_for', return_value=False), redirect_stdout(io.StringIO()):
+                drive.run(self.game, 'RM015', 1, 0, None, **options)
+            launch.assert_called_once()
+            collect.assert_not_called()
+            self.assertEqual(ini.read_bytes(), raw)
+
+    def test_calls_leave_a_placed_ini_alone(self):
+        ini = self.plugins / 'EDF6VehicleCrew.ini'
+        ini.write_bytes(b'installed')
+        own = self.root / 'own.ini'
+        own.write_bytes(b'[VehicleCrew]\nOwn=1\n')
+        for calls in (None, 0):
+            with patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(ini.read_bytes(), own.read_bytes())) as launch, \
+                 patch.object(drive, 'wait_for', return_value=False), redirect_stdout(io.StringIO()):
+                drive.run(self.game, 'RM015', 1, 0, None, place=(f'{own}=Plugins/EDF6VehicleCrew.ini',), calls=calls)
+            launch.assert_called_once()
+            self.assertEqual(ini.read_bytes(), b'installed')
+
     def test_calls_preview_matches_launch(self):
         with use_test_drive():
             import live
@@ -807,7 +833,7 @@ class DriverTest(unittest.TestCase):
             drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll', f'{sgo}=OBJECT/X.SGO'),
                       ini=('AirdropTest=2',), calls=0)
         self.assertEqual(seen[0][0], b'our build')
-        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nAirdropTest=2\r\n')
+        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nAirdropTest=2\r\nD3DCalls=0\r\n')
         self.assertEqual(seen[0][2], b'sgo')
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertEqual(ini.read_bytes(), b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\n')
