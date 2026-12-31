@@ -164,6 +164,7 @@ void TestFree(void* p) {
 }
 
 void Differential(int rounds,const void* nativeTable=nullptr) {
+    std::uint64_t effectCount=0;
     std::mt19937 random(0x5E1D00);
     constexpr int sizes[]{0,1,7,1500};
     constexpr unsigned rates[]{0,50,99,100};
@@ -195,13 +196,15 @@ void Differential(int rounds,const void* nativeTable=nullptr) {
             effects.clear();
             b.Send(m);
             CHECK(expected==effects);
+            effectCount+=effects.size();
             for(int i=0;i<n;++i)CHECK(a.Obj(i).Active()==b.Obj(i).Active());
         }
     }
+    CHECK(effectCount>0);
     std::printf("%s: %d x 60 broadcasts, %llu checks so far\n",nativeTable ? "native slots" : "differential",rounds,checks);
 }
 
-enum class Op { self, previous, next, smaller, larger, nested, clear, other, reset, sleep, activate };
+enum class Op { self, previous, next, smaller, larger, nested, compress, clear, other, reset, sleep, activate };
 void Script(Op op,std::vector<int> expected,bool compareStock=true) {
     for(Mode mode:{Mode::fast,Mode::stock}) {
         if(mode==Mode::stock && !compareStock)continue;
@@ -234,6 +237,10 @@ void Script(Op op,std::vector<int> expected,bool compareStock=true) {
                 case Op::smaller:w.Add(2);break;
                 case Op::larger:w.Add(4);break;
                 case Op::nested:w.Send(m);break;
+                case Op::compress:
+                    w.Obj(1).Active()=w.Obj(3).Active()=1;
+                    w.Send(m);
+                    break;
                 case Op::other:w.Send(m,1);break;
                 case Op::reset:other.Send(m);break;
                 case Op::sleep:w.Obj(5).Active()=0;testRosters.ResleptAll();break;
@@ -257,6 +264,7 @@ void Mutations() {
     Script(Op::smaller,{1,3,5});
     Script(Op::larger,{1,3,4,5});
     Script(Op::nested,{1,3,1,3,5,5});
+    Script(Op::compress,{1,3,5,5},false);
     Script(Op::clear,{1,1});
     Script(Op::other,{1,3,6,5});
     Script(Op::reset,{1,3,7},false);
@@ -331,7 +339,7 @@ void SwapRoots(World& a,World& b) {
     rebind(y,x,right);
 }
 void ReplaceTrees() {
-    for(int kind=0;kind<5;++kind) {
+    for(int kind=0;kind<7;++kind) {
         testRosters.Reset();
         World w(Mode::fast,0),replacement(Mode::stock,0);
         auto* pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,16384,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
@@ -343,9 +351,9 @@ void ReplaceTrees() {
             reinterpret_cast<World::Change>(image+0x5E0B70)(world.mgr,o);
         };
         add(w,3);
-        if(kind==3)add(w,0);
+        if(kind==3 || kind==6)add(w,0);
         if(kind!=0)add(replacement,1);
-        if(kind==1 || kind==3)add(replacement,2);
+        if(kind==1 || kind==3 || kind==6)add(replacement,2);
         Message m;
         m.radius=0;
         w.Send(m);
@@ -364,6 +372,14 @@ void ReplaceTrees() {
         else {
             expected.insert(expected.begin(),0);
             action=[&](int id){if(id==0)swap();};
+        }
+        if(kind==5) {
+            add(w,2);
+            expected.push_back(2);
+        }
+        if(kind==6) {
+            reinterpret_cast<World::Change>(image+0x5E1C60)(w.mgr,pages+4096);
+            expected.erase(expected.begin());
         }
         w.Send(m);
         action={};

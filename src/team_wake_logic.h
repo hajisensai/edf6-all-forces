@@ -36,7 +36,7 @@ public:
     void ResleptAll() noexcept { ++generation_; }
 
     void Inserted(void* row,void* object) {
-        Row* r=Changed(row,true);
+        Row* r=Changed(row,object,true);
         if(!r)return;
         auto& list=r->list;
         list.reserve(r->size+1);
@@ -45,12 +45,13 @@ public:
         r->Sync();
     }
     void Erased(void* row,void* object) noexcept {
-        Row* r=Changed(row,false);
+        Row* r=Changed(row,object,false);
         if(!r)return;
         auto& list=r->list;
         const auto it=std::lower_bound(list.begin(),list.end(),object);
         if(it!=list.end() && *it==object)list.erase(it);
         r->Sync();
+        if(!r->size)list.clear();
     }
 
     void Broadcast(void* mgr,int team,unsigned message,void* payload) {
@@ -133,7 +134,7 @@ private:
     Classify classify_;
     ClassesMoved moved_;
 
-    Row* Changed(void* row,bool insert) noexcept {
+    Row* Changed(void* row,void* object,bool insert) noexcept {
         const auto offset=reinterpret_cast<std::uintptr_t>(row)-reinterpret_cast<std::uintptr_t>(rows_);
         const auto i=offset/target_grid::kRowBytes;
         if(!rows_ || i>=teams_.size() || offset%target_grid::kRowBytes)return nullptr;
@@ -145,6 +146,18 @@ private:
            (size==r.size ? !r.Current(generation_) : (insert ? size!=r.size+1 : size+1!=r.size))) {
             r.built=false;
             return nullptr;
+        }
+        // A whole-tree copy of equal size may precede this notification. Do not bless unrelated
+        // endpoint changes when Sync records the new size. Only read nodes from the live tree.
+        if(size!=r.size && r.size && size) {
+            const auto* first=Rd<const void*>(r.head,target_grid::kNodeLeft);
+            const auto* last=Rd<const void*>(r.head,target_grid::kNodeRight);
+            if((first!=r.first && last!=r.last) ||
+               (insert && first!=r.first && Rd<void*>(first,target_grid::kNodeValue)!=object) ||
+               (insert && last!=r.last && Rd<void*>(last,target_grid::kNodeValue)!=object)) {
+                r.built=false;
+                return nullptr;
+            }
         }
         return &r;
     }

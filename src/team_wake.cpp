@@ -164,6 +164,7 @@ void __fastcall Broadcast5E1D00(void* mgr,int team,unsigned message,void* payloa
     Timer timer(cfg.perfProbe!=0);
     if(!cfg.teamWakeFast) {
         wasStock=true;
+        if(ChangedClasses())rosters.ResleptAll();
         const auto* rows=Rd<const unsigned char*>(mgr,target_grid::kMgrRows);
         const auto count=Rd<std::uint64_t>(rows+static_cast<std::size_t>(team)*target_grid::kRowBytes,target_grid::kRowSize);
         ++rosters.stats.broadcasts;
