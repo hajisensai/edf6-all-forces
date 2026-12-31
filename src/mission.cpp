@@ -55,6 +55,7 @@
 #include "vulcan_rotor.h"
 #include "terrain_destruct.h"
 #include "streamworld.h"
+#include "airframe_shape.h"
 #include "streamworld_props.h"
 #include "map_packs.h"
 #include "seat_turret.h"
@@ -150,6 +151,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         StreamWorldPropsSceneOver(); // the streamed props' Preloads freed while their map is still there (streamworld_props.h)
         mappacks::SceneOver();       // ...then their map packs closed: the next place needs the slots (map_packs.h)
         RenderArraysSceneOver();     // the map renderer's outgrown arrays, after the last builder of the scene (render_arrays.h)
+        airframe::SceneOver();      // release the flight covers before the tagged ragdolls disappear
         StreamWorldSceneOver();      // the streamed blocks parked, the map's own ground put back (streamworld.h)
         TerrainDestructSceneOver();  // the dug ground put back before the map's shapes are freed with the group (terrain_destruct.h)
         MapSceneOver();              // the map / TV / camera / combined arms let the player's keys go (map.h): the HQ reads them next

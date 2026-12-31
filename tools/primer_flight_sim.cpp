@@ -128,6 +128,11 @@ void JetSmoke(const unsigned char*,bool,ULONGLONG) noexcept {}
 void NpcGear(unsigned char*,float,float) noexcept {}
 // No barrels in the stand-in world (the weapons' muzzles are the game's): nothing ever has its barrel on a line.
 bool GunBarrel(const unsigned char*,const unsigned char*,float*,float*) noexcept { return false; }
+// The flight simulators have no Havok world or tagged ragdoll.
+namespace airframe {
+bool Install() noexcept {return false;}
+void* CoarseFor(void*) noexcept {return nullptr;}
+}
 bool JetBodyStep(unsigned char*,float*,float*) noexcept { return false; }
 bool JetHeldStep(unsigned char*,float*,float*) noexcept { return false; }
 bool SubBodyStep(unsigned char*,float*,float*) noexcept { return false; }

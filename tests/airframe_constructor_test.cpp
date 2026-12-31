@@ -14,6 +14,13 @@
 namespace crew {
 unsigned char* image=nullptr;
 void Log(const char*,...) noexcept {}
+namespace airframe {
+void* received=nullptr;
+void* provided=nullptr;
+bool Install() noexcept {return true;}
+void Reset() noexcept {received=provided=nullptr;}
+void* CoarseFor(void* shape) noexcept {received=shape;return provided;}
+}
 void Unused() noexcept { void(*volatile fn)()=std::abort; fn(); }
 const Config& Cfg() noexcept { Unused(); static Config c; return c; }
 bool JetBodyStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
@@ -47,6 +54,11 @@ namespace {
 unsigned char standIn[0x80]{},shapeFixture[0x80]{};
 alignas(16) unsigned char parts[2*0xC0]{};
 int shapeCalls=0;
+void* added=nullptr;
+void* released=nullptr;
+int additions=0,releases=0;
+void Add(void* shape) {++additions;added=shape;}
+void Drop(void* shape) {++releases;released=shape;}
 void* ShapeFixture(void* proxy) { ++shapeCalls;return proxy==parts ? standIn : shapeFixture; }
 void Jump(std::size_t at,std::uintptr_t fn) {
     const unsigned char prefix[]={0xFF,0x25,0,0,0,0};
@@ -72,6 +84,21 @@ int main() {
     Check(At<float>(vehicle,kSpeedGain)==0.0f,"mission mark has not arrived");
     // range 2026-10-21: a stand-in part ahead of the airframe (the Dreadnought had flown as a 1 cm box)
     Check(AirframeShape(vehicle)==shapeFixture,"tagged aircraft uses its compound part, past a stand-in, before mission_setup");
+    Jump(kAddRef,reinterpret_cast<std::uintptr_t>(&Add));
+    Jump(kRelease,reinterpret_cast<std::uintptr_t>(&Drop));
+    void* output=standIn;
+    Check(MakeAirframe(&output,nullptr,vehicle) && output==shapeFixture && airframe::received==shapeFixture,
+          "construction retains the original if no cover is available");
+    Check(additions==1 && added==shapeFixture && releases==1 && released==standIn,
+          "unmodified flight compound acquired once, old handle released once");
+    airframe::provided=vehicle;
+    airframe::received=nullptr;
+    Check(MakeAirframe(&output,nullptr,vehicle) && output==vehicle && airframe::received==shapeFixture,
+          "retained cover becomes the flight shape before the mission mark");
+    Check(additions==1 && releases==2 && released==shapeFixture,
+          "no extra reference on either shape, previous handle released once");
+    Check(AirframeShape(vehicle)==shapeFixture,"the ragdoll retains its detailed shape");
+    airframe::Reset();
     Put<float>(vehicle,kSpeedGain,7005.0f);
     Check(AirframeShape(vehicle)==shapeFixture,"same compound after mission_setup");
     Put<float>(vehicle,kSpeedGain,7401.0f);

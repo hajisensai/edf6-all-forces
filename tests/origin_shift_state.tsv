@@ -1370,6 +1370,7 @@ src/sazabi_arms.inc	CutPath	start,step	scratch	单次挥砍的插值段
 src/sazabi_pose.h	PoseInput	cutTarget	local	机体根节点坐标
 src/wing_energy.h	V	x,y,z	type	能量带向量
 src/wing_energy.h	Pair	unit	vector	能量带的单位方向
+src/airframe_shape_logic.h	Box	low,high	local	飞行碰撞盒的两个角始终相对于机体模型，移动世界原点不改变其数值
 src/body506.cpp	ClearEntry	p	frame	按当前逻辑步缓存的离地高度查询点，每步 SceneStep 变化时自动清空，原点变更只在步间发生
 src/bullet_expand_cull_logic.h	Sweep	finv,fseLo,fseHi,fslack	scratch	一次子弹扫掠在栈上预计算的浮点 slab 预筛参数，本次查询用完
 src/bullet_step_logic.h	Job	to	scratch	一段扫掠内的局部终点与半径，扫掠返回后不再读
