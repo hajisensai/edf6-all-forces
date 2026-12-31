@@ -44,7 +44,7 @@ int wmain(int argc,wchar_t** argv) {
     plugintest::FreshDir(dir);
     const auto crew=plugintest::CopyInto(argv[1],dir),turret=plugintest::CopyInto(argv[2],dir);
     const auto ini=plugintest::CopyInto(argv[3],dir);
-    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"2047"},{L"PerfProbe",L"1"}})
+    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"}})
         Check(WritePrivateProfileStringW(L"VehicleCrew",key,value,ini.c_str())!=0,"the test's own ini");
     const auto profile=dir/L"profile";
     fs::create_directories(profile);

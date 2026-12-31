@@ -312,6 +312,14 @@
    ],
    "scripts": []
   },
+  "anim_ahead": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "apc_troops_logic": {
    "labels": [
     "plugin-core",
@@ -6765,6 +6773,7 @@
   },
   "hull_boxes": {
    "labels": [
+    "plugin-air",
     "plugin-core",
     "plugin-native"
    ],
