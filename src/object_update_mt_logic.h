@@ -1079,6 +1079,7 @@ struct Engine {
     alignas(64) std::atomic<bool> commitFault{false};
     std::atomic<bool> quietTail{false};
     bool claimAhead=false;
+    bool foldCommit=true;   // false: claims and unchanged tails stay in the commit pass, for a comparison in one run
 #ifdef OBJMT_TEST
     void(*beforeClaim)(unsigned)=nullptr;
 #endif
@@ -1614,7 +1615,7 @@ struct Engine {
                 if(t.r.status==kOk && t.shadow && !CheckShadow(t))t.shadowFailed=true;
             }
             shadowChecked=true;
-            quietTail.store(true,std::memory_order_relaxed);
+            quietTail.store(foldCommit,std::memory_order_relaxed);
             commitFault.store(false,std::memory_order_relaxed);
             PublishCommitPass(1,n,true);
             if(!commitFault.load(std::memory_order_acquire) && !claimTable->overflow.load(std::memory_order_acquire)) {
@@ -1644,7 +1645,7 @@ struct Engine {
         // Finish the old table (including speculative claims in a small batch)
         // before publishing the next compute generation.
         if(tryParallel || claimAhead)claimTable->Begin();
-        claimAhead=tryParallel;
+        claimAhead=tryParallel && foldCommit;
         if(measure) {
             QueryPerformanceCounter(&t2);
             commit+=t2.QuadPart-t1.QuadPart;

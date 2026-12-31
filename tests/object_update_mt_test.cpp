@@ -1111,14 +1111,16 @@ void ParallelDetachedCommit(World& w) {
         const Snapshot ref=Take(w);
         const std::initializer_list<unsigned> workerSets=tc.count>1000 ? std::initializer_list<unsigned>{8u}
                                                                        : std::initializer_list<unsigned>{0u,1u,8u};
-        for(const unsigned workers:workerSets) {
+        for(const unsigned workers:workerSets)for(const bool fold:{true,false}) {
             auto* const e=new Engine();
             CHECK(e->Init(image,workers),"parallel commit init");
+            e->foldCommit=fold;
             CHECK(e->stock.parallelCommit,"parallelCommit verified on EDF.dll");
             const Layout l=buildReal(137,tc.count,tc.nodesPer,tc.alias,tc.linkPair,tc.listener);
             calls.clear();
             RunEngine(*e,l,1);
-            CHECK(Same(ref,Take(w),tc.name),"%s (%u workers) differs from stock 0xE51570!",tc.name,workers);
+            CHECK(Same(ref,Take(w),tc.name),"%s (%u workers, fold %d) differs from stock 0xE51570!",tc.name,workers,fold);
+            CHECK(!e->claimAhead || fold,"%s: claimed ahead with the fold off",tc.name);
             if(workers>0 && tc.expectParallel) {
                 const unsigned minNodes=tc.count>1000 ? tc.count*tc.nodesPer : 3000u;
                 CHECK(e->stats.parallelFlushes>=1 && e->stats.parallelNodes.load()>=minNodes,
