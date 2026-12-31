@@ -27,7 +27,7 @@ ANON = 'a1234567890bcdef'
 PUBLIC_MEMBER = f'calls-{ANON}-02.json'
 MONTH = '2026-12'
 TITLE = '[d3d-calls] D3D11 调用记录 ' + MONTH
-DEV = dict(role='dev')
+DEV = dict(role='dev', private_calls=True)
 HEALTH = dict(deviceVersion=5, contextVersion=4, presentHook=True, vptrLost=0, lostThreads=0, lostRows=0,
               unresolvedFrames=0, missedSegments=0, droppedRows=0, droppedCalls=0, lost=[['device', 'CreateBuffer', 7]])
 ROW = [0, 'context', 'Draw', 1, 18075123, -2, 0, 140233, 2190, 1533210, 40122]
@@ -99,13 +99,37 @@ class CallsTest(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
+    def test_ignore_same_title_from_before_role_change(self):
+        name = testhub.calls_zip(self.paths)[0]
+        public = dict(id=1, author=self.hub.user, note=TITLE, dev_only=0, files=[dict(id=4, name=name)])
+        private = dict(id=2, author=self.hub.user, note=TITLE, dev_only=1, files=[])
+        self.replies.extend([(200, dict(me=DEV, reports=[public, private])), (200, dict(id=2, files=1)),
+                             (200, dict(reports=[public, private]))])
+        self.assertEqual(testhub.push_calls(self.hub, self.paths), (2, name))
+        self.assertEqual(multipart(self.requests[1])[0], ('report_id', None, b'2'))
+        self.assertEqual(testhub.pull_calls(self.hub, str(self.out), MONTH), [])
+        self.assertEqual([r[1] for r in self.requests], ['/api/state', '/api/report/append', '/api/reports?since=0'])
+
+    def test_no_upload_without_private_server_and_receipt(self):
+        self.replies.append((200, dict(me=dict(role='dev'), reports=[])))
+        with self.assertRaisesRegex(testhub.HubError, 'private'):
+            testhub.push_calls(self.hub, self.paths)
+        self.assertEqual([r[1] for r in self.requests], ['/api/state'])
+        for receipt in (dict(id=2), dict(id=3, dev_only=0)):
+            self.requests.clear()
+            self.replies.extend([(200, dict(me=DEV, reports=[])), (200, receipt)])
+            with self.assertRaisesRegex(testhub.HubError, 'private'):
+                testhub.push_calls(self.hub, self.paths)
+            self.assertEqual([r[1] for r in self.requests], ['/api/state', '/api/report'])
+            self.assertFalse(any(data and b'filename=' in data for _, _, _, data in self.requests))
+
     def test_monthly_report(self):
         expected = archive_name(ANON, testhub.calls_zip(self.paths)[1])
-        other = dict(id=1, author='other', note=TITLE)
-        similar = dict(id=2, author=self.hub.user, note=TITLE + ' extra')
+        other = dict(id=1, author='other', dev_only=1, note=TITLE)
+        similar = dict(id=2, author=self.hub.user, dev_only=1, note=TITLE + ' extra')
         reports = [other, similar]
-        own = [dict(id=i, author=self.hub.user, note=TITLE + '\n说明') for i in (12, 8)]
-        self.replies.extend([(200, dict(me=DEV, reports=reports)), (200, dict(id=8)), (200, dict(ok=True)),
+        own = [dict(id=i, author=self.hub.user, dev_only=1, note=TITLE + '\n说明') for i in (12, 8)]
+        self.replies.extend([(200, dict(me=DEV, reports=reports)), (200, dict(id=8, dev_only=1)), (200, dict(ok=True)),
                              (200, dict(id=8, files=1)), (200, dict(me=DEV, reports=reports + own)), (200, dict(id=8, files=1))])
         output = io.StringIO()
         with redirect_stdout(output), patch.object(self.hub, 'request', wraps=self.hub.request) as send:
@@ -154,7 +178,7 @@ class CallsTest(unittest.TestCase):
             files[path] = json.dumps(dict(RECORD, session=private, segment=i)).encode()
             path.write_bytes(files[path])
         paths = list(map(str, files))
-        own = dict(id=8, author=self.hub.user, note=TITLE)
+        own = dict(id=8, author=self.hub.user, dev_only=1, note=TITLE)
         expected = archive_name(ANON, testhub.calls_zip(paths)[1])
         sent = dict(own, files=[dict(id=4, name=expected)])
         self.replies.extend([(200, dict(me=DEV, reports=[own])), (200, dict(id=8, files=1)),
@@ -223,7 +247,7 @@ class CallsTest(unittest.TestCase):
             self.assertIn('TimeoutError', self.check_failure(0))
 
     def test_tester_account_sends_nothing(self):
-        self.replies.append((200, dict(me=dict(role='tester'), reports=[dict(id=8, author=self.hub.user, note=TITLE)])))
+        self.replies.append((200, dict(me=dict(role='tester'), reports=[dict(id=8, author=self.hub.user, dev_only=1, note=TITLE)])))
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertFalse(testhub.submit_calls(self.paths))
@@ -335,7 +359,7 @@ class CallsTest(unittest.TestCase):
     def test_supplement_and_repeat(self):
         first = self.root / f'calls-{SESSION}-01.json'
         first.write_bytes(json.dumps(dict(RECORD, segment=1)).encode())
-        report = dict(id=8, author=self.hub.user, note=TITLE, files=[])
+        report = dict(id=8, author=self.hub.user, dev_only=1, note=TITLE, files=[])
         archives = []
         for paths in ([str(first)], [str(first), str(self.file)]):
             self.replies.extend([(200, dict(me=DEV, reports=[report])), (200, dict(id=8, files=1))])
@@ -361,7 +385,7 @@ class CallsTest(unittest.TestCase):
         a, data = testhub.calls_zip(self.paths)
         self.file.write_bytes(json.dumps(dict(RECORD, frames=9999)).encode())
         b, changed = testhub.calls_zip(self.paths)
-        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=1, name=a), dict(id=2, name=b)])
+        report = dict(author=self.hub.user, dev_only=1, note=TITLE, files=[dict(id=1, name=a), dict(id=2, name=b)])
         self.replies.extend([(200, dict(reports=[report])), (200, data), (200, changed)])
         with self.assertRaisesRegex(testhub.HubError, 'conflicting segments.*' + PUBLIC_MEMBER):
             testhub.pull_calls(self.hub, str(self.out), None)
@@ -381,7 +405,7 @@ class CallsTest(unittest.TestCase):
 
     def test_pull_checks_digest_and_ignores_old_name(self):
         name, data = testhub.calls_zip(self.paths)
-        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=1, name=ARCHIVE), dict(id=2, name=name)])
+        report = dict(author=self.hub.user, dev_only=1, note=TITLE, files=[dict(id=1, name=ARCHIVE), dict(id=2, name=name)])
         self.replies.extend([(200, dict(reports=[report])), (200, data + b'changed')])
         with self.assertRaisesRegex(testhub.HubError, 'ZIP digest mismatch'):
             testhub.pull_calls(self.hub, str(self.out), None)
@@ -397,9 +421,9 @@ class CallsTest(unittest.TestCase):
             archive.writestr(MEMBER, b'opaque')
         name = archive_name(SESSION, data.getvalue())
         reports = dict(reports=[
-            dict(author=self.hub.user, note=TITLE + ' extra', files=[dict(id=1, name=name)]),
-            dict(author=self.hub.user, note=testhub.CALLS_TITLE + '2026-11', files=[dict(id=2, name=name)]),
-            dict(author=self.hub.user, note=TITLE + '\n说明',
+            dict(author=self.hub.user, dev_only=1, note=TITLE + ' extra', files=[dict(id=1, name=name)]),
+            dict(author=self.hub.user, dev_only=1, note=testhub.CALLS_TITLE + '2026-11', files=[dict(id=2, name=name)]),
+            dict(author=self.hub.user, dev_only=1, note=TITLE + '\n说明',
                  files=[dict(id=3, name='../' + name), dict(id=4, name=name)])])
         self.replies.extend([(200, reports), (200, data.getvalue()), (200, reports)])
         dest = self.out / name[len('d3d-calls-'):-4] / MEMBER
@@ -416,7 +440,7 @@ class CallsTest(unittest.TestCase):
         with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as archive:
             for i in range(9):
                 archive.writestr(f'calls-{SESSION}-{i:02}.json', chunk)
-        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=7, name=archive_name(SESSION, data.getvalue()))])
+        report = dict(author=self.hub.user, dev_only=1, note=TITLE, files=[dict(id=7, name=archive_name(SESSION, data.getvalue()))])
         self.replies.extend([(200, dict(reports=[report])), (200, data.getvalue())])
         with self.assertRaisesRegex(testhub.HubError, '64 MiB'):
             testhub.pull_calls(self.hub, str(self.out), None)
@@ -436,9 +460,9 @@ class CallsTest(unittest.TestCase):
             repeated = packed(twice, *[f'calls-{twice}-00.json'] * 2)
         archives = [(archive_name(SESSION, b'not a zip'), b'not a zip'), repeated, packed(good, f'calls-{good}-00.json')]
         self.replies.extend([(200, dict(reports=[
-            dict(author=self.hub.user, note=TITLE, machine_id='player',
+            dict(author=self.hub.user, dev_only=1, note=TITLE, machine_id='player',
                  files=[dict(id=1, name=archive_name('d' * 16, b'player'))]),
-            dict(author=self.hub.user, note=TITLE, machine_id='',
+            dict(author=self.hub.user, dev_only=1, note=TITLE, machine_id='',
                  files=[dict(id=i, name=name) for i, (name, _) in enumerate(archives, 2)])])),
             *((200, data) for _, data in archives)])
         output = io.StringIO()
@@ -450,7 +474,7 @@ class CallsTest(unittest.TestCase):
                       output.getvalue())
 
     def test_daily_pull(self):
-        report = dict(note=TITLE, author=self.hub.user, files=[], result='info', case_id=None, machine_id='')
+        report = dict(note=TITLE, author=self.hub.user, dev_only=1, files=[], result='info', case_id=None, machine_id='')
         reports = dict(reports=[dict(report, id=5, machine_id='player'),
                                 dict(report, id=6, author='tester', files=[dict(id=42, name=ARCHIVE)]),
                                 dict(report, id=7, note=TITLE + ' extra'), dict(report, id=8)])
@@ -471,7 +495,7 @@ class CallsTest(unittest.TestCase):
         self.assertIn('skipped 1 d3d-calls report(s)', output.getvalue())
 
     def test_cli_push(self):
-        self.replies.extend([(200, dict(me=DEV, reports=[dict(id=8, author=self.hub.user, note=TITLE)])),
+        self.replies.extend([(200, dict(me=DEV, reports=[dict(id=8, author=self.hub.user, dev_only=1, note=TITLE)])),
                              (200, dict(id=8, files=1)), (500, {})])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(testhub.main(['calls', 'push', str(self.root)]), 0)

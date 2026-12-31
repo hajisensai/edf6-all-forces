@@ -157,6 +157,12 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 `schema.sql` 全是 `IF NOT EXISTS`，加了新表后对线上库再执行一次即可，不动已有数据。
 给已有表加列走 `migrations/`（按编号各执行一次，`--file migrations/0001-report-status.sql`）：`schema.sql` 已含这些列，新建的库不用执行。
 
+已有库须先执行一次 `migrations/0016-dev-only-reports.sql`，再部署新版 Worker。迁移期间暂停自动上传调用记录。新库直接使用 `schema.sql`，无需再运行这条迁移。
+
+开发者提交的 `[d3d-calls] ` 开头的反馈仅开发者可见，包括之后补传的 ZIP。普通测试员不能通过填写同样的标题或表单字段设置权限。旧库没有保存提交时的角色，迁移仅匹配无机器标识、首行为完整月报标题且符合自动提交格式或带调用记录 ZIP 的反馈。安装器反馈仍仅开发者可见。
+
+新版上传工具只向测试站已确认的私有月报追加记录。旧站未支持私有记录时，工具保留本地文件并报告未上传，不会发出 ZIP。
+
 测试：在 `test/` 下 `node --test *.test.mjs`（Node 22.5+，用内置 `node:sqlite` 加载真实 `schema.sql` 模拟 D1）。
 
 关卡策划上线：执行 schema → 部署 → `python tools/make_level_list.py`（只在游戏更新、关卡列表变了时）→

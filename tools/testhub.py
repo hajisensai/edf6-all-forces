@@ -1477,7 +1477,9 @@ def _calls_heading(report: dict) -> str:
 
 
 def _own_calls_report(hub: Hub, report: dict) -> bool:
-    if report.get('author') != hub.user or report.get('machine_id'):
+    # A user can have public reports from before gaining developer access.
+    # Never deduplicate or append by title alone, even for the same author.
+    if report.get('author') != hub.user or report.get('machine_id') or report.get('dev_only') != 1:
         return False
     heading = _calls_heading(report)
     return heading.startswith(CALLS_TITLE) and _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]) is not None
@@ -1491,6 +1493,8 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
         # Testers' accounts are saved in the same file: only the developer agreed to have test runs submitted.
         if state['me']['role'] != 'dev':
             raise HubError('not a developer account')
+        if state['me'].get('private_calls') is not True:
+            raise HubError('server does not support private call records')
         reports = [r for r in state['reports'] if _own_calls_report(hub, r)]
         for report in reports:
             if any(f['name'] == name for f in report.get('files', [])):
@@ -1499,7 +1503,10 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
         if rid is None:
             body, ctype = _multipart({'result': 'info', 'note': title + '\n每个附件是一局自动测试的调用记录。',
                                       'version': version, 'source': 'web'}, [])
-            rid = int(_calls_request(hub, '/api/report', body, ctype)['id'])
+            receipt = _calls_request(hub, '/api/report', body, ctype)
+            if receipt.get('dev_only') != 1:
+                raise HubError('server did not confirm a private report')
+            rid = int(receipt['id'])
             _calls_request(hub, '/api/report_status', json.dumps({'report_id': rid, 'status': 'closed'}).encode())
         body, ctype = _multipart({'report_id': str(rid)}, [(name, data)])
         _calls_request(hub, '/api/report/append', body, ctype)
