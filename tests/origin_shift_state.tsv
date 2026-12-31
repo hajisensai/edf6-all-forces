@@ -1406,3 +1406,4 @@ src/wheel_probe_logic.h	Answer	from	frame	仅用于本步投射起点的距离�
 src/unit_stats_logic.h	Track	hp,from	moved	unit_stats.cpp 的原点钩子平移卡住检测的起点 from，hp 为血量
 src/scene_draw/occlusion_logic.h	Camera	view,proj	local	遮挡历史的镜头：原点按整块平移后眼位跳变远超 Usable 的 5 米上限，旧深度当场作废，由下一帧重取；proj 是投影
 src/scene_draw/occlusion_logic.h	Translation	delta	vector	新旧两个眼位之差，每个视图现算，当帧用完；原点平移那帧超过 5 米，Usable 直接作废
+src/picture_umbra_logic.h	Change	values	frame	离线验证的可见性变换只属于当前录制窗口，按窗口代号重放并清空；失败后整窗拒绝，不用于后续帧
