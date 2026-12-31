@@ -625,8 +625,29 @@ int main() {
     check(!toggled,"holding the view key across boarding does not toggle");
     keyDown=true;Toggle(human);keyDown=false;Toggle(human);
     check(toggled,"a new press and release in the vehicle still toggles");
-    resetKey();onFoot=false;sazabi=true;keyDown=true;Toggle(human);keyDown=false;Toggle(human);
-    check(!toggled,"the Sazabi melee key keeps ownership of its press");
+    {   // KeyTaken reads the vehicle the driver sits in: none, then nothing there takes the key.
+        const auto gesture=[&]{keyDown=true;Toggle(human);keyDown=false;Toggle(human);};
+        unsigned char ridden[0x10]{};
+        resetKey();onFoot=false;sazabi=true;gesture();
+        check(toggled,"with no vehicle under him no melee key owns the press");
+        Put<void*>(human,kHumanVehicle,ridden);
+        resetKey();onFoot=false;sazabi=true;gesture();
+        check(!toggled,"the Sazabi melee key keeps ownership of its press");
+        const auto wasKey=config.nixMeleeKey;const bool wasOn=config.nixMelee;
+        config.nixMeleeKey=config.firstPersonKey;
+        for(const std::uintptr_t type:{std::uintptr_t{0x17DD440},std::uintptr_t{0x17DA960}}) {
+            Put<const void*>(ridden,0,image+type);
+            config.nixMelee=true;resetKey();onFoot=false;gesture();
+            check(!toggled,"the Nix melee key keeps ownership of its press");
+            config.nixMelee=false;resetKey();onFoot=false;gesture();
+            check(toggled,"with the Nix melee off its key is the view's");
+        }
+        Put<const void*>(ridden,0,image+0x17DC620);config.nixMelee=true;
+        resetKey();onFoot=false;gesture();
+        check(toggled,"a vehicle that is no Nix leaves the key alone");
+        config.nixMeleeKey=wasKey;config.nixMelee=wasOn;
+        Put<void*>(human,kHumanVehicle,nullptr);
+    }
     toggled=true;camOk=true;drawOk=false;
     check(std::strcmp(NotWanted(cam,human),"hooks unavailable")==0,"a camera hook without a draw hook cannot activate first person");
     camOk=false;drawOk=true;

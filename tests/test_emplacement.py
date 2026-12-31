@@ -52,7 +52,12 @@ class RegistryTests(unittest.TestCase):
         hook = (ROOT / 'src' / 'crew.cpp').read_text(encoding='utf-8')
         body = hook[hook.index('void __fastcall InputHook'):]
         body = body[:body.index('nextInput[I](vehicle,hasInput,a3,a4);')]
-        self.assertTrue(body.rstrip().endswith('modules::RunVehicle(VehiclePhase::kBeforeStockInput,v,I,Cfg().enabled);'))
+        # Between that step and the stock input stands the walkers' melee alone, and it leaves every other vehicle, an
+        # emplacement (the 603's class, 0x17DC620) among them, at its first line.
+        self.assertRegex(body, r'modules::RunVehicle\(VehiclePhase::kBeforeStockInput,v,I,Cfg\(\)\.enabled\);\s*closecombat::WalkerInput melee\(v\);\s*\Z')
+        melee = srcscan.code((ROOT / 'src' / 'close_combat.cpp').read_text(encoding='utf-8'))
+        self.assertRegex(melee, r'WalkerInput::WalkerInput\(unsigned char\* v\) noexcept \{\s*const unsigned kind=Kind\(v\);\s*if\(!kind\)return;')
+        self.assertRegex(melee, r'barga=0x17D98C8,nix=0x17DD440,begaruta=0x17DA960')
         self.assertIsNotNone(re.search(r'Put<float>\(driver,kSeatSteer,0\.0f\);\s*Put<float>\(driver,kSeatSteer\+4,0\.0f\);', source))
 
 
