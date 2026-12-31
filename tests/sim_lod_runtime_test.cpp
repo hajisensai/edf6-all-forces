@@ -9,6 +9,9 @@ Config config{};
 SceneStep tick{nullptr,1,1};
 bool zoom=false,paused=false,heat=false,network=false,bones=true,hook=false;
 int locals=1;
+alignas(16) unsigned char localActor[0x3000]{};
+ObjRef aimed[3]{};
+unsigned scans=0;
 unsigned span=1;
 const void* authorityObject=nullptr;
 stepab::Note note=nullptr;
@@ -17,7 +20,12 @@ ObjectUpdateFilter filter=nullptr;
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept {return fixture::config;}
 void Log(const char*,...) noexcept {}
-int LocalPlayers(unsigned char** out,int) noexcept {out[0]=image;return fixture::locals;}
+int LocalPlayers(unsigned char** out,int) noexcept {out[0]=fixture::localActor;return fixture::locals;}
+void VisitPlayerLocks(const unsigned char* human,LockVisitor visit) noexcept {
+    if(human!=fixture::localActor)return;
+    ++fixture::scans;
+    for(auto ref:fixture::aimed)if(ref)visit(ref.obj,ref.ctrl);
+}
 bool InfantryScopeNow(InfantryScopeCue*) noexcept {return fixture::zoom;}
 bool GamePaused() noexcept {return fixture::paused;}
 SceneStep SceneStepNow() noexcept {return fixture::tick;}
@@ -303,6 +311,28 @@ void Globals(){
     }
 }
 
+void ViewProtection(){
+    Actor a,b,c;
+    for(int i=0;i<18;++i){Start();Both(a);Both(b);Both(c);}
+    CHECK(Period(a.o)==3 && Period(b.o)==3 && Period(c.o)==3);
+    aimed[0]=ObjRef::Of(a.o);aimed[1]=ObjRef::Of(b.o);aimed[2]={c.o,c.other};
+    const unsigned before=scans;
+    Start();Both(a);Both(b);Both(c);
+    CHECK(Period(a.o)==1 && Period(b.o)==1 && Period(c.o)==3 && scans==before+1);
+    for(auto& ref:aimed)ref={};
+    Start();Both(a);CHECK(Period(a.o)==3);
+    Put<float>(localActor,kPosition,645);
+    camera[13]=700;
+    Start();Both(a);CHECK(Period(a.o)==1);
+    Put<float>(localActor,kPosition,0);
+    camera[13]=0;camera[12]=640;
+    Start();Both(a);CHECK(Period(a.o)==1);
+    camera[12]=0;
+    camera[8]=1;camera[10]=0;
+    for(unsigned i=0;i<45;++i){Start();Both(a);CHECK(Period(a.o)==1);}
+    camera[8]=0;camera[10]=1;
+    for(unsigned i=1;i<=30;++i){Start();Both(a);CHECK(Period(a.o)==(i<30?1u:3u));}
+}
 void Network(){
     Actor s,h(human),g(ground),f(air,300);
     network=true;authorityObject=s.o;
@@ -536,8 +566,11 @@ int main(int argc,char** argv){
         gameThread.store(GetCurrentThreadId());
     }
     config.enabled=config.simLod=config.objectUpdateMT=true;
+    Put<void*>(localActor,0,image+soldier);
+    Put<void*>(localActor,kHumanPad,localActor);
+    localActor[kHumanPlayer]=1;
     camera[10]=1.f;
-    Timing();Holds();Combat();Globals();Network();Identity();Foreign();Occupied();CatchUp();Origin();
+    Timing();Holds();Combat();Globals();ViewProtection();Network();Identity();Foreign();Occupied();CatchUp();Origin();
     CHECK(!Used() && !stats.faults);
     delete[] rows;
     rows=nullptr;

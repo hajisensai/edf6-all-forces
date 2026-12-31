@@ -29,7 +29,13 @@ constexpr float Distance2(const float* p,const float* q) noexcept {
     return Square(p[0]-q[0])+Square(p[1]-q[1])+Square(p[2]-q[2]);
 }
 struct View {
-    float eye[3]{},axis[3]{};
+    float eye[3]{},axis[3]{},playerPosition[3]{};
+    bool hasPlayer=false;
+    float Nearest2(const float* pos,float eyeDistance) const noexcept {
+        if(!hasPlayer)return eyeDistance;
+        const float d=Distance2(pos,playerPosition);
+        return d<eyeDistance?d:eyeDistance;
+    }
     float scale=1.f;
     std::uint32_t step=0;
     bool valid=false;
@@ -51,11 +57,12 @@ struct Range { unsigned period; bool centre; };
 inline Range RangeOf(Kind kind,const float* position,const View& view,bool reduced) noexcept {
     if(kind==Kind::none || !Finite3(position))return {1,false};
     const auto r=RuleOf(kind);
-    const float d=Distance2(position,view.eye),h=reduced?1.f:kHysteresis;
-    if(d<Square(r.inner*view.scale*h))return {1,false};
+    const float cameraDistance=Distance2(position,view.eye);
+    const float d=view.Nearest2(position,cameraDistance),h=reduced?1.f:kHysteresis;
     float a=0;
     for(unsigned i=0;i<3;++i)a+=view.axis[i]*(position[i]-view.eye[i]);
-    if(a*a>r.axis*d)return {1,true};
+    if(a*a>r.axis*cameraDistance)return {1,true};
+    if(d<Square(r.inner*view.scale*h))return {1,false};
     return {r.most==2 || d<Square(r.outer*view.scale*h)?2u:3u,false};
 }
 

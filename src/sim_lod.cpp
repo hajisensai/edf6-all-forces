@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "objref.h"
 #include "soldier_identity.h"
+#include "lockon.h"
 #include "scene.h"
 #include "firstperson.h"
 #include "infantryscope.h"
@@ -74,6 +75,16 @@ bool installed=false;
 StepState state{};
 View view;
 constexpr unsigned kWays=8,kRows=256*kWays;
+ObjRef locks[kRows]{};
+unsigned lockCount=0;
+void RecordLock(const void* object,const void* control) noexcept {
+    if(lockCount<kRows)locks[lockCount++]={object,control};
+}
+bool Locked(const ObjRef& owner) noexcept {
+    for(unsigned i=0;i<lockCount;++i)
+        if(locks[i].obj==owner.obj && locks[i].ctrl==owner.ctrl)return true;
+    return false;
+}
 Entry* rows=nullptr;
 unsigned cursor=0;
 std::uint32_t serial=0;
@@ -138,7 +149,14 @@ bool BeginStep(std::uint32_t step) noexcept {
     unsigned char* p[2]{};
     InfantryScopeCue cue{};
     const auto& cfg=Cfg();
-    const bool ready=!GamePaused() && view.Fresh(step) && LocalPlayers(p,2)==1 && !InfantryScopeNow(&cue) &&
+    lockCount=0;
+    view.hasPlayer=LocalPlayers(p,2)==1 && LocalPlayerSoldier(p[0]) &&
+        Finite3(reinterpret_cast<const float*>(p[0]+kPosition));
+    if(view.hasPlayer){
+        std::memcpy(view.playerPosition,p[0]+kPosition,sizeof view.playerPosition);
+        VisitPlayerLocks(p[0],&RecordLock);
+    }
+    const bool ready=view.hasPlayer && lockCount<kRows && !GamePaused() && view.Fresh(step) && !InfantryScopeNow(&cue) &&
         thermal::GetStatus(p[0]).requested==thermal::Mode::optical;
     state={step,true,true,ready,edf41net::Online(),cfg.objectUpdateMT && ObjectUpdateWorkersReady()};
     for(unsigned i=0;i<64;++i){
@@ -166,9 +184,10 @@ unsigned Rate(Entry& e,unsigned char* o,float hp,const float* pos,std::uint32_t 
     if(!state.ready || o[kDead] || At<const void*>(o,kSelf)!=o || !std::isfinite(hp) || hp<=0 || !finite)return 1;
     if(state.online && (e.kind==Kind::ground || OnlineRunsHere(o))){++stats.online;return 1;}
     if(!state.bones && (e.kind==Kind::soldier || e.kind==Kind::humanoid))return 1;
-    if(e.hold.Active(now)){++stats.held;return 1;}
     const auto range=RangeOf(e.kind,pos,view,e.cadence.reduced);
     if(range.centre){++stats.centre;e.hold.Extend(now,kCentreHold);}
+    if(lockCount && Locked(e.owner.Ref()))return 1;
+    if(e.hold.Active(now)){++stats.held;return 1;}
     return range.period;
 }
 
@@ -385,8 +404,9 @@ unsigned Period(const void* object) noexcept {
 void Reset() noexcept {
     if(rows)for(unsigned i=0;i<kRows;++i)rows[i]=Entry{};
     cursor=serial=0;
+    lockCount=0;
     state={};
-    view.valid=false;
+    view={};
 }
 void Report(unsigned frames) noexcept {
     const auto other=foreign.exchange(0);

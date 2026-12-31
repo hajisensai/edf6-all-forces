@@ -91,6 +91,11 @@ void Geometry(){
     CHECK(range(249).period==1);CHECK(range(251).period==1);CHECK(range(271).period==2);
     CHECK(range(251,true).period==2);CHECK(range(401,true).period==3);
     CHECK(range(0,true,500).centre);CHECK(range(0,true,-500).centre);
+    v.hasPlayer=true;
+    v.playerPosition[0]=500;
+    CHECK(range(505,true).period==1);
+    CHECK(range(500,true,350).period==2 && !range(500,true,350).centre);
+    v.hasPlayer=false;
     CHECK(range(std::numeric_limits<float>::quiet_NaN()).period==1);
     CHECK(v.Set(cam,.7f,2) && v.scale>1.49f && v.scale<1.50f);
     CHECK(range(249*v.scale,true).period==1);CHECK(range(251*v.scale,true).period==2);
