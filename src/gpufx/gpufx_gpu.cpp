@@ -1,5 +1,6 @@
 #include "../render_transfer11.h"
 #include "../render_coverage.h"
+#include "../gpu_mark.h"
 #include "gpufx_gpu.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "../config.h"
@@ -2261,6 +2262,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(!context || !depth)return refuse("no context or depth");
     if(const char* why=EnsureContext(context))return refuse(why);
     Impl& s=*impl_;
+    const crew::gputime::Scope gpuEffects(crew::gputime::Phase::effects);
     // The bound colour target: exactly one 2D single-sample RTV.
     std::array<ID3D11RenderTargetView*,kTargets> raw{};
     ComPtr<ID3D11DepthStencilView> boundDepth;
@@ -2593,6 +2595,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         // the most recent finished sample, never pause for the async path.
         if(!view.rayMode && view.eyeIndex<2)s.rayBridge[view.eyeIndex].CancelStartup();
         if(raysHere) {
+            const crew::gputime::Scope gpuRays(crew::gputime::Phase::rays);
             auto& bridge=s.rayBridge[view.eyeIndex];
             // Exactly one existing Prepare per eye. A pending build or a
             // busy ring never forces a slot or changes the history policy.
