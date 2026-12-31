@@ -38,6 +38,7 @@
 #include "emplacement.h"
 #include "ground.h"
 #include "gunpunch_bench.h"
+#include "bench_view.h"
 #include "helisight.h"
 #include "terrain_destruct.h"
 #include "streamworld_shift.h"
@@ -365,6 +366,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStreamWorldObjects,"stream world objects",nullptr) \
     M(kStreamWorldProps,"stream world props",nullptr) \
     M(kGunPunchBench,"gun punch bench",nullptr) \
+    M(kBenchView,"bench view",nullptr) \
     M(kVoxelRender,"voxel render","its tables are the voxel buildings': their reset ends it, once the draws are waited out") \
     M(kVoxelBuildings,"voxel buildings",nullptr) \
     M(kCullQueue,"cull queue",kLoadOnly) \
@@ -812,6 +814,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kVoxelBuildings,&Call<&voxel::ResetVoxelBuildings>},   // before the props are let go: what stands in for them (voxel_runtime.cpp)
     {RP::kMissionState,Id::kStreamWorldProps,&Call<&ResetStreamWorldProps>},   // after the stream world's: the props left to the ended scene, the states cleared (streamworld_props.cpp)
     {RP::kMissionState,Id::kGunPunchBench,&Call<&ResetGunPunchBench>},   // a set in progress dropped, its camera let go (gunpunch_bench.cpp)
+    {RP::kMissionState,Id::kBenchView,&Call<&ResetBenchView>},   // its camera and the player let go (bench_view.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -877,6 +880,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldProps,PROFILE_WRAPPED(Call,StreamWorldPropsTick)},   // after the stream world's: the blocks' props built, attached, watched, taken down (streamworld_props.cpp)
     {TP::kAfterHudPublish,Id::kGunPunchBench,PROFILE_WRAPPED(Call,GunPunchBenchTick)},   // the bench's steps and log, the frame's guns fired (idle without the test plugin)
+    {TP::kAfterHudPublish,Id::kBenchView,PROFILE_WRAPPED(Call,BenchViewTick)},   // the render bench's player kept, its log (idle without the test plugin)
     {TP::kAfterHudPublish,Id::kVoxelBuildings,PROFILE_WRAPPED(Call,voxel::VoxelBuildingsTick)},   // after the props and the frame's digs: the damaged buildings (voxel_runtime.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)

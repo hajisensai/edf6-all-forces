@@ -85,6 +85,7 @@
 | StreamWorldObjectsTick | kDevIdle | 探针 | 无 | — |
 | StreamWorldPropsTick | kMain | 建拆物件 | 无 | — |
 | GunPunchBenchTick | kDevIdle | 测试台 | 无 | — |
+| BenchViewTick | kDevIdle | 测试台 | 无 | — |
 | voxel::VoxelBuildingsTick | kMain | 挂接碰撞；建网格已在后台 | 无 | — |
 | AuraTick | kMain | 数值加成 | 无 | — |
 | CombinedArmsTick | kMain | 任务逻辑 | 无 | — |

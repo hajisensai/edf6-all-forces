@@ -174,6 +174,7 @@ void JetSoundTick(void) noexcept{unexpectedHook();if(!Cfg().enabled)++wingEngine
 void WindTick() noexcept{unexpectedHook();}
 void GunPunchBenchInput(unsigned char*) noexcept{unexpectedHook();}
 void GunPunchBenchTick() noexcept{unexpectedHook();}
+void BenchViewTick() noexcept{unexpectedHook();}
 void JetLeverFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LockSound(unsigned char *) noexcept{unexpectedHook();return;}
 void VehicleSoundAt(unsigned char* v,ULONGLONG) noexcept{unexpectedHook();if(v==testVehicle && !Cfg().enabled)++wingAudioStops;}

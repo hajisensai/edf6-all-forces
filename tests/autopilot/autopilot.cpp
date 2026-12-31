@@ -817,19 +817,38 @@ void* MissionMgr() noexcept {return *reinterpret_cast<void**>(image+kMissionMgr)
 
 volatile LONG mushroomRequest=0;
 LONG ReadPackContent(const wchar_t* key) noexcept;
+// Game thread: this mission is the range's row 8, running, inside a cycle that keeps the save.
+bool InRangeEight() noexcept {
+    auto* const gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
+    const LONG content=ReadPackContent(L"TestRangeContent");
+    const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
+    auto* const mgr=MissionMgr();
+    return cyclePhase==kCycleStaying && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) &&
+        content>0 && mode>=0 && *reinterpret_cast<int*>(gs+kMissionRow)==8 && FindRangeMode(gs,content)==mode;
+}
 void MushroomStep() noexcept {
     if(!mushroomRequest)return;
     const auto action=static_cast<autopilot::MushroomAction>(InterlockedExchange(&mushroomRequest,0));
-    auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
-    const LONG content=ReadPackContent(L"TestRangeContent");
-    const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
-    auto* mgr=MissionMgr();
-    if(cyclePhase!=kCycleStaying || !mgr || !reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) ||
-       content<=0 || mode<0 || *reinterpret_cast<int*>(gs+kMissionRow)!=8 || FindRangeMode(gs,content)!=mode) {
+    if(!InRangeEight()) {
         Log("MUSHROOM QA refused: requires an active offline range:8 mission with cycle save protection");
         return;
     }
     autopilot::MushroomSample(image,&Log,action);
+}
+// "probe benchview <command>" (src/bench_view.h): the render bench's camera and player, handed over on the game thread
+// under the same guard: the raised armour must not outlive a run whose save is not protected.
+char benchviewArgs[160]{};
+volatile LONG benchviewRequest=0;
+void BenchViewStep() noexcept {
+    if(!InterlockedExchange(&benchviewRequest,0))return;
+    if(!InRangeEight()) {
+        Log("PROBE benchview refused: requires an active offline range:8 mission with cycle save protection");
+        return;
+    }
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    const auto run=m ? reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_BenchViewV1")) : nullptr;
+    if(!run){Log("PROBE benchview: EDF6VehicleCrew.dll has no EDF6VehicleCrew_BenchViewV1 (an older build)");return;}
+    Log("PROBE benchview handed over accepted=%d (%s)",run(benchviewArgs) ? 1 : 0,benchviewArgs);
 }
 
 // On the game thread, once a world step (after the step's own mission update).
@@ -893,6 +912,7 @@ void __fastcall WorldStep(void* app) {
     realWorldStep(app);
     RunningStep();
     MushroomStep();
+    BenchViewStep();
     CycleStep();
     if(autopilot::BuildingShotPending()) {
         auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
@@ -1276,6 +1296,10 @@ void RunCommand(const char* text) noexcept {
             strncpy_s(gunpunchArgs,args,_TRUNCATE);
             gunpunchWaiting=true;
             GunPunchForward();
+        }
+        else if(named && !std::strcmp(what,"benchview")) {   // "probe benchview on eye=x,y,z look=x,y,z stand=x,z" | "off"
+            if(benchviewRequest)Log("PROBE benchview refused: the last one is still waiting");
+            else if(QueueProbeArgs(text,"benchview",benchviewArgs,sizeof(benchviewArgs)))InterlockedExchange(&benchviewRequest,1);
         }
         else if(named && !std::strcmp(what,"voxel"))   // "probe voxel start out=DIR [items=P1,...]" | "probe voxel ack NAME"
             Log("PROBE voxel taken=%d",autopilot::VoxelProbeCommand(image,&Log,&HoldKey,std::strstr(text,"voxel")+5));

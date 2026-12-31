@@ -662,6 +662,13 @@
     "tests/begaruta_family_native_profile_test.py"
    ]
   },
+  "bench_view": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "bigworld_analyze": {
    "labels": [
     "autoturret-tools",
