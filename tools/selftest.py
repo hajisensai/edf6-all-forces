@@ -1725,7 +1725,7 @@ def store_looks() -> None:
     the game the stock weapon of the holder they hang beside). With the game: each model measures as STORE_MODELS says on
     Root.cpk (and _look refuses one that does not); each store SGO jet_guns writes fires its look's model at its size,
     preloads exactly that model, keeps the template's contact sphere and every other value of the build without the look;
-    the Sazabi's shield missile (its look the template's) is that build byte for byte."""
+    the Sazabi's shield missile the same."""
     import make_stock_stores as mss
     looks = {kind: s.weapon.look for kind, s in vc.STORES.items() if not isinstance(s.weapon, vc.Shell)}   # a gun round flies its template's
     every = [*looks.values(), vc.SAZABI_MISSILE.weapon.look]
@@ -1760,10 +1760,11 @@ def store_looks() -> None:
     built = vc.jet_guns(game)
     with patched(vc, _look=lambda *_: None):
         plain, plain_sazabi = vc.jet_guns(game), vc.sazabi_weapons(game)
-    assert vc.sazabi_weapons(game)[vc.SAZABI_MISSILE_FILE] == plain_sazabi[vc.SAZABI_MISSILE_FILE], 'the Sazabi missile changed'
+    built[vc.SAZABI_MISSILE_FILE] = vc.sazabi_weapons(game)[vc.SAZABI_MISSILE_FILE]
+    plain[vc.SAZABI_MISSILE_FILE] = plain_sazabi[vc.SAZABI_MISSILE_FILE]
     shape = ('AmmoModel', 'AmmoSize', 'AmmoHitSizeAdjust', 'resource')
-    for name in vc.STORE_FILES:
-        look = looks[kind(name)]
+    for name in (*vc.STORE_FILES, vc.SAZABI_MISSILE_FILE):
+        look = vc.SAZABI_MISSILE.weapon.look if name == vc.SAZABI_MISSILE_FILE else looks[kind(name)]
         got, was = (dsgo.to_py(dsgo.parse(files[name]).root) for files in (built, plain))
         assert list(got) == list(was) and all(got[k] == was[k] for k in got if k not in shape), name
         child_models = []
