@@ -11,6 +11,8 @@ Player side (tools/installer.py and the installer window tools/installer_ui.py c
 The account (given by the developer) is asked once and kept in %APPDATA%/EDF6AllForces/testhub.json.
 
 Developer side:
+  python tools/testhub.py calls push FILE|DIR...         submit local D3D11 call records, one ZIP per session
+  python tools/testhub.py calls pull [--month YYYY-MM] [--out DIR]
   python tools/testhub.py state                          builds, cases, the last reports
   python tools/testhub.py pull [--since N] [--out DIR]   reports after #N with their files, into DIR (default tmp/testhub);
                                                          state and pull name each report's source, version and, for
@@ -63,6 +65,7 @@ import platform
 import re
 import secrets
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -70,6 +73,7 @@ import urllib.request
 import uuid
 import zipfile
 import zlib
+from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 SITE = os.environ.get('EDF6_TESTHUB_URL', 'https://edf6.fushi.moe').rstrip('/')
@@ -169,6 +173,11 @@ def _open(req: urllib.request.Request, timeout: float) -> urllib.request.addinfo
         raise HubUnreachable(_tr(f'和测试站 {site} 的连接断了：{e}', f'the connection to the test site {site} dropped: {e}')) from None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
 class Hub:
     def __init__(self, user: str, password: str, site: str = SITE) -> None:
         self.site = site
@@ -176,9 +185,12 @@ class Hub:
         self.auth = _auth_header(user, password)
 
     def request(self, method: str, path: str, data: bytes | None = None, headers: dict | None = None,
-                timeout: float = 60) -> urllib.request.addinfourl:
+                timeout: float = 60, *, single: bool = False) -> urllib.request.addinfourl:
         req = urllib.request.Request(self.site + path, data=data, method=method,
                                      headers={'Authorization': self.auth, 'User-Agent': 'edf6-testhub', **(headers or {})})
+        if single:
+            # A redirect would repeat the request and could forward the account to another site.
+            return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
         return _open(req, timeout)
 
     def get_json(self, path: str):
@@ -1242,9 +1254,193 @@ def _origin(r: dict) -> str:
     return out
 
 
+CALLS_TITLE = '[d3d-calls] D3D11 调用记录 '
+CALLS_ZIP_MAX = 8 << 20
+_CALLS_MEMBER = re.compile(r'calls-([0-9a-f]{16})-\d{2,3}\.json', re.ASCII)
+_CALLS_ARCHIVE = re.compile(r'd3d-calls-([0-9a-f]{16})\.zip')
+_CALLS_MONTH = re.compile(r'[0-9]{4}-(?:0[1-9]|1[0-2])')
+_CALLS_KEYS = frozenset('format plugin build edf session segment phase content mission final seconds frames '
+                        'mode sampleInterval tscHz emptyTicks health presentThread modules rows'.split())
+
+
+def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
+    buf = io.BytesIO()
+    session = version = ''
+    with zipfile.ZipFile(buf, 'w') as archive:
+        for path in sorted(map(Path, paths)):
+            match = _CALLS_MEMBER.fullmatch(path.name)
+            if not match or path.is_symlink() or not path.is_file():
+                raise HubError('invalid record file')
+            if (session and session != match[1]) or path.name in archive.namelist():
+                raise HubError('mixed sessions or duplicate segment')
+            session = match[1]
+            data = path.read_bytes()
+            try:
+                record = json.loads(data.decode('utf-8'))
+            except (ValueError, RecursionError) as e:
+                raise HubError('invalid record JSON') from e
+            if (not isinstance(record, dict) or type(record.get('format')) is not int or record['format'] != 1
+                    or record.keys() - _CALLS_KEYS or record.get('session', session) != session):
+                raise HubError('invalid record format or fields')
+            modules = record.get('modules', [])
+            if not isinstance(modules, list) or any(
+                    not isinstance(m, list) or len(m) != 2 or not isinstance(m[0], str)
+                    or re.search(r'[\\/:]', m[0]) for m in modules):
+                raise HubError('invalid module name')
+            version = record.get('plugin', '')
+            if not isinstance(version, str) or re.search(r'[\\/:\r\n]', version):
+                raise HubError('invalid plugin version')
+            archive.writestr(zipfile.ZipInfo(path.name, (1980, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
+            if buf.tell() > CALLS_ZIP_MAX:
+                raise HubError('ZIP exceeds 8 MiB')
+    if not session:
+        raise HubError('no call records')
+    if buf.tell() > CALLS_ZIP_MAX:
+        raise HubError('ZIP exceeds 8 MiB')
+    return f'd3d-calls-{session}.zip', buf.getvalue(), version
+
+
+def calls_zip(paths: list[str]) -> tuple[str, bytes]:
+    return _pack_calls(paths)[:2]
+
+
+def _calls_request(hub: Hub, path: str, body: bytes | None = None, ctype: str = 'application/json'):
+    headers = {'Content-Type': ctype} if body is not None else {}
+    try:
+        with hub.request('GET' if body is None else 'POST', path, body, headers, timeout=60, single=True) as r:
+            if path.startswith('/file/'):
+                data = r.read(CALLS_ZIP_MAX + 1)
+                if len(data) > CALLS_ZIP_MAX:
+                    raise HubError('ZIP exceeds 8 MiB')
+                return data
+            return json.loads(r.read().decode('utf-8'))
+    except urllib.error.HTTPError as e:
+        # Error bodies and headers are untrusted and may echo credentials.
+        e.close()
+        raise HubError(f'HTTP {e.code}') from None
+    except (OSError, http.client.HTTPException, ValueError, RecursionError) as e:
+        raise HubError(type(e).__name__) from None
+
+
+def _calls_heading(report: dict) -> str:
+    return (report.get('note') or '').partition('\n')[0].removesuffix('\r')
+
+
+def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
+    try:
+        name, data, version = _pack_calls(paths)
+        title = CALLS_TITLE + time.strftime('%Y-%m', time.gmtime())
+        reports = _calls_request(hub, '/api/state')['reports']
+        rid = min((int(r['id']) for r in reports
+                   if r['author'] == hub.user and _calls_heading(r) == title), default=None)
+        if rid is None:
+            body, ctype = _multipart({'result': 'info', 'note': title + '\n每个附件是一局自动测试的调用记录。',
+                                      'version': version, 'source': 'web'}, [])
+            rid = int(_calls_request(hub, '/api/report', body, ctype)['id'])
+            _calls_request(hub, '/api/report_status', json.dumps({'report_id': rid, 'status': 'closed'}).encode())
+        body, ctype = _multipart({'report_id': str(rid)}, [(name, data)])
+        _calls_request(hub, '/api/report/append', body, ctype)
+        return rid, name
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as e:
+        raise HubError(type(e).__name__) from None
+
+
+def submit_calls(paths: list[str]) -> bool:
+    if not paths:
+        return False
+    try:
+        hub = hub_for_dev()
+        rid, name = push_calls(hub, paths)
+    except SystemExit:
+        reason = 'no EDF6_TESTHUB_AUTH'
+    except HubError as e:
+        reason = ' '.join(str(e).splitlines())
+    except Exception as e:
+        # Optional telemetry must never replace the game's result, even with a broken local configuration.
+        reason = type(e).__name__
+    else:
+        print(f'D3D11 calls: submitted to report #{rid} as {name}')
+        return True
+    directory = ' '.join(os.path.dirname(paths[0]).splitlines()) or '.'
+    print(f'D3D11 calls: not submitted ({reason}); kept at {directory}')
+    return False
+
+
+def _unpack_calls(data: bytes, dest: Path) -> list[str]:
+    # Publish a whole session at once: a partial download must not suppress a later pull.
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f'calls-{os.getpid()}-') as tmp:
+        stage = Path(tmp) / dest.name
+        stage.mkdir()
+        files = []
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = []
+            for item in archive.infolist():
+                match = _CALLS_MEMBER.fullmatch(item.orig_filename)
+                if (not match or match[1] != dest.name or item.file_size > 8 << 20
+                        or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                    continue
+                members.append(item)
+            if sum(item.file_size for item in members) > 64 << 20:
+                raise HubError('uncompressed records exceed 64 MiB')
+            for item in members:
+                with archive.open(item) as stream:
+                    payload = stream.read(item.file_size + 1)
+                if len(payload) != item.file_size:
+                    raise HubError('incomplete call record')
+                with (stage / item.filename).open('xb') as f:
+                    f.write(payload)
+                files.append(str(dest / item.filename))
+        if files:
+            stage.rename(dest)
+        return files
+
+
+def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
+    if month is not None and not _CALLS_MONTH.fullmatch(month):
+        raise HubError('expected --month YYYY-MM')
+    root = Path(out)
+    root.mkdir(parents=True, exist_ok=True)
+    files = []
+    for report in _calls_request(hub, '/api/reports?since=0')['reports']:
+        heading = _calls_heading(report)
+        if not heading.startswith(CALLS_TITLE) or not _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]):
+            continue
+        if month is not None and heading != CALLS_TITLE + month:
+            continue
+        for entry in report['files']:
+            match = _CALLS_ARCHIVE.fullmatch(entry['name'])
+            if not match or (root / match[1]).exists():
+                continue
+            data = _calls_request(hub, f'/file/{int(entry["id"])}')
+            files.extend(_unpack_calls(data, root / match[1]))
+    return files
+
+
+def _push_calls_paths(paths: list[str]) -> int:
+    sessions: dict[str, list[str]] = {}
+    for path in map(Path, paths):
+        for file in sorted(path.rglob('calls-*.json')) if path.is_dir() else [path]:
+            match = _CALLS_MEMBER.fullmatch(file.name)
+            if match:
+                sessions.setdefault(match[1], []).append(str(file))
+            elif file == path:
+                raise HubError('invalid record file')
+    if not sessions:
+        raise HubError('no call records')
+    failed = False
+    for files in sessions.values():
+        if not submit_calls(files):
+            failed = True
+    return int(failed)
+
+
 def _pull(hub: Hub, since: int, out: str) -> None:
     rs = hub.get_json(f'/api/reports?since={since}')['reports']
+    skipped = 0
     for r in rs:
+        if not r.get('machine_id') and _calls_heading(r).startswith(CALLS_TITLE):
+            skipped += 1
+            continue
         d = os.path.join(out, f'report-{r["id"]}')
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, 'report.json'), 'w', encoding='utf-8') as f:
@@ -1260,6 +1456,8 @@ def _pull(hub: Hub, since: int, out: str) -> None:
         print(f'#{r["id"]} {r["result"]} case {r["case_id"]} by {r["author"]} {_clean(r.get("version"))}: {r["note"][:100]!r} -> {d}'
               f'{_origin(r)}')
     print(f'{len(rs)} report(s); next: --since {max([r["id"] for r in rs], default=since)}')
+    if skipped:
+        print(f'skipped {skipped} d3d-calls report(s)')
 
 
 # Players' text, as printed for the developer (and the agent reading the terminal): control characters (ANSI
@@ -1642,6 +1840,12 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('state')
+    calls = sub.add_parser('calls', help='D3D11 call records').add_subparsers(dest='action', required=True)
+    p = calls.add_parser('push', help='submit records by session')
+    p.add_argument('paths', nargs='+', metavar='FILE|DIR')
+    p = calls.add_parser('pull', help='download call records')
+    p.add_argument('--month', metavar='YYYY-MM')
+    p.add_argument('--out', default=os.path.join(os.path.dirname(__file__), '..', 'tmp', 'd3d-calls', 'hub'))
     p = sub.add_parser('pull')
     p.add_argument('--since', type=int, default=0)
     p.add_argument('--out', default=os.path.join(os.path.dirname(__file__), '..', 'tmp', 'testhub'))
@@ -1720,7 +1924,18 @@ def main(argv: list[str]) -> int:
                    help='MB per upload request (1-64, default 64; smaller for a slow uplink)')
     a = ap.parse_args(argv)
     # Players write emoji and the like; a pipe on a Chinese Windows console is GBK and would die on the first one.
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if a.cmd == 'calls':
+        try:
+            if a.action == 'push':
+                return _push_calls_paths(a.paths)
+            files = pull_calls(hub_for_dev(), os.path.normpath(a.out), a.month)
+            print(f'D3D11 calls: {len(files)} new file(s)')
+            return 0
+        except (HubError, OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as e:
+            print(f'D3D11 calls: {e if isinstance(e, HubError) else type(e).__name__}')
+            return 1
     hub = hub_for_dev()
     if a.cmd == 'state':
         _print_state(hub.get_json('/api/state'))

@@ -242,7 +242,17 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 
 `tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。没有安装 ini 时跳过记录。
 
-游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除源文件，不上传。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
+游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除插件目录里的源文件。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
+
+**只想保留本地记录时，给 `drive.py run` 加 `--no-calls-upload`，或设置 `EDF6_D3D_CALLS_UPLOAD=0`。** 这个开关不影响记录模式。默认在游戏退出、临时文件还原且收集到记录后，由驱动使用 `EDF6_TESTHUB_AUTH` 或已保存的测试站账号提交。每局一个 ZIP，只含调用记录 JSON，最多 8 MiB。驱动按 UTC 月份复用自己账号的专用反馈，首次创建时就设为已关闭。每个请求超时 60 秒，不重试。无认证或提交失败时打印一行原因和本地目录，测试返回码不变。提交成功也保留本地文件。
+
+手动补交时指定本局目录或文件，避免重复提交。拉取可省略 `--month` 以获取所有月份，默认保存到 `tmp/d3d-calls/hub/<会话号>/`，已有的会话会跳过。日常 `testhub.py pull` 跳过专用反馈，仍保留同标题的玩家反馈。
+
+```powershell
+python tools/testhub.py calls push tmp/d3d-calls/01dc7a3b5e9f1200
+python tools/testhub.py calls pull --month 2026-12 --out tmp/d3d-calls/hub
+python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
+```
 
 `tools/perfrun.py`、`tools/combined_bench.py` 和 `tools/combat_bench.py` 默认传 `--calls 0`，可显式改为 1 或 2。模式 0 不改写该键，做基线前请确认安装的 ini 没有手动开启记录。结果的 `d3dCalls` 写入启动时请求的模式，记录保存在本次输出目录下的 `d3d-calls/<会话号>/`。`perfrun.py` 的各段共用启动模式，不能用 `--flip` 切换。旧结果缺少该字段时按 0 处理。
 

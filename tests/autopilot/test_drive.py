@@ -197,6 +197,10 @@ class DriverTest(unittest.TestCase):
         queue.start()
         self.addCleanup(queue.stop)
         os.environ.pop('EDF6_D3D_CALLS', None)
+        os.environ.pop('EDF6_D3D_CALLS_UPLOAD', None)
+        upload = patch('testhub.submit_calls', side_effect=AssertionError('unexpected calls submission'))
+        self.submit = upload.start()
+        self.addCleanup(upload.stop)
         self.pid_patch = patch.object(drive, 'game_pids', return_value=[])
         self.pids = self.pid_patch.start()
         self.addCleanup(self.pid_patch.stop)
@@ -688,14 +692,46 @@ class DriverTest(unittest.TestCase):
                 self.pids.return_value = []
 
         output = io.StringIO()
+        out = self.root / 'tmp' / 'd3d-calls'
+
+        def submit(files):
+            self.assertEqual(self.pids.return_value, [])
+            self.assertEqual(ini.read_bytes(), original)
+            self.assertFalse(self.path('.dll').exists())
+            self.assertEqual(files, [str(out / session / record.name)])
+            return False
+
+        self.submit.side_effect = submit
         with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
              patch.object(drive, 'command', command), redirect_stdout(output):
             self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None), 0)
+        self.submit.assert_called_once()
         self.assertEqual(ini.read_bytes(), original)
         self.assertEqual(list(self.plugins.iterdir()), [ini])
-        out = self.root / 'tmp' / 'd3d-calls'
         self.assertEqual((out / session / record.name).read_text(encoding='utf-8'), payload)
         self.assertIn(f'1 files, 1 segments, {out}, vptrLost=1, overflow=3', output.getvalue())
+
+    def test_calls_upload_switch_is_independent(self):
+        (self.plugins / 'EDF6VehicleCrew.ini').write_bytes(b'[VehicleCrew]\n')
+        self.assertIs(drive.run_options(['--no-calls-upload'])[1]['calls_upload'], False)
+
+        def session(*args, **kwargs):
+            args[5][0] = args[6][0] = True
+            return 7
+
+        files = ['calls-abcdef0123456789-00.json']
+        with patch.object(drive, '_session', side_effect=session), \
+             patch.object(drive.records, 'collect', return_value=files) as collect, \
+             patch.object(drive.records, 'summary', return_value='collected'), redirect_stdout(io.StringIO()):
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, calls_upload=False), 7)
+            os.environ['EDF6_D3D_CALLS_UPLOAD'] = '0'
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None), 7)
+            self.assertEqual(collect.call_count, 2)
+            self.submit.assert_not_called()
+            self.submit.side_effect = None
+            self.submit.return_value = False
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, calls_upload=True), 7)
+            self.submit.assert_called_once_with(files)
 
     def test_calls_off_or_missing_ini(self):
         out = str(self.root / 'out')

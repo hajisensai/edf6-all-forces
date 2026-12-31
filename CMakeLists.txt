@@ -1892,6 +1892,8 @@ add_test(NAME online_gate_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_
 add_test(NAME rescue_support_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" rescue_support_guard)
 # The installer's logs send only crash dumps this install wrote (tools/testhub.py dump_matches).
 add_test(NAME testhub_dump_source COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/testhub_dump_source_test.py")
+add_test(NAME testhub_calls COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/testhub_calls_test.py")
+set_tests_properties(testhub_calls PROPERTIES TIMEOUT 170)
 # The rescue's cancel reasons and its takeoff point (pure: src/rescue_logic.h, support_entry.h).
 add_executable(rescue_logic_test tests/rescue_logic_test.cpp)
 target_compile_options(rescue_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)

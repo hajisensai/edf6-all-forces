@@ -70,6 +70,7 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
           --calls 0|1|2    D3D11 calls: off, counts or sampled timing (default EDF6_D3D_CALLS or 1).
                            --ini D3DCalls=N takes precedence. Recording affects frame times.
           --calls-out DIR  collect new records under DIR/<session> after exit (default: repo tmp/d3d-calls)
+          --no-calls-upload  keep records local (also EDF6_D3D_CALLS_UPLOAD=0)
           --audible        the run plays its sound (default: silent, checked at the end); ask the user first
           --normal-priority  the game at normal priority, no higher (default: below normal)
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
@@ -914,24 +915,26 @@ def commit_of(row: str) -> float:
     return float(row.split('commit ')[1].split(' MB')[0])
 
 
-def _collect_calls(directory: str, before: set[str], out: str) -> None:
+def _collect_calls(directory: str, before: set[str], out: str) -> list[str]:
     try:
         if game_pids():
             print('D3D11 calls: game still running, records left in the game directory')
-            return
+            return []
         files = records.collect(directory, before, out)
         if files:
             print(records.summary(files, out))
+            return files
         else:
             print('D3D11 calls: no record (the DLL under test has no D3DCalls, or the attach failed: see the log)')
     except Exception as e:
         print(f'D3D11 calls: collection failed: {e!r}')
+    return []
 
 
 def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None, *,
         extra: tuple[str, ...] = (), loadout: str | None = None, shots: str | None = None,
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
-        calls: int | None = None, calls_out: str | None = None,
+        calls: int | None = None, calls_out: str | None = None, calls_upload: bool | None = None,
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
         probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
@@ -974,7 +977,12 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
                       gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
     finally:
         if mode:
-            _collect_calls(directory, before, calls_out or os.path.join(ROOT, 'tmp', 'd3d-calls'))
+            files = _collect_calls(directory, before, calls_out or os.path.join(ROOT, 'tmp', 'd3d-calls'))
+            if calls_upload is None:
+                calls_upload = os.environ.get('EDF6_D3D_CALLS_UPLOAD') != '0'
+            if files and put_back[0] and calls_upload:
+                import testhub
+                testhub.submit_calls(files)
     return rc if put_back[0] and silent[0] else rc or 1
 
 
@@ -1319,6 +1327,10 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
+        if argv[i] == '--no-calls-upload':
+            options['calls_upload'] = False
+            i += 1
+            continue
         if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot'):
             if argv[i] != '--cycle-reboot':
                 options[argv[i][2:].replace('-', '_')] = True
