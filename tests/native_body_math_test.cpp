@@ -1175,7 +1175,11 @@ void __fastcall CaptureDraw(unsigned char*,void* ctx,unsigned pass,void*) {
 }
 
 bool BillboardCases() {
-    // Run last on the private mapping: neither original entry can run without a live GPU context.
+    // Restore these entries afterwards so the empty-group cases can run the
+    // real billboard loop with only GPU operations replaced.
+    unsigned char compute[14],dispatch[15];
+    std::memcpy(compute,image+kBillboardCsFn,sizeof compute);
+    std::memcpy(dispatch,image+kBillboardDrawFn,sizeof dispatch);
     void* unused=nullptr;
     if(!edf::DetourEntry(image+kBillboardCsFn,image+kBillboardCsFn,14,reinterpret_cast<void*>(&CaptureCompute),&unused) ||
        !edf::DetourEntry(image+kBillboardDrawFn,image+kBillboardDrawFn,15,reinterpret_cast<void*>(&CaptureDraw),&unused))
@@ -1204,7 +1208,151 @@ bool BillboardCases() {
                SceneCheck(expectCompute ? calls.groups==nonempty : calls.groups.empty());
     };
     return check(0,false,false) && check(1,false,false) && check(2,false,true) && check(3,false,true) &&
-           check(0,true,true) && check(2,true,true) && check(0,false,false);
+           check(0,true,true) && check(2,true,true) && check(0,false,false) &&
+           edf::PatchCode(image+kBillboardCsFn,image+kBillboardCsFn,compute,sizeof compute) &&
+           edf::PatchCode(image+kBillboardDrawFn,image+kBillboardDrawFn,dispatch,sizeof dispatch);
+}
+
+struct Plants {
+    unsigned char renderer[0x140]{},leaves[3*0xA8]{},cards[3*0xA0]{};
+    unsigned char records[4][8*0x30]{},material[0x88]{},context[0x20]{},view[0x28]{};
+    unsigned leafComputes=0,cardComputes=0,leafDraws=0,cardDraws=0,leafCount=0,cardCount=0,grass=0;
+    bool valid=true;
+    Plants() {
+        edf::Put(renderer,0x90,image+0x178FB78);
+        edf::Put(renderer,0xE0,image+0x178FBA0);
+        edf::Put(renderer,0x90+0x18,leaves);
+        edf::Put(renderer,0xE0+0x18,cards);
+        for(unsigned i:{0u,1u}) {
+            edf::Put(renderer,0x90+i*0x50+0x28,std::uint64_t{3});
+            for(unsigned j:{0u,2u}) {
+                auto* const group=i ? cards+j*0xA0 : leaves+j*0xA8;
+                edf::Put(group,8,material);
+                edf::Put(group,0x28,records[i*2+j/2]);
+                edf::Put(group,0x30,std::uint64_t{8});
+            }
+        }
+    }
+};
+Plants* plants=nullptr;
+
+// Actual native appends, with enough reserved storage to avoid the game's heap.
+void __fastcall AppendCard(unsigned char* tree,void*,unsigned pass,void* view) {
+    plants->valid&=pass==0 && view==plants->view;
+    using Append=void*(__fastcall*)(void*,unsigned);
+    reinterpret_cast<Append>(image+0x16B8D0)(plants->renderer+0xE0,edf::At<unsigned>(tree,0x58));
+}
+void __fastcall AppendLeaves(void* tree,unsigned lod,float fraction,void* bounds) {
+    plants->valid&=!bounds && (lod==0 || (lod==1 && fraction==0.5f));
+    using Append=void*(__fastcall*)(void*,unsigned,unsigned);
+    reinterpret_cast<Append>(image+0x16B950)(plants->renderer+0x90,edf::At<unsigned>(tree,0x58),3);
+}
+void __fastcall IgnoreTrunk(void*,void*,unsigned,void*,float) {}
+void __fastcall GrassPass(unsigned char*,void*,unsigned pass,void*) {
+    if(!pass)++plants->grass;
+}
+void __fastcall LeafCompute(unsigned char* group,void* ctx,void* view) {
+    plants->valid&=view==plants->view && ctx==plants->context && edf::At<std::uint64_t>(group,0x38)==1;
+    ++plants->leafComputes;
+    edf::Put(group,0xA0,edf::At<unsigned>(group,0x40));
+}
+void __fastcall CardCompute(unsigned char* group,void* ctx,void* view) {
+    plants->valid&=view==plants->view && ctx==plants->context && edf::At<std::uint64_t>(group,0x38)==1;
+    ++plants->cardComputes;
+    edf::Put(group,0x98,edf::At<unsigned>(group,0x38));
+}
+void __fastcall IgnoreMaterial(void*,void*,void*,void*) {}
+void __fastcall LeafDraw(void*,void*,void*,void*,unsigned count) {
+    ++plants->leafDraws;
+    plants->leafCount+=count;
+}
+void __fastcall CardDraw(void*,void*,void*,void*,unsigned count) {
+    ++plants->cardDraws;
+    plants->cardCount+=count;
+}
+
+bool TreePipelineCases() {
+    // Exercise both stock tree functions, 16CA90 and both stock draw loops.
+    // Skip D3D state setup and intercept the final material and draw calls.
+    auto jump=[](unsigned site,unsigned size,void* target) {
+        return edf::RedirectToThunk(image+site,image+site,size,target,edf::Branch::kJump);
+    };
+    auto stub=[&](unsigned site,unsigned size,void* target) {
+        auto* const thunk=edf::AllocateNearThunk(image+site,target);
+        return thunk && jump(site,size,thunk);
+    };
+    if(!jump(0x16CB40,9,image+0x16CBD9) || !jump(0x16C8C0,9,image+0x16C959) ||
+       !stub(0x178010,5,reinterpret_cast<void*>(&AppendLeaves)) ||
+       !stub(0x167620,9,reinterpret_cast<void*>(&GrassPass)) ||
+       !stub(0x16B370,5,reinterpret_cast<void*>(&LeafCompute)) ||
+       !stub(0x16AE40,5,reinterpret_cast<void*>(&CardCompute)) ||
+       !InstallSceneCall(0x16CC5F,0x15C5B0,reinterpret_cast<void*>(&IgnoreMaterial)) ||
+       !InstallSceneCall(0x16C9EE,0x15C5B0,reinterpret_cast<void*>(&IgnoreMaterial)) ||
+       !InstallSceneCall(0x16CCA7,0x15ECC0,reinterpret_cast<void*>(&LeafDraw)) ||
+       !InstallSceneCall(0x16CA36,0x15EF90,reinterpret_cast<void*>(&CardDraw)))return false;
+    unsigned char manager[0x40]{},utility[0xB0]{},camera[0x40]{},transform[0x40]{};
+    edf::Put(manager,0x38,utility);
+    edf::Put(utility,0xA8,utility);
+    const auto saved=edf::At<void*>(image,0x20B2990);
+    edf::Put(image,0x20B2990,manager);
+    void* table[9]{};
+    table[6]=reinterpret_cast<void*>(&AppendCard);
+    table[8]=reinterpret_cast<void*>(&IgnoreTrunk);
+    const auto pass=[&](unsigned number,bool draw) {
+        unsigned char tree[0x80]{};
+        edf::Put(tree,0,table);
+        edf::Put(tree,0x10,transform);
+        edf::Put(tree,0x18,1.0f);
+        edf::Put(tree,0x1C,7.0f);
+        edf::Put(tree,0x20,100.0f);
+        edf::Put(tree,0x28,tree);
+        edf::Put(plants->view,0x10,camera);
+        edf::Put(plants->view,0x18,1.0f);
+        for(unsigned i:{0u,2u}) {
+            edf::Put(tree,0x58,i);
+            edf::Put(transform,0x30,4.0f);
+            reinterpret_cast<BillboardDrawFn>(image+(i ? 0x17A170 : 0x17A020))(tree,plants->context,number,plants->view);
+            edf::Put(transform,0x30,i ? 2.0f : 0.0f);
+            reinterpret_cast<BillboardDrawFn>(image+0x17A020)(tree,plants->context,number,plants->view);
+        }
+        edf::At<BillboardDrawFn>(image,0x178CED0)(tree,plants->context,number,plants->view);
+        if(draw)reinterpret_cast<BillboardDrawFn>(image+0x16CA90)(plants->renderer,plants->context,number,plants->view);
+    };
+    for(int mode:{0,2,0,1,3,2}) {
+        Plants sample;
+        plants=&sample;
+        unsigned char commander[0x100]{};
+        testConfig.sceneOcclusion=mode;
+        scenedraw::NoteViewEdge(camera,commander,true);
+        testConfig.sceneOcclusion=mode>=2 ? 0 : 2;
+        if(mode!=3) {
+            if(!scenedraw::SkipCommand(commander,4))pass(0,true);
+            else if(!SceneCheck(scenedraw::SkipCommand(commander,4)))return false;
+        }
+        if(!SceneCheck(sample.leafComputes==(mode>=2 ? 0u : 2u) && !sample.cardComputes))return false;
+        if(!SceneCheck(!scenedraw::SkipCommand(commander,1)))return false;
+        pass(1,true);
+        if(!SceneCheck(sample.valid && sample.leafComputes==2 && sample.cardComputes==2 && sample.grass==1) ||
+           !SceneCheck(sample.leafDraws==(mode>=2 ? 2u : 4u) && sample.leafCount==sample.leafDraws*3 &&
+                       sample.cardDraws==2 && sample.cardCount==2))return false;
+        scenedraw::SkipCommand(commander,1);
+        pass(1,false);
+        scenedraw::NoteViewEdge(camera,commander,false);
+        for(unsigned i:{0u,1u,2u}) {
+            const unsigned expected=i==1 ? 0 : 1;
+            if(!SceneCheck(edf::At<std::uint64_t>(sample.leaves,i*0xA8+0x38)==expected &&
+                           edf::At<std::uint64_t>(sample.cards,i*0xA0+0x38)==expected && sample.grass==1))return false;
+        }
+    }
+    Plants shadow;
+    plants=&shadow;
+    pass(3,true);
+    const bool ok=SceneCheck(shadow.valid && shadow.leafComputes==2 && shadow.leafDraws==2 &&
+                             !shadow.cardComputes && !shadow.cardDraws && !shadow.grass);
+    plants=nullptr;
+    edf::Put(image,0x20B2990,saved);
+    testConfig.sceneOcclusion=0;
+    return ok;
 }
 
 bool PropMapAndFastPathsCases() {
@@ -1342,7 +1490,7 @@ int main(int argc,char** argv) {
         std::puts("FAIL: bullet collector / cling property fast path mismatch");
         return 1;
     }
-    if(!CameraPropertyCases() || !PrepassCases() || !BillboardCases()) {
+    if(!CameraPropertyCases() || !PrepassCases() || !BillboardCases() || !TreePipelineCases()) {
         std::puts("FAIL: camera properties, prepass or billboard dispatch mismatch");
         return 1;
     }
