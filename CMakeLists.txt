@@ -285,7 +285,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/native_bone_update.cpp src/native_bon
 target_sources(EDF6VehicleCrew PRIVATE src/native_body_math.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/target_grid.cpp)
 set_source_files_properties(src/bullet_expand_cull_avx.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
-target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp src/bullet_expand_cull_avx.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/bullet_step.cpp src/bullet_expand_cull.cpp src/bullet_expand_cull_avx.cpp)
 # Pump-action tube shotguns: shell-by-shell interruptible reload (src/pump_reload.cpp, src/pump_reload_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/pump_reload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/particle_throttle.cpp)

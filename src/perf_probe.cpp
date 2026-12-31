@@ -31,6 +31,7 @@
 #include "scene_pool.h"
 #include "havok_mt.h"
 #include "bullet_expand_cull.h"
+#include "bullet_step.h"
 #include "particle_throttle.h"
 #include "perf_hud.h"
 #include "frame_pacing.h"
@@ -1837,6 +1838,7 @@ void Report(unsigned frames) noexcept {
     ReportObjectUpdateMT(frames);
     ReportScenePool(frames);
     ReportBulletExpandCull(frames);
+    ReportBulletStep(frames);
     ReportParticleThrottle(frames);
     for(auto& graphs:havokGraphs)graphs={};
     presentInbox.Drain(presentWindow,latency.get(),presentHz);

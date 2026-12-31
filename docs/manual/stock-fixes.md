@@ -26,6 +26,11 @@
 `HAVOKMT world tasks so far: … overlapping, at most N at once`，出现重叠会立刻记一行 `OVERLAPPED`。
 `src/havok_mt.cpp`，逆向与审计见 `docs/re/havok-mt-re.md`（静态分析、离线检查、unicorn 模拟与实测数据，§13）。
 
+## 子弹扫掠（BulletStepMT）
+
+默认开启（`BulletStepMT=1`）。物理多核可用时，连续的普通子弹可以分给 Havok 工作线程查找可能碰到的物体。
+伤害仍在游戏主线程上按原顺序结算。在 ini 里写 `BulletStepMT=0` 可让主线程独自扫掠，从下一段子弹起生效。
+
 ## 帧节奏与显示延迟（默认开启）
 
 插件把游戏本体的三处空转等待换成真等待（窗口线程、帧步进的 `Sleep(1)`、游戏线程等渲染线程的栅栏），帧时间不再被系统时钟取整，

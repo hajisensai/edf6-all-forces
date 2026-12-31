@@ -1,10 +1,10 @@
 // The bullets' broadphase group expansion cut to the parts the sweep can reach (docs/re/bullet-expand-cull-re.md).
-// Stock: a bullet's sweep (xgs World::CastShape 0x11A70B0 from the bullet step's three move types) hands each body
+// Stock: a bullet's sweep (xgs World::CastShape 0x11A70B0 from the bullet step) hands each body
 // the broadphase overlaps to the collector's addBody 0x109DA0; a body of a group (an enemy's parts) puts every active
 // part of the group in the collector's list (core+0x818), whether the sweep goes near the part or not. That list is
 // filtered into the ray's (0x8C8) and the step-3 sphere's (0x8D8) lists, each part fetched, a command built and the
 // narrowphase run against it: a bullet through a swarm pays for thousands of parts it cannot touch.
-// The cave at the walk (0x109F6F) appends, inside one of the three bullet casts and with no filter functor, only the
+// The cave at the walk (0x109F6F) appends, inside a barrier or batched bullet cast and with no filter functor, only the
 // parts whose world box (the shape's calcAabb in the body's transform, once a body a step: the batch step 0x237CF0's
 // call bumps the cache's generation) touches the segment swept by max |extent| + kMargin: the ray and the sphere lie
 // in it, so a part out of it gives no hit; the list keeps the others in stock's order. A group that would put parts
