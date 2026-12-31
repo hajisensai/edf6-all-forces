@@ -3176,6 +3176,9 @@ struct Pilot {
 Pilot pilots[4];
 // The room's origin moved: where each was last frame, and where it is to be, move with it.
 OriginShiftHook originShift([](const float* off) noexcept {
+    // StreamWorldTick and the shift probe run between walks on the game thread.
+    // The native step can stay the same. Recollect even the raw aim points next time.
+    for(auto& side:stepPoints)side.Invalidate();
     for(Pilot& p:pilots)AddOffset(p.prev,off);
     for(Heli& h:helis) {
         for(float* p:{h.prev,h.pos,h.hold,h.extendTo,h.tgtPrev,h.pPrev,h.post,h.orbitCentre,h.ownPost,h.ownHold,h.ferryAt})AddOffset(p,off);

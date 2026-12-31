@@ -9,6 +9,7 @@ from contextlib import closing
 import csv
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -154,7 +155,7 @@ def read_segment(stream, name, source):
         require(len(raw) <= LIMIT, "文件超过 8 MiB")
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
         validate(data, FILE_NAME.fullmatch(name))
-        return data
+        return data, hashlib.sha256(raw).digest(), source
     except (KeyError, ValueError, OverflowError, RecursionError) as exc:
         raise ValueError(f"{source}：{exc}") from exc
 
@@ -176,22 +177,27 @@ def files(path):
                 if item.file_size > LIMIT or total > 8 * LIMIT:
                     raise ValueError(f"{name}：ZIP 成员超过 8 MiB 或累计超过 64 MiB")
                 with archive.open(item) as stream:
-                    yield read_segment(stream, name, item.filename)
+                    yield read_segment(stream, name, f"{path}!{item.filename}")
     else:
         require(FILE_NAME.fullmatch(path.name), "文件名")
         with path.open("rb") as stream:
-            yield read_segment(stream, path.name, path.name)
+            yield read_segment(stream, path.name, str(path))
 
 
 def segments(paths):
     selected = {}
+    origins = {}
     for path in paths:
         try:
-            for data in files(path):
+            for data, digest, source in files(path):
                 key = data["session"], data["segment"]
-                old = selected.get(key)
-                if old is None or (data["final"], data["frames"]) > (old["final"], old["frames"]):
-                    selected[key] = data
+                if key in origins:
+                    previous, first = origins[key]
+                    if digest != previous:
+                        raise ValueError(f"分段冲突 {key[0]}-{key[1]:02d}：{first} 与 {source}")
+                    continue
+                origins[key] = digest, source
+                selected[key] = data
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as exc:
             raise ValueError(f"{path}：{exc}") from exc
     if not selected:
@@ -467,8 +473,11 @@ def surface_methods():
         return {tuple(entry) for entry in entries if entry}
 
 
+UNKNOWN_MODULE = "未知模块"
+
+
 class Summary:
-    def __init__(self, data, index, symbols):
+    def __init__(self, data, index, symbols, *, comparing=False):
         self.files = 0
         self.frames = sum(d["frames"] for d in data)
         self.versions = sorted({f'{d["plugin"]} ({d["build"]})' for d in data})
@@ -488,12 +497,18 @@ class Summary:
         self.outside = defaultdict(set)
         self.deferred = 0
         surface = surface_methods()
+        # other-N is assigned in load order and has meaning only within one session.
+        group_unknown = comparing or len({d["session"] for d in data}) > 1
         for segment in data:
+            modules = segment["modules"]
+            if group_unknown:
+                modules = [(UNKNOWN_MODULE if re.fullmatch(r"other-[0-9]+\.dll", name, re.I) else name, stamp)
+                           for name, stamp in modules]
             if segment["health"]["presentHook"] and not segment["frames"]:
                 # Loading cut short by the exit: no frame to average over, but a call there is still a call.
                 self.idle += 1
                 for row in segment["rows"]:
-                    for role in set(origin(index, symbols, segment["modules"], row).roles()):
+                    for role in set(origin(index, symbols, modules, row).roles()):
                         if isinstance(role, int):
                             self.roles[role][f"{row[1]}.{row[2]}"] += row[7]
                 continue
@@ -506,7 +521,7 @@ class Summary:
             for row in segment["rows"]:
                 if not row[7]:
                     continue
-                who = origin(index, symbols, segment["modules"], row)
+                who = origin(index, symbols, modules, row)
                 method = f"{row[1]}.{row[2]}"
                 for role in set(who.roles()):
                     if isinstance(role, int):
@@ -519,8 +534,8 @@ class Summary:
                 self.hidden |= who.hidden
                 if who.module != EDF:
                     self.foreign.add((who.wrapper, SLOTS[row[1], row[2]]))
-                if who.module == "anonymous":
-                    self.uncertain.add("未知模块")
+                if who.module in ("anonymous", UNKNOWN_MODULE):
+                    self.uncertain.add(UNKNOWN_MODULE)
                 key = who.module, who.function
                 stats = self.functions[key]
                 stats.add(row, segment["tscHz"])
@@ -666,7 +681,8 @@ def compare(args, index, a, b, comparable):
     for key in keys:
         left, right = a.functions.get(key, Stats()), b.functions.get(key, Stats())
         name = describe(index, key)
-        delta = right.count / b.frames - left.count / a.frames if a.frames and b.frames else None
+        matched = key[0] != UNKNOWN_MODULE
+        delta = right.count / b.frames - left.count / a.frames if matched and a.frames and b.frames else None
         row = [*name, rate(left.count, a.frames), rate(right.count, b.frames),
                f"{delta:.6f}" if delta is not None else "—"]
         if timing:
@@ -677,7 +693,9 @@ def compare(args, index, a, b, comparable):
                     diff += "~"
             row.extend([left.time(a.frames), right.time(b.frames), diff])
         side = "只在 A" if not right.count else "只在 B" if not left.count else ""
-        if side:
+        if not matched:
+            side = "按会话匿名，无法匹配"
+        elif side:
             only[side].append(" ".join(name).strip())
         rows.append([*row, side, left.flags(), right.flags()])
     output(args.csv, columns + ["范围", "A 标记", "B 标记"], rows, args.top)
@@ -740,7 +758,8 @@ def run(args, index):
 
     require(args.top > 0, "--top")
     inputs = [("", args.files)] if args.command == "report" else [("A ", args.a), ("B ", args.b)]
-    groups = [(prefix, Summary(chosen(segments(paths), args), index, symbols)) for prefix, paths in inputs]
+    groups = [(prefix, Summary(chosen(segments(paths), args), index, symbols, comparing=args.command == "compare"))
+              for prefix, paths in inputs]
     comparable = len(groups) == 1 or (groups[0][1].modes == groups[1][1].modes and len(groups[0][1].modes) == 1)
     problems = [prefix + problem for prefix, group in groups for problem in sorted(group.problems)]
     if problems:

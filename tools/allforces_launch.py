@@ -136,16 +136,35 @@ def _read_state(state_path: str) -> dict | None:
 
 
 def _restore_ini(ini_path: str, state: dict) -> None:
-    if state.get('ini_existed'):
-        raw_b64 = state.get('ini_raw_b64')
-        if isinstance(raw_b64, str):
-            modfiles.atomic_write(ini_path, base64.b64decode(raw_b64.encode('ascii')))
-    else:
-        if os.path.isfile(ini_path):
-            try:
+    expected = state.get('ini_written_sha256')
+    raw = base64.b64decode(state['ini_raw_b64']) if state.get('ini_existed') else None
+    current = modfiles.read(ini_path)
+    if expected is None or (current is not None and modfiles.sha256(current) == expected):
+        if raw is None:
+            if current is not None:
                 os.remove(ini_path)
-            except OSError:
-                pass
+            return
+        try:
+            modfiles.atomic_write(ini_path, raw, expect=expected)
+            return
+        except modfiles.ChangedMeanwhile:
+            pass  # The editor saved during staging. Preserve both versions below.
+
+    saved = None
+    if raw is not None:
+        base = ini_path + '.before-allforces'
+        saved = base
+        number = 0
+        while True:
+            try:
+                stream = open(saved, 'xb')
+                break
+            except FileExistsError:
+                number += 1
+                saved = f'{base}.{number}'
+        with stream:
+            stream.write(raw)
+    print(f'{ini_path} changed during mount, left untouched' + (f', original saved at {saved}' if saved else ''))
 
 
 def _rename_profile(source: str, target: str) -> None:
@@ -235,6 +254,9 @@ def mount(game: str, *, for_game: bool = False) -> None:
         'ini_raw_b64': base64.b64encode(ini_raw).decode('ascii') if ini_existed else '',
         'pid': os.getpid(),
     }
+    if for_game:
+        enabled = _enable_modloader_ini(ini_raw.decode('utf-8', 'replace')).encode('utf-8')
+        state['ini_written_sha256'] = modfiles.sha256(enabled)
     modfiles.atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode('utf-8'))
 
     try:
@@ -246,8 +268,7 @@ def mount(game: str, *, for_game: bool = False) -> None:
             else:
                 os.makedirs(mods, exist_ok=True)
         if for_game:
-            text = ini_raw.decode('utf-8', 'replace') if ini_existed else ''
-            modfiles.atomic_write(ini_path, _enable_modloader_ini(text).encode('utf-8'))
+            modfiles.atomic_write(ini_path, enabled)
     except Exception:
         unmount(game)
         raise

@@ -1,5 +1,6 @@
 #include "../render_transfer11.h"
 #include "gpufx_rays.h"
+#include "../plugin_log.h"
 #include "../render_coverage.h"
 #include "gpufx_rays_pages.h"
 #include "gpufx_rays_actors.h"
@@ -157,19 +158,73 @@ struct Bridge::Impl {
     const char* failure=nullptr;
     HRESULT reason=S_OK;
     bool packed=false,valid=false;
-    ~Impl() {
-        // The host owns the immediate context. Its completion fence also
-        // protects the cross-device resource lifetimes at a mission change.
-        if(serial && fence && fence->GetCompletedValue()<serial &&
-           (!graphics || SUCCEEDED(graphics->GetDeviceRemovedReason())) &&
-           (!device || SUCCEEDED(device->GetDeviceRemovedReason()))) {
-            if(context)crew::coverage::Host11(crew::coverage::HostStage::rays,context).Flush();
-            HANDLE done=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-            if(done) {
-                if(SUCCEEDED(fence->SetEventOnCompletion(serial,done)))WaitForSingleObject(done,2500);
-                CloseHandle(done);
+    // Intrusive ownership: retirement must work even on allocation failure.
+    // No static destructor may release live GPU work under the loader lock.
+    Impl* retiredNext=nullptr;
+    inline static Impl* retired=nullptr; // render thread only
+    inline static unsigned pendingCount=0;
+    // Cancelled startup jobs can finish on a worker. Only failed warmups
+    // with outstanding GPU work need a handoff to the render thread.
+    inline static std::atomic<Impl*> abandoned{nullptr};
+    ComPtr<ID3D12Resource> failedWarmup;
+    HANDLE completion=nullptr;
+#ifdef EDF6_RAYS_TEST
+    const bool* removedForTest=nullptr;
+#endif
+    UINT64 Completed() const noexcept {return fence ? fence->GetCompletedValue() : 0;}
+    bool Idle() const noexcept {
+#ifdef EDF6_RAYS_TEST
+        if(removedForTest && *removedForTest)return true;
+#endif
+        // Loss of the host DX11 context alone cannot stop the private DXR queue.
+        if(device && FAILED(device->GetDeviceRemovedReason()))return true;
+        for(const auto& slot:slots)if(slot.unsignalled)return false;
+        const auto done=Completed();
+        return done!=UINT64_MAX && done>=serial;
+    }
+    void Drain() noexcept {
+        if(Idle())return;
+        if(context)crew::coverage::Host11(crew::coverage::HostStage::rays,context).Flush();
+        // There is no completion event for an unsuccessful Signal. Wait
+        // only for the last signalled submission, then recheck the whole state.
+        auto target=serial;
+        for(const auto& slot:slots)if(slot.unsignalled && target){--target;break;}
+        if(fence && Completed()<target) {
+            if(!completion)completion=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+            if(completion && SUCCEEDED(fence->SetEventOnCompletion(target,completion)))
+                WaitForSingleObject(completion,2500);
+        }
+    }
+    static void Retire(std::unique_ptr<Impl> state) noexcept {
+        if(!state)return;
+        state->Drain();
+        if(state->Idle())return;
+        state->retiredNext=retired;
+        retired=state.release();
+        ++pendingCount;
+#ifdef EDF6VehicleCrew_EXPORTS
+        Log("GPUFX DXR retired pending=%u serial=%llu done=%llu",pendingCount,retired->serial,retired->Completed());
+#endif
+    }
+    static void Collect() noexcept {
+        if(abandoned.load(std::memory_order_acquire)) {
+            auto* job=abandoned.exchange(nullptr,std::memory_order_acquire);
+            while(job) {
+                auto* following=job->retiredNext;
+                Retire(std::unique_ptr<Impl>(job));
+                job=following;
             }
         }
+        for(auto** link=&retired;*link;) {
+            auto* entry=*link;
+            if(!entry->Idle()){link=&entry->retiredNext;continue;}
+            *link=entry->retiredNext;
+            --pendingCount;
+            delete entry;
+        }
+    }
+    ~Impl() {
+        if(completion)CloseHandle(completion);
         const D3D12_RANGE none{};
         for(auto& s:slots)if(s.mapped && s.source) {
             s.source->Unmap(0,&none);
@@ -473,8 +528,16 @@ struct Bridge::Impl {
         queue->ExecuteCommandLists(1,commands);
         // Only the private worker waits. This queue has no outside dependency.
         stage.store("warmup fence",std::memory_order_relaxed);
-        if(!Ok(queue->Signal(done.Get(),1),"DXR warmup signal") ||
-           !Ok(done->SetEventOnCompletion(1,nullptr),"DXR warmup completion"))return false;
+        const bool signalled=Ok(queue->Signal(done.Get(),1),"DXR warmup signal");
+        if(!signalled || !Ok(done->SetEventOnCompletion(1,nullptr),"DXR warmup completion")) {
+            // The worker never publishes this queue for rendering. Keep its
+            // private upload and completion evidence until retirement too.
+            failedWarmup=std::move(warmupInput);
+            fence=std::move(done);
+            slots[0].unsignalled=!signalled;
+            serial=1;
+            return false;
+        }
         hullVertices.Reset(); // private queue finished the immutable build
         return Ok(device->GetDeviceRemovedReason(),"DXR device lost during warmup");
     }
@@ -844,10 +907,11 @@ struct Bridge::Impl {
         // Mesh reconstruction and inline ray queries. BLAS builds and
         // the private pipeline warmup are not workload dispatches.
         crew::coverage::Count(crew::coverage::Channel::ray_dispatch,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra12,2);
+        ++serial; // ExecuteCommandLists already transferred ownership to the GPU.
         s.unsignalled=true;
-        if(!Ok(queue->Signal(fence.Get(),serial+1),"DXR signal"))return false;
+        if(!Ok(queue->Signal(fence.Get(),serial),"DXR signal"))return false;
         s.unsignalled=false;
-        s.complete=++serial;
+        s.complete=serial;
         s.receipt.Submit(snapshot,pages.info.triangles,s.complete,pages.info.addedTriangles);
         if(snapshot && snapshot->layer && snapshot->layer->extra) {
             snapshot->placedExtra.count.store(pages.info.addedInstances,std::memory_order_relaxed);
@@ -888,6 +952,13 @@ struct Bridge::Pending {
         ComPtr<IDXGIAdapter> adapter;
         std::unique_ptr<Impl> result;
         HMODULE module=nullptr;
+        ~Job() {
+            if(!result || !result->failedWarmup || result->Idle())return;
+            auto* entry=result.release();
+            entry->retiredNext=Impl::abandoned.load(std::memory_order_relaxed);
+            while(!Impl::abandoned.compare_exchange_weak(entry->retiredNext,entry,std::memory_order_release,
+                                                         std::memory_order_relaxed)) {}
+        }
         void Release() noexcept {
             if(refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete this;
         }
@@ -951,16 +1022,17 @@ Bridge::Bridge() noexcept=default;
 Bridge::~Bridge() noexcept {
     if(moduleDetaching.load(std::memory_order_acquire)) {
         (void)pending_.release();(void)state_.release();
-    }
+    } else Reset();
 }
 void Bridge::CancelStartup() noexcept {
     pending_.reset();
 #ifdef EDF6_DXR
-    if(state_ && state_->reason==S_FALSE)state_.reset();
+    if(state_ && state_->reason==S_FALSE)Impl::Retire(std::move(state_));
 #endif
 }
 void Bridge::RetireScene(bool changed) noexcept {
 #ifdef EDF6_DXR
+    Impl::Collect();
     if(changed) {
         CancelStartup();
         if(state_)state_->EndScene();
@@ -971,7 +1043,26 @@ void Bridge::RetireScene(bool changed) noexcept {
     (void)changed;
 #endif
 }
-void Bridge::Reset() noexcept {pending_.reset();state_.reset();}
+void Bridge::Reset() noexcept {
+    pending_.reset();
+#ifdef EDF6_DXR
+    Impl::Retire(std::move(state_));
+#else
+    state_.reset();
+#endif
+}
+#ifdef EDF6_RAYS_TEST
+bool Bridge::InjectRetirement(ID3D12Fence** control,bool unsignalled,const bool* removed) noexcept {
+    if(!state_ || state_->serial!=1 || !state_->context)return false;
+    state_->Drain();
+    if(!state_->Idle())return false;
+    if(FAILED(state_->device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(control))))return false;
+    state_->fence=*control;
+    state_->slots[0].unsignalled=unsignalled;
+    state_->removedForTest=removed;
+    return true;
+}
+#endif
 StartupInfo Bridge::Startup() const noexcept {
     StartupInfo info{};
 #ifdef EDF6_DXR
@@ -994,6 +1085,7 @@ bool Bridge::SharesPipelines(const Bridge& other) const noexcept {
 }
 ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
 #ifdef EDF6_DXR
+    Impl::Collect();
     if(!c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return nullptr;
     if((pending_ && pending_->context.Get()!=c) ||
        (state_ && state_->context && state_->context.Get()!=c))Reset();

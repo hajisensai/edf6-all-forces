@@ -970,7 +970,8 @@
     "plugin-core",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -6500,6 +6501,15 @@
     "tests/test_heli_setup.py",
     "tools/terrain_check.py"
    ]
+  },
+  "heli_shield_gate_native": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "heli_yaw_native": {
    "labels": [
@@ -14417,19 +14427,31 @@
    ],
    "scripts": []
   },
-  "vm_prune": {
+  "vm_slot": {
    "labels": [
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/vm_prune_test.py"
+    "tests/vm_slot_test.py",
+    "tools/remote_check.py"
    ]
   },
   "voxel_bake": {

@@ -242,6 +242,7 @@ struct StepPoints {
     std::vector<float> gridCoords;
     npc::grid::Grid grid;
 
+    void Invalidate() noexcept { ok=packed=watched=gridded=false; }
     void EnsurePacked() {
         if(!packed && ok){Pack(points,blocks);packed=true;}
     }
@@ -308,7 +309,7 @@ struct StepPoints {
     }
     template<class Read> void Refresh(const void* world,std::uint32_t step,std::uint32_t epoch,Read&& read) noexcept {
         if(ok && scene==world && count==step && mission==epoch)return;
-        ok=packed=watched=gridded=false;
+        Invalidate();
         gridPad=0.0f;
         points.clear();
         if(!world || !read(points)){points.clear();return;}

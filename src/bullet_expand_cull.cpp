@@ -21,6 +21,7 @@
 #include <cwchar>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <vector>
 
 namespace crew {
@@ -116,12 +117,18 @@ struct Thread {
     unsigned verifyRng=0x9E3779B9u;
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
-    FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
     std::vector<FlatNode> scratchRecs;
+    std::unique_ptr<FlatGroup[]> flats;   // kFlatSlots copies, direct-mapped by the group; null: walk the list
     explicit Thread(BoxEntry* storage) noexcept : cache(storage) {}
 };
 constexpr unsigned kFlatBits=13,kFlatSlots=1u<<kFlatBits;
+// Only this thread ever sees its Thread. Keep the trivial, borrowed pointer on the walk's hot path.
 thread_local Thread* self=nullptr;
+struct ThreadOwner {
+    void* storage;
+    Thread* thread;
+    ~ThreadOwner() noexcept;
+};
 
 Thread* Self() noexcept {
     if(self)return self;
@@ -129,9 +136,9 @@ Thread* Self() noexcept {
     if(!storage)return nullptr;
     Thread* const t=new(std::nothrow) Thread(static_cast<BoxEntry*>(storage));
     if(!t){VirtualFree(storage,0,MEM_RELEASE);return nullptr;}
-    t->flats=new(std::nothrow) FlatGroup[kFlatSlots];
-    try { t->scratchRecs.reserve(64); } catch(...) {}
-    return self=t;
+    t->flats.reset(new(std::nothrow) FlatGroup[kFlatSlots]);
+    thread_local ThreadOwner owner{storage,t};
+    return self=owner.thread;
 }
 
 struct Totals {
@@ -163,6 +170,16 @@ void Flush(Stats& s) noexcept {
     add(totals.rewritten,s.rewritten);
     if(s.unreadMask)totals.unreadMask.fetch_or(s.unreadMask,std::memory_order_relaxed);
     s=Stats{};
+}
+
+// TLS detach runs under the loader lock. No logging, waits, configuration or game pointers.
+// Flush only touches lock-free counters. Rows flushed by Work have already been zeroed.
+static_assert(std::is_trivially_destructible_v<Totals>);
+ThreadOwner::~ThreadOwner() noexcept {
+    self=nullptr;
+    Flush(thread->stats);
+    delete thread;   // flats (including each aligned buffer) first, then scratch and samples
+    VirtualFree(storage,0,MEM_RELEASE);
 }
 
 bool NativeCodeMatches(const Fingerprint& f) noexcept {
@@ -387,6 +404,7 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     try {
         auto& recs=t.scratchRecs;
         recs.clear();
+        recs.reserve(64);
         std::size_t act=0;
         for(const auto* node=Rd<const unsigned char*>(head,0);node!=head;node=Rd<const unsigned char*>(node,0)) {
             const auto* const body=Rd<const unsigned char*>(node,kNodeBody);
@@ -1011,6 +1029,8 @@ void FlushBulletCullStats() noexcept {
 void SetBulletStepHooks(const BulletStepHooks* hooks) noexcept {
     stepHooks.store(hooks,std::memory_order_release);
 }
+
+bool BulletBatchInstalled() noexcept { return installed; }
 
 bool InstallBulletExpandCull() noexcept {
     if(!image)return false;

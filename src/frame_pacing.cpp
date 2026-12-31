@@ -387,6 +387,7 @@ bool DeviceInitHook(void* renderer,void* params) {
 }
 }  // namespace
 
+bool MeasurementSurfaceActive() noexcept { return trialsurface::active.load(std::memory_order_acquire); }
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
 bool scenedraw::ViewsInstalled() noexcept { return batchReady.load(std::memory_order_acquire); }
 bool RenderFencesPassed(std::uint64_t& count) noexcept {
