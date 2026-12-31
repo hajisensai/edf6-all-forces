@@ -88,6 +88,7 @@ NATIVE = 'build/pylib/edf6cmpl.dll'     # pylib/edf6native.py: textures, compres
 BUILD_PARTS = (CREW, TURRET, *PERF_BUILT, MAP)    # what of another build's folder (--build DIR) a script reads
 BESIDE = ('EDF6AutoTurret.dll', 'EDF6VehicleCrew.pdb')    # what a script looks for next to a VehicleCrew it is given
 # These need the plugins alone; every other script gets the symbols and the measuring tools too, when they are built.
+FIELD_CHECK = 'tests/autopilot/battle_feedback_run.py'
 PLAIN = ('tests/autopilot/drive.py', 'tests/autopilot/live.py', 'tests/autopilot/smokecap_run.py')
 # ASCII only: cmd.exe reads it in the machine's own code page.
 STARTER = r'''@echo off
@@ -315,11 +316,23 @@ def localize(args: list[str]) -> tuple[list[str], dict[str, str]]:
     return [args[0], *(there(a, True) if before == '--build' else each(a) for before, a in zip(args, args[1:]))], files
 
 
+def canonical_script(script: str) -> str:
+    # A .-relative, absolute or case-varied spelling must take the same
+    # dispatch and packaging path as the entry script itself.
+    path = os.path.normcase(os.path.realpath(os.path.join(ROOT, script)))
+    for name in (FIELD_CHECK, *PLAIN, 'tools/perfrun.py'):
+        if os.path.normcase(os.path.realpath(os.path.join(ROOT, name))) == path:
+            return name
+    return script.replace(chr(92), '/')
+
+
 def job_files(script: str, *, installed: bool = False) -> list[str]:
     listed = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z', '-co', '--exclude-standard', '--', *SOURCES],
                             check=True, capture_output=True).stdout.decode('utf-8').split('\0')
     built = (AUTOPILOT,) if installed else BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
-    if script not in PLAIN:
+    if script == FIELD_CHECK:
+        built = BUILT + ('build/tools/EDF6LandBattleship.dll', NATIVE)
+    elif script not in PLAIN:
         built += tuple(f for f in (*PERF_BUILT, MAP, NATIVE) if f not in built and os.path.isfile(os.path.join(ROOT, f)))
     missing = [f for f in built if not os.path.isfile(os.path.join(ROOT, f))]
     if missing:
@@ -370,6 +383,7 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     archive, spec = (os.path.join(OUT, job + ext) for ext in ('.tar.gz', '.json'))
     files = {'tools/remote_live_agent.py': '', 'pylib/gamedir.py': ''}
     if built:
+        args = [canonical_script(args[0]), *args[1:]]
         selection = drive_run(args)
         required = job_files(args[0], installed=bool(selection and selection[0]))
         if selection:
@@ -377,7 +391,13 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
                 source = pair.partition('=')[0]
                 if not os.path.isfile(source):
                     raise SystemExit(f'remote_live: missing --place source {source}')
-        args, named = localize(args)
+        if args[0] == FIELD_CHECK:
+            if len(args) != 2:
+                raise SystemExit('battle_feedback_run takes only a new output folder on the laptop')
+            live_place.check_field_output(args[1])
+            named = {}
+        else:
+            args, named = localize(args)
         files = dict.fromkeys(required, '') | named
         case = os.path.join(ROOT, 'tmp', 'live.json')
         if args[0] == 'tests/autopilot/live.py' and os.path.isfile(case):    # its default, not named
@@ -530,7 +550,7 @@ def main(argv: list[str]) -> int:
             else:
                 anyway, rest = True, rest[1:]
         if rest and os.path.isfile(os.path.join(ROOT, rest[0])):
-            rest[0] = rest[0].replace('\\', '/')
+            rest[0] = canonical_script(rest[0])
             return run(names, with_plugins(rest), anyway)
     print(__doc__)
     return 0 if cmd in ('-h', '--help') else 2
