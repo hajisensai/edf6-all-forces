@@ -22,6 +22,9 @@ import testhub
 SESSION = '01dc7a3b5e9f1200'
 MEMBER = f'calls-{SESSION}-02.json'
 ARCHIVE = f'd3d-calls-{SESSION}.zip'
+ANON = 'a1234567890bcdef'
+PUBLIC_MEMBER = f'calls-{ANON}-02.json'
+PUBLIC_ARCHIVE = f'd3d-calls-{ANON}.zip'
 MONTH = '2026-12'
 TITLE = '[d3d-calls] D3D11 调用记录 ' + MONTH
 DEV = dict(role='dev')
@@ -86,6 +89,7 @@ class CallsTest(unittest.TestCase):
         for mock in (patch.dict(os.environ, {'APPDATA': temp.name, 'EDF6_TESTHUB_AUTH': 'local-tester:fake-password',
                                              'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1'}),
                      patch.object(testhub, 'CONFIG', str(self.root / 'EDF6AllForces' / 'testhub.json')),
+                     patch.object(testhub.secrets, 'token_hex', return_value=ANON),
                      patch.object(testhub, 'Hub', return_value=self.hub),
                      patch.object(time, 'gmtime', return_value=time.struct_time((2026, 12, 31, 23, 59, 59, 3, 365, 0)))):
             mock.start()
@@ -101,8 +105,8 @@ class CallsTest(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output), patch.object(self.hub, 'request', wraps=self.hub.request) as send:
             self.assertTrue(testhub.submit_calls(self.paths))
-            self.assertEqual(testhub.push_calls(self.hub, self.paths), (8, ARCHIVE))
-        self.assertEqual(output.getvalue(), f'D3D11 calls: submitted to report #8 as {ARCHIVE}\n')
+            self.assertEqual(testhub.push_calls(self.hub, self.paths), (8, PUBLIC_ARCHIVE))
+        self.assertEqual(output.getvalue(), f'D3D11 calls: submitted to report #8 as {PUBLIC_ARCHIVE}\n')
         self.assertEqual([call.kwargs['timeout'] for call in send.call_args_list], [60] * 6)
         self.assertEqual([(method, path) for method, path, _, _ in self.requests], [
             ('GET', '/api/state'), ('POST', '/api/report'), ('POST', '/api/report_status'),
@@ -117,27 +121,68 @@ class CallsTest(unittest.TestCase):
         for index in (3, 5):
             self.assertEqual(multipart(self.requests[index]), [('report_id', None, b'8'), ('file', name, data)])
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            self.assertEqual(archive.namelist(), [MEMBER])
-            self.assertEqual(archive.read(MEMBER), json.dumps(RECORD, sort_keys=True, separators=(',', ':')).encode())
-            self.assertEqual(archive.getinfo(MEMBER).date_time, (1980, 1, 1, 0, 0, 0))
-            self.assertEqual(archive.getinfo(MEMBER).compress_type, zipfile.ZIP_DEFLATED)
+            self.assertEqual(archive.namelist(), [PUBLIC_MEMBER])
+            public = dict(RECORD, session=ANON)
+            self.assertEqual(archive.read(PUBLIC_MEMBER), json.dumps(public, sort_keys=True, separators=(',', ':')).encode())
+            self.assertEqual(archive.getinfo(PUBLIC_MEMBER).date_time, (1980, 1, 1, 0, 0, 0))
+            self.assertEqual(archive.getinfo(PUBLIC_MEMBER).compress_type, zipfile.ZIP_DEFLATED)
 
     def test_report_round_trip(self):
         raw = json.dumps(RECORD, indent=2).replace('Draw', r'\u0044raw')
         self.file.write_text(raw, encoding='utf-8')
+        original = self.file.read_bytes()
         name, data = testhub.calls_zip(self.paths)
-        self.assertEqual(name, ARCHIVE)
-        dest, = testhub._unpack_calls(data, self.root / SESSION)
+        self.assertEqual(name, PUBLIC_ARCHIVE)
+        dest, = testhub._unpack_calls(data, self.root / ANON)
         self.assertNotEqual(Path(dest).read_bytes(), self.file.read_bytes())
-        self.assertEqual(json.loads(Path(dest).read_bytes()), RECORD)
+        self.assertEqual(json.loads(Path(dest).read_bytes()), dict(RECORD, session=ANON))
+        self.assertEqual(self.file.read_bytes(), original)
 
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            self.assertEqual(json.loads(archive.read(MEMBER)), json.loads(raw))
+            self.assertEqual(json.loads(archive.read(PUBLIC_MEMBER)), dict(json.loads(raw), session=ANON))
+
+    def test_steam_id_session_is_local_and_repeat_is_recognised(self):
+        private = '0110000100000001'
+        files = {}
+        for i in (1, 2):
+            path = self.root / f'calls-{private}-{i:02}.json'
+            files[path] = json.dumps(dict(RECORD, session=private, segment=i)).encode()
+            path.write_bytes(files[path])
+        paths = list(map(str, files))
+        own = dict(id=8, author=self.hub.user, note=TITLE)
+        sent = dict(own, files=[dict(id=4, name=PUBLIC_ARCHIVE)])
+        self.replies.extend([(200, dict(me=DEV, reports=[own])), (200, dict(id=8, files=1)),
+                             (200, dict(me=DEV, reports=[sent]))])
+        self.assertEqual(testhub.push_calls(self.hub, paths), (8, PUBLIC_ARCHIVE))
+        testhub.secrets.token_hex.assert_called_once_with(8)
+        testhub.secrets.token_hex.return_value = 'b' * 16
+        self.assertEqual(testhub.push_calls(self.hub, paths[::-1]), (8, PUBLIC_ARCHIVE))
+        self.assertEqual([r[1] for r in self.requests], ['/api/state', '/api/report/append', '/api/state'])
+        self.assertNotIn(private.encode(), self.requests[1][3])
+        _, name, data = multipart(self.requests[1])[-1]
+        self.assertEqual(name, PUBLIC_ARCHIVE)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(archive.namelist(), [f'calls-{ANON}-01.json', PUBLIC_MEMBER])
+            for member in archive.namelist():
+                self.assertEqual(json.loads(archive.read(member))['session'], ANON)
+                self.assertNotIn(private.encode(), archive.read(member))
+        self.assertEqual({path: path.read_bytes() for path in files}, files)
+
+    def test_build_limits_reject_steam_id(self):
+        for build in ('unknown', '123456789a', 'abcdef12345+dirty', 'abcdef123456+dirty'):
+            self.file.write_bytes(json.dumps(dict(RECORD, build=build)).encode())
+            with zipfile.ZipFile(io.BytesIO(testhub.calls_zip(self.paths)[1])) as archive:
+                self.assertEqual(json.loads(archive.read(archive.namelist()[0]))['build'], build)
+        for build in ('0110000100000001', '0110000100000001+dirty', 'a' * 13, 'a' * 9, 'unknown+dirty'):
+            self.file.write_bytes(json.dumps(dict(RECORD, build=build)).encode())
+            with self.subTest(build=build), self.assertRaises(testhub.HubError):
+                testhub.calls_zip(self.paths)
+        self.assertEqual(self.requests, [])
 
     def test_module_allowlist(self):
         modules = [[name.upper(), '678CCB46'] for name in testhub._CALLS_MODULES]
         self.file.write_bytes(json.dumps(dict(RECORD, modules=modules)).encode())
-        self.assertEqual(testhub.calls_zip(self.paths)[0], ARCHIVE)
+        self.assertEqual(testhub.calls_zip(self.paths)[0], PUBLIC_ARCHIVE)
 
     def check_failure(self, status):
         self.requests.clear()
@@ -229,7 +274,7 @@ class CallsTest(unittest.TestCase):
             file = self.root / f'calls-{SESSION}-{segment:02}.json'
             file.write_bytes(json.dumps(record).encode())
             paths.append(str(file))
-        self.assertEqual(testhub.calls_zip(paths)[0], ARCHIVE)
+        self.assertEqual(testhub.calls_zip(paths)[0], PUBLIC_ARCHIVE)
         for segment in (0, 257):
             file = self.root / f'calls-{SESSION}-{segment:02}.json'
             file.write_bytes(json.dumps(dict(RECORD, segment=segment)).encode())

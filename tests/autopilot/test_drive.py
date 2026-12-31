@@ -306,8 +306,16 @@ class DriverTest(unittest.TestCase):
             drive.replace_placed(self.game, dest, b'second')
         self.assertEqual(file.read_bytes(), b'external')
         file.write_bytes(b'first')
-        with patch.object(modfiles, 'atomic_write', side_effect=OSError('disk full')), self.assertRaises(OSError):
+        write = modfiles.atomic_write
+
+        def fail_swap(path, data):
+            if Path(path) == file:
+                raise OSError('disk full')
+            write(path, data)
+
+        with patch.object(modfiles, 'atomic_write', fail_swap), self.assertRaisesRegex(OSError, 'disk full'):
             drive.replace_placed(self.game, dest, b'second')
+        self.assertEqual(drive._manifest(self.game)[0]['previous_sha256'], drive._sha(file))
         self.assertTrue(drive.restore_placed(self.game))
         self.assertEqual(file.read_bytes(), b'original')
 
@@ -391,7 +399,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(list(self.plugins.iterdir()), [])
 
     @contextmanager
-    def partial_binary_write(self):
+    def partial_binary_write(self, *, backup=False):
         class PartialWriter:
             def __init__(self, f):
                 self.f = f
@@ -406,12 +414,16 @@ class DriverTest(unittest.TestCase):
                 self.f.write(data[:2])
                 raise OSError('disk full')
 
-        def fail_write(path, mode='r', *args, **kwargs):
-            f = open(path, mode, *args, **kwargs)
-            return PartialWriter(f) if mode in ('xb', 'wb') else f
+        real_open = builtins.open
+        folder = Path(drive.placed_dir(self.game)) / 'originals' if backup else self.plugins
 
-        # Only the driver's payload, not shutil.copy2's backup.
-        with patch.object(drive, 'open', fail_write, create=True):
+        def fail_write(path, mode='r', *args, **kwargs):
+            f = real_open(path, mode, *args, **kwargs)
+            if mode in ('xb', 'wb') and Path(path).parent == folder:
+                return PartialWriter(f)
+            return f
+
+        with patch.object(builtins, 'open', fail_write):
             yield
 
     def test_failed_dll_write_removes_only_our_partial_file(self):
@@ -856,7 +868,8 @@ class DriverTest(unittest.TestCase):
         with patch.object(drive, 'launch', side_effect=launch), patch.object(drive, 'wait_for', return_value=False):
             drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll',))
         self.assertEqual(dll.read_bytes(), b'another session')
-        kept = self.plugins / (drive.NAME + '.placed') / 'Plugins__EDF6VehicleCrew.dll'
+        entry, = drive._manifest(self.game)
+        kept = Path(drive.placed_dir(self.game)) / entry['kept']
         self.assertEqual(kept.read_bytes(), b'installed plugin')
 
     def test_late_exit_wait_is_owned_and_bounded(self):
@@ -980,22 +993,217 @@ class DriverTest(unittest.TestCase):
         with patch.object(drive, '_write_manifest', side_effect=OSError('disk full')):
             with self.assertRaises(OSError):
                 drive.place_file(self.game, 'Plugins/EDF6VehicleCrew.dll', b'our build')
-        self.assertFalse(any(p.name.startswith('Plugins__') for p in placed.iterdir()) if placed.exists() else False)
+        self.assertFalse(placed.exists())
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertTrue(drive.restore_placed(self.game))
         self.assertFalse(placed.exists())
-        with patch.object(drive.shutil, 'copy2', side_effect=OSError('locked')):
+        with patch.object(os, 'fsync', side_effect=OSError('locked')):
             with self.assertRaises(OSError):
                 drive.place_file(self.game, 'Plugins/EDF6VehicleCrew.dll', b'our build')
         self.assertFalse(placed.exists())
         self.assertEqual(dll.read_bytes(), b'installed plugin')
-        # killed between the entry and the copy: the entry alone, the file still its original - nothing to put back
-        real_copy = drive.shutil.copy2
-        with patch.object(drive.shutil, 'copy2', side_effect=KeyboardInterrupt):
+        with patch.object(os, 'fsync', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 drive.place_file(self.game, 'Plugins/EDF6VehicleCrew.dll', b'our build')
         self.assertFalse(placed.exists())
-        self.assertIs(drive.shutil.copy2, real_copy)
+        self.assertEqual(dll.read_bytes(), b'installed plugin')
+
+    def test_partial_backup_never_publishes_manifest_or_payload(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        with self.partial_binary_write(backup=True), patch.object(drive, '_write_manifest') as publish, \
+                self.assertRaisesRegex(OSError, 'disk full'):
+            drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        publish.assert_not_called()
+        self.assertEqual(target.read_bytes(), b'installed')
+        self.assertFalse(drive.anything_left(self.game))
+
+    def test_backup_digest_checked_before_manifest(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        with patch.object(os, 'fsync', lambda fd: os.ftruncate(fd, 2)), \
+                patch.object(drive, '_write_manifest') as publish, self.assertRaisesRegex(OSError, 'backup'):
+            drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        publish.assert_not_called()
+        self.assertEqual(target.read_bytes(), b'installed')
+        self.assertFalse(drive.anything_left(self.game))
+
+    def test_interrupted_backup_before_manifest_can_be_cleaned(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        crash = self.root / 'crash'
+
+        def snapshot(fd):
+            os.ftruncate(fd, 2)
+            drive.shutil.copytree(self.game, crash)
+            raise KeyboardInterrupt
+
+        with patch.object(os, 'fsync', snapshot), self.assertRaises(KeyboardInterrupt):
+            drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        backup, = (Path(drive.placed_dir(str(crash))) / 'originals').iterdir()
+        self.assertEqual(backup.read_bytes(), b'in')
+        self.assertTrue(drive.restore_placed(str(crash)))
+        self.assertFalse(drive.anything_left(str(crash)))
+        self.assertEqual((crash / target.relative_to(self.game)).read_bytes(), b'installed')
+
+    def test_placement_cannot_target_recovery_folder(self):
+        with self.assertRaises(ValueError):
+            drive.place_file(self.game, f'Plugins/{drive.NAME}.placed/manifest.json', b'ours')
+        self.assertFalse(drive.anything_left(self.game))
+
+    def test_backup_created_exclusively(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        foreign = []
+
+        def collide(path, mode='r', *args, **kwargs):
+            if mode == 'xb' and Path(path).parent.name == 'originals':
+                foreign.append(Path(path))
+                foreign[0].write_bytes(b'theirs')
+            return open(path, mode, *args, **kwargs)
+
+        with patch.object(drive, 'open', collide, create=True), self.assertRaises(FileExistsError):
+            drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        self.assertEqual(foreign[0].read_bytes(), b'theirs')
+        self.assertEqual(target.read_bytes(), b'installed')
+        self.assertEqual(drive._manifest(self.game), [])
+
+    def test_distinct_durable_backup_for_manifest_named_target(self):
+        target = self.plugins.parent / 'manifest.json'
+        target.write_bytes(b'installed')
+        os.utime(target, ns=(1234567890000000000, 1234567890123456700))
+        stamp = target.stat().st_mtime_ns
+        folder = Path(drive.placed_dir(self.game))
+        events = []
+        sync, replace = os.fsync, os.replace
+
+        def flushed(fd):
+            sync(fd)
+            events.append('sync')
+
+        def publish(src, dst):
+            if Path(dst) == folder / 'manifest.json':
+                self.assertEqual(events, ['sync', 'sync'])
+                backup, = (folder / 'originals').iterdir()
+                self.assertEqual(backup.read_bytes(), b'installed')
+                events.append('manifest')
+            if Path(dst) == target:
+                self.assertEqual(events, ['sync', 'sync', 'manifest', 'sync'])
+            replace(src, dst)
+
+        with patch.object(os, 'fsync', flushed), patch.object(os, 'replace', publish):
+            drive.place_file(self.game, 'manifest.json', b'ours')
+        entry, = drive._manifest(self.game)
+        self.assertEqual(entry['dest'], 'manifest.json')
+        self.assertEqual(entry['mtime_ns'], stamp)
+        backup = folder / entry['kept']
+        self.assertEqual(backup.parent, folder / 'originals')
+        self.assertNotIn('manifest', backup.name)
+        self.assertEqual(target.read_bytes(), b'ours')
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(target.read_bytes(), b'installed')
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+
+    def test_restore_old_manifest_uses_kept(self):
+        folder = Path(drive.placed_dir(self.game))
+        folder.mkdir()
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'ours')
+        backup = folder / 'Plugins__crew.dll'
+        backup.write_bytes(b'installed')
+        stamp = backup.stat().st_mtime_ns
+        drive._write_manifest(self.game, [dict(dest='Plugins/crew.dll', kept=backup.name,
+                                               original_sha256=drive._sha(backup), payload_sha256=drive._sha(target))])
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(target.read_bytes(), b'installed')
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+        self.assertFalse(folder.exists())
+
+    def test_restore_partial_write_then_rerun(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        stamp = target.stat().st_mtime_ns
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        with self.partial_binary_write(), self.assertRaisesRegex(OSError, 'disk full'):
+            drive.restore_placed(self.game)
+        self.assertEqual(target.read_bytes(), b'ours')
+        entry, = drive._manifest(self.game)
+        self.assertEqual((Path(drive.placed_dir(self.game)) / entry['kept']).read_bytes(), b'installed')
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(target.read_bytes(), b'installed')
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+
+    def test_restore_identical_payload_resets_original_mtime(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        stamp = 1234567890123456700
+        os.utime(target, ns=(stamp, stamp))
+        drive.place_file(self.game, 'Plugins/crew.dll', b'installed')
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+
+    def test_restore_commits_before_removing_backup(self):
+        target = self.plugins / 'crew.dll'
+        for step in ('manifest', 'delete', 'after_delete'):
+            with self.subTest(step=step):
+                target.write_bytes(b'installed')
+                drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+                entry, = drive._manifest(self.game)
+                backup = Path(drive.placed_dir(self.game)) / entry['kept']
+                remove = os.remove
+
+                def interrupt(path):
+                    if Path(path) == backup:
+                        if step == 'after_delete':
+                            remove(path)
+                        raise KeyboardInterrupt
+                    remove(path)
+
+                fault = (patch.object(drive, '_write_manifest', side_effect=KeyboardInterrupt)
+                         if step == 'manifest' else patch.object(os, 'remove', interrupt))
+                with fault, self.assertRaises(KeyboardInterrupt):
+                    drive.restore_placed(self.game)
+                self.assertEqual(target.read_bytes(), b'installed')
+                if step == 'after_delete':
+                    self.assertFalse(backup.exists())
+                    target.write_bytes(b'later edit')
+                else:
+                    self.assertEqual(backup.read_bytes(), b'installed')
+                self.assertTrue(drive.restore_placed(self.game))
+                self.assertEqual(target.read_bytes(), b'later edit' if step == 'after_delete' else b'installed')
+                self.assertFalse(drive.anything_left(self.game))
+
+    def test_restore_checks_published_digest(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        replace = os.replace
+
+        def corrupt(src, dst):
+            replace(src, dst)
+            if Path(dst) == target:
+                target.write_bytes(b'changed')
+
+        with patch.object(os, 'replace', corrupt), self.assertRaisesRegex(OSError, 'digest'):
+            drive.restore_placed(self.game)
+        entry, = drive._manifest(self.game)
+        self.assertEqual((Path(drive.placed_dir(self.game)) / entry['kept']).read_bytes(), b'installed')
+        self.assertEqual(target.read_bytes(), b'changed')
+
+    def test_placement_preserves_change_after_backup(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        sync = os.fsync
+
+        def edit(fd):
+            sync(fd)
+            if list(self.plugins.glob('*.tmp')):
+                target.write_bytes(b'theirs')
+
+        with patch.object(os, 'fsync', edit), self.assertRaisesRegex(RuntimeError, 'changed'):
+            drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        self.assertEqual(target.read_bytes(), b'theirs')
+        self.assertFalse(list(self.plugins.glob('*.tmp')))
 
     def test_partial_placement_rolls_back_before_restore(self):
         dll = self.plugins / 'crew.dll'
@@ -1017,6 +1225,8 @@ class DriverTest(unittest.TestCase):
 
         def snapshot(fd):
             sync(fd)
+            if not list(folder.glob('EDF6Autopilot.*.tmp')):
+                return  # manifest fsync
             staged, = set(folder.iterdir()) - {other}
             self.assertEqual(staged.read_bytes(), b'our clip')
             self.assertFalse((folder / 'clip.wav').exists())
@@ -1035,7 +1245,11 @@ class DriverTest(unittest.TestCase):
     def test_placement_checks_staged_digest(self):
         dll = self.plugins / 'crew.dll'
         dll.write_bytes(b'installed')
-        with patch.object(os, 'fsync', lambda fd: os.ftruncate(fd, 2)), self.assertRaises(OSError):
+        def truncate_stage(fd):
+            if list(self.plugins.glob('*.tmp')):
+                os.ftruncate(fd, 2)
+
+        with patch.object(os, 'fsync', truncate_stage), self.assertRaisesRegex(OSError, 'staged payload'):
             drive.place_file(self.game, 'Plugins/crew.dll', b'our build')
         self.assertEqual(dll.read_bytes(), b'installed')
         self.assertEqual(list(self.plugins.iterdir()), [dll])
@@ -1056,7 +1270,7 @@ class DriverTest(unittest.TestCase):
         foreign = []
 
         def race(path, mode='r', *args, **kwargs):
-            if mode == 'xb':
+            if mode == 'xb' and Path(path).parent == self.plugins:
                 foreign.append(Path(path))
                 foreign[0].write_bytes(b'theirs')
             return open(path, mode, *args, **kwargs)
@@ -1389,6 +1603,28 @@ class DuringRaceTest(DriverTest):
         gate.end(drive.Gate.CLOSED)
         low_memory()
         self.assertFalse(self.path('.cmd').exists())
+        self.assertEqual(gate.state, drive.Gate.CLOSED)
+
+    def test_failed_quit_can_be_sent_once_on_next_end(self):
+        gate = drive.Gate()
+        send = Mock(side_effect=[OSError('locked'), None])
+        with self.assertRaisesRegex(OSError, 'locked'):
+            gate.end(drive.Gate.QUITTING, send)
+        self.assertEqual(gate.state, drive.Gate.QUITTING)
+        with self.assertRaises(drive.RunEnded), gate.writing():
+            self.fail('ordinary writes must stay blocked')
+        gate.end(drive.Gate.QUITTING, send)
+        gate.end(drive.Gate.QUITTING, send)
+        self.assertEqual(send.call_count, 2)
+
+    def test_failed_quit_cannot_retry_after_close(self):
+        gate = drive.Gate()
+        send = Mock(side_effect=OSError('locked'))
+        with self.assertRaises(OSError):
+            gate.end(drive.Gate.QUITTING, send)
+        gate.end(drive.Gate.CLOSED, send)
+        gate.end(drive.Gate.QUITTING, send)
+        send.assert_called_once_with()
         self.assertEqual(gate.state, drive.Gate.CLOSED)
 
     def test_quit_written_only_on_first_transition(self):

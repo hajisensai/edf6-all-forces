@@ -123,7 +123,7 @@ def open_making_dirs(path: str, mode: str) -> BinaryIO:
         return open(path, mode)
 
 
-def atomic_write(path: str, data: bytes) -> None:
+def atomic_write(path: str, data: bytes, *, mtime_ns: int | None = None) -> None:
     """Writes `data` to a temporary file next to `path`, then renames it over `path`: a crash or a full disk
     leaves either the old file or the new one, never a truncated one."""
     tmp = path + '.tmp-edf6'
@@ -131,6 +131,8 @@ def atomic_write(path: str, data: bytes) -> None:
         with open_making_dirs(tmp, 'wb') as f:
             f.write(data)
             f.flush()
+            if mtime_ns is not None:
+                os.utime(tmp, ns=(os.stat(tmp).st_atime_ns, mtime_ns))
             os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:

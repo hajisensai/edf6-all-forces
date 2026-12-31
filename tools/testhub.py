@@ -1338,7 +1338,8 @@ _CALLS_TICKS = _calls_int(0, 2**53 - 1)  # over a month at 3 GHz
 _CALLS_U32 = _calls_int(0, 0xffffffff)
 _CALLS_RECORD = _calls_object(
     format=_calls_int(1, 1), plugin=_calls_string(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}'),
-    build=_calls_string(r'(?:unknown|[0-9a-f]{10,16}(?:\+dirty)?)'),
+    # cmake/build_id.cmake uses git --short=10. Reject longer untrusted identifiers, including Steam IDs.
+    build=_calls_string(r'(?:unknown|[0-9a-f]{10,12}(?:\+dirty)?)'),
     edf=_calls_string('678CCB46'), session=_calls_string('[0-9a-f]{16}'), segment=_calls_int(1, 256),
     phase=_calls_string('boot|mission|menu'), content=_calls_int(-1, 0x7fffffff), mission=_calls_int(-1, 0x7fffffff),
     final=lambda v: type(v) is bool, seconds=lambda v: type(v) in (int, float) and 0 <= v <= 31 * 86400,
@@ -1388,15 +1389,38 @@ def _calls_constant(token: str):
     raise ValueError('non-finite number')
 
 
+def _calls_alias(session: str) -> str:
+    """Keep one random upload name per local session, including across interrupted submissions."""
+    folder = Path(CONFIG).parent / 'calls-sessions'
+    key = folder / hashlib.sha256(session.encode('ascii')).hexdigest()
+    if not key.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        # Publish a complete mapping once, even if two uploaders prepare the same session.
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            staged = Path(tmp) / 'alias'
+            with staged.open('xb') as f:
+                f.write(secrets.token_hex(8).encode('ascii'))
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(staged, key)
+            except FileExistsError:
+                pass  # The other uploader's mapping won. Read it below.
+    alias = key.read_text(encoding='ascii')
+    if not re.fullmatch('[0-9a-f]{16}', alias) or alias == session:
+        raise HubError('invalid local session alias')
+    return alias
+
+
 def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
     buf = io.BytesIO()
-    session = version = ''
+    session = alias = version = ''
     with zipfile.ZipFile(buf, 'w') as archive:
         for path in sorted(map(Path, paths)):
             match = _CALLS_MEMBER.fullmatch(path.name)
             if not match or path.is_symlink() or not path.is_file():
                 raise HubError('invalid record file')
-            if (session and session != match[1]) or path.name in archive.namelist():
+            if session and session != match[1]:
                 raise HubError('mixed sessions or duplicate segment')
             session = match[1]
             data = path.read_bytes()
@@ -1407,16 +1431,22 @@ def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
                 raise HubError('invalid record JSON') from e
             if not _calls_valid(record, match):
                 raise HubError('invalid record format or fields')
+            if not alias:
+                alias = _calls_alias(session)
+            record['session'] = alias
+            member = f'calls-{alias}-{match[2]}.json'
+            if member in archive.namelist():
+                raise HubError('duplicate segment')
             version = record['plugin']
             payload = json.dumps(record, allow_nan=False, separators=(',', ':'), sort_keys=True).encode('utf-8')
-            archive.writestr(zipfile.ZipInfo(path.name, (1980, 1, 1, 0, 0, 0)), payload, zipfile.ZIP_DEFLATED)
+            archive.writestr(zipfile.ZipInfo(member, (1980, 1, 1, 0, 0, 0)), payload, zipfile.ZIP_DEFLATED)
             if buf.tell() > CALLS_ZIP_MAX:
                 raise HubError('ZIP exceeds 8 MiB')
     if not session:
         raise HubError('no call records')
     if buf.tell() > CALLS_ZIP_MAX:
         raise HubError('ZIP exceeds 8 MiB')
-    return f'd3d-calls-{session}.zip', buf.getvalue(), version
+    return f'd3d-calls-{alias}.zip', buf.getvalue(), version
 
 
 def calls_zip(paths: list[str]) -> tuple[str, bytes]:
@@ -1460,9 +1490,11 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
         # Testers' accounts are saved in the same file: only the developer agreed to have test runs submitted.
         if state['me']['role'] != 'dev':
             raise HubError('not a developer account')
-        reports = state['reports']
-        rid = min((int(r['id']) for r in reports
-                   if _own_calls_report(hub, r) and _calls_heading(r) == title), default=None)
+        reports = [r for r in state['reports'] if _own_calls_report(hub, r)]
+        for report in reports:
+            if any(f['name'] == name for f in report.get('files', [])):
+                return int(report['id']), name
+        rid = min((int(r['id']) for r in reports if _calls_heading(r) == title), default=None)
         if rid is None:
             body, ctype = _multipart({'result': 'info', 'note': title + '\n每个附件是一局自动测试的调用记录。',
                                       'version': version, 'source': 'web'}, [])
