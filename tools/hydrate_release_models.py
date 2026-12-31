@@ -5,6 +5,7 @@ import argparse
 import bisect
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import errno
 import hashlib
 from http.client import HTTPException
 import io
@@ -117,6 +118,8 @@ def fetch(url: str, target: Path, size: int, digest: str, *, private=False):
                     raise OSError(f'{url}: HTTP {e.code}') from e
                 whole, why = False, f'HTTP {e.code}'
             except (OSError, HTTPException) as e:
+                if getattr(e, 'errno', None) == errno.ENOSPC:   # this machine's disk, not the line
+                    raise
                 whole, why = False, f'{type(e).__name__}: {e}'
             if whole:
                 dst.seek(0)
@@ -128,6 +131,8 @@ def fetch(url: str, target: Path, size: int, digest: str, *, private=False):
                         raise ValueError(f'{url}: {e}') from e
                     why = str(e)   # the bytes left before this request may be the damaged ones: all of it again
             if attempt < TRIES:
+                print(f'  {url}: {why}; going on from byte {dst.seek(0, os.SEEK_END):,} of {size:,} '
+                      f'(request {attempt + 1} of {TRIES})', flush=True)
                 time.sleep(min(2 ** (attempt - 1), PAUSE_MAX))
         raise OSError(f'{url}: download stopped at byte {dst.seek(0, os.SEEK_END):,} of {size:,}, '
                       f'given up after {TRIES} requests ({why})')
@@ -177,6 +182,13 @@ class PinnedZip(io.BufferedIOBase):
         staging.replace(path)
         self.checked.add(i)
         return path
+
+    def open_zip(self) -> zipfile.ZipFile:
+        """The archive. Its end records are fetched before zipfile asks: that turns an OSError there (the line dropped,
+        fetch says where) into BadZipFile 'File is not a zip file'."""
+        self.seek(max(0, self.size - 98))   # the end record, the ZIP64 locator and record: 22 + 20 + 56 bytes
+        self.read()
+        return zipfile.ZipFile(self)
 
     def prefetch(self, entries, *, progress=None):
         needed = set()
@@ -292,7 +304,7 @@ def hydrate(spec, repo: Path, output: Path, local: Path | None = None, local_ove
                     source.seek(0)
                 else:
                     source = opened.enter_context(PinnedZip(archive, f"/share/models/{spec['base_version']}/{i}", scratch / str(i)))
-                z = opened.enter_context(zipfile.ZipFile(source))
+                z = opened.enter_context(source.open_zip() if isinstance(source, PinnedZip) else zipfile.ZipFile(source))
                 entries = [z.getinfo(row['entry']) for row in rows]
                 if isinstance(source, PinnedZip):
                     source.prefetch(entries)

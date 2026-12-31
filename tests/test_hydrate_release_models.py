@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import hashlib
 import http.server
 import io
@@ -111,6 +112,27 @@ class Fetch(unittest.TestCase):
             self.fetch()
         self.assertIn(f'{hydrate.TRIES}', str(caught.exception))
         self.assertEqual(len(Site.asked), hydrate.TRIES)
+
+    def test_opening_the_archive_reports_the_dropped_line(self):
+        """The ZIP's end is read first, and zipfile turns an OSError there into 'File is not a zip file'."""
+        Site.data = data = archive({'a.bin': bytes(range(256)) * 4})
+        Site.cuts = [300, 0]
+        base = '/share/models/abcd/0'
+        spec = {**fingerprint(data), 'part_base_urls': [base], 'parts': [
+            {'name': 'part-000', 'offset': 0, 'length': len(data), 'sha256': fingerprint(data)['sha256']}]}
+        with hydrate.PinnedZip(spec, base, self.target.parent / 'parts') as stream:
+            with self.assertRaisesRegex(OSError, 'part-000: download stopped at byte 300 of'):
+                stream.open_zip()
+            Site.cuts = [None]
+            with stream.open_zip() as z:
+                self.assertEqual(z.read('a.bin'), bytes(range(256)) * 4)
+
+    def test_full_disk_is_not_a_dropped_line(self):
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with patch.object(hydrate.urllib.request.OpenerDirector, 'open', side_effect=full) as opened:
+            with self.assertRaises(OSError) as caught:
+                self.fetch()
+        self.assertEqual((caught.exception.errno, opened.call_count), (errno.ENOSPC, 1))
 
     def test_next_run_goes_on_from_the_bytes_left(self):
         self.target.write_bytes(self.DATA[:4000])

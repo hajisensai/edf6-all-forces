@@ -806,7 +806,7 @@ def say_missed(missed: dict[str, tuple[str, str]]) -> None:
                  '  Not on the test site for these inputs (this build is not seeded yet, or the models or settings are not '
                  'the release\'s): {count} groups ({names})').format(count=len(names), names=', '.join(names)), flush=True)
     if names := of[prebuilt.OFFLINE]:
-        print(tr('  测试站连不上（{reason}）：{count} 组（{names}）', '  The test site did not answer ({reason}): {count} groups ({names})')
+        print(tr('  测试站没有正常应答（{reason}）：{count} 组（{names}）', '  The test site did not answer ({reason}): {count} groups ({names})')
               .format(reason=missed[names[0]][1], count=len(names), names=', '.join(names)), flush=True)
     for name in of[prebuilt.DAMAGED]:
         print(tr('  下载到的内容校验不通过，没有使用：{name}（{reason}）', '  Downloaded but failed its check, not used: {name} ({reason})')

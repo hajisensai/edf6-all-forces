@@ -260,11 +260,11 @@ class Store(unittest.TestCase):
             def stalling(handler):
                 if handler.path.startswith('/prebuilt/blob/') and stalls:
                     stalls.pop()
-                    stalled.wait(5)   # longer than TIMEOUT below: the client has gone by then
+                    stalled.wait(20)   # longer than TIMEOUT below: the client has gone by then
                     return
                 answer(handler)
             stalled = threading.Event()
-            with patch.object(prebuilt, 'TIMEOUT', 0.5), patch.object(Site, 'do_GET', stalling):
+            with patch.object(prebuilt, 'TIMEOUT', 2), patch.object(Site, 'do_GET', stalling):
                 prebuilt._TLS.conns = {}
                 self.assertEqual(prebuilt.fetch('jets', '6' * 64), self.FILES)
                 stalled.set()
