@@ -8,11 +8,15 @@
 #include <intrin.h>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace crew {
 unsigned char* image=nullptr;
-void Log(const char*,...) noexcept {}
+unsigned sceneRefusals=0;
+void Log(const char* format,...) noexcept {
+    if(std::strstr(format,"SceneOcclusion disabled"))++sceneRefusals;
+}
 Config testConfig{};
 const Config& Cfg() noexcept {return testConfig;}
 bool testViewsInstalled=true;
@@ -913,17 +917,121 @@ void __fastcall CaptureProperties(void* camera,unsigned props) {
     *static_cast<unsigned*>(camera)=props;
 }
 
+constexpr unsigned cameraSites[]={0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526};
+static_assert(std::size(kUmbraSetPropsCalls)==std::size(cameraSites));
+
+bool SceneInstallFailures(const char* path) {
+    // Fresh private mapping per failure. Include actual redirects after all
+    // cameras have succeeded, as well as the three view registration failures.
+    constexpr unsigned failures[]{
+        0x11E4244,0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526,0x12D611C,
+        0x178FBB0,0x16C9B1,0x17A0E1,0x17A249,0x17A112,0x16CC1B,0x178FB88,0x178CED0,
+        0x1198656,0x11B6DDA,0x11B5ABD,0x11B41F0,0x11B51F0,1,2,3
+    };
+    for(const auto site:failures) {
+        testViewsInstalled=site!=1;
+        if(site==2)for(auto& edge:scenedraw::viewEdges)edge.store([](void*,unsigned char*,bool) noexcept {});
+        if(site==3)scenedraw::onSkip.store([](unsigned char*,unsigned) noexcept {return false;});
+        if(site>3) {
+            const unsigned char original=image[site],bad=original^1;
+            if(!edf::PatchCode(image+site,&original,&bad,1))return false;
+        }
+        const unsigned before=sceneRefusals;
+        const auto installed=InstallSceneOcclusion();
+        if(!SceneCheck(installed<4 && sceneRefusals==before+1 && !sceneReady.load())) {
+            std::printf("failed to refuse site %X\n",site);
+            return false;
+        }
+        for(int mode:{1,2,3}) {
+            testConfig.sceneOcclusion=mode;
+            unsigned char commander[0x100]{};
+            scenedraw::NoteViewEdge(nullptr,commander,true);
+            if(!SceneCheck(EffectiveSceneOcclusion()==0 && !scenedraw::SkipCommand(commander,4) &&
+                           !ReplacePrepass(1)))return false;
+            scenedraw::NoteViewEdge(nullptr,commander,false);
+        }
+        if(UmbraLatentQueriesActive()) {
+            auto** const slot=reinterpret_cast<void**>(image+0x1756888);
+            if(!edf::PatchVtableSlot(slot,*slot,reinterpret_cast<void*>(&CaptureProperties)))return false;
+            unsigned props=0;
+            Redirected<UmbraSetPropsFn>(0x11B6B14)(&props,0x0B);
+            if(!SceneCheck(props==0x8F))return false;
+        }
+        for(auto& edge:scenedraw::viewEdges)edge.store(nullptr);
+        scenedraw::onSkip.store(nullptr);
+        umbraLatentInstalled.store(false);
+        if(!FreeLibrary(reinterpret_cast<HMODULE>(image)))return false;
+        image=reinterpret_cast<unsigned char*>(LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES));
+        if(!image)return false;
+    }
+    testViewsInstalled=true;
+    testConfig.sceneOcclusion=0;
+    return true;
+}
+
+// Run the installed producer and consumer hooks with the native command header.
+// Stand in only for the game-owned objects in the rest of the command.
+void* __fastcall CopyCommandHeader(unsigned char* dst,const unsigned char* src) {
+    std::memcpy(dst,src,0x18);
+    std::memcpy(dst+0x20,src+0x20,8);
+    return dst;
+}
+void __fastcall FakeRecord(void* camera,void* dst,void* src) {
+    Redirected<UmbraSetPropsFn>(0x11B6B14)(camera,0x0B);
+    testConfig.sceneOcclusion=testConfig.sceneOcclusion==2 ? 0 : 2;
+    Redirected<CopyViewFn>(0x11B6DDA)(static_cast<unsigned char*>(dst),static_cast<unsigned char*>(src));
+}
+bool QueuedViewCases() {
+    void* unused=nullptr;
+    for(unsigned site:{0x11B41F0u,0x11B51F0u,0x11B6AA0u}) {
+        auto* const replacement=site==0x11B6AA0 ? reinterpret_cast<void*>(&FakeRecord) :
+                                                 reinterpret_cast<void*>(&CopyCommandHeader);
+        if(!edf::DetourEntry(image+site,image+site,site==0x11B6AA0 ? 20 : 16,replacement,&unused))return false;
+    }
+    constexpr int modes[]={0,2,0,1,3};
+    unsigned camera=0;
+    unsigned char commands[std::size(modes)][0x28]{},header[0x28]{};
+    edf::Put(header,0,&camera);
+    for(unsigned i=0;i<std::size(modes);++i) {
+        testConfig.sceneOcclusion=modes[i];
+        Redirected<RecordViewFn>(0x1198656)(&camera,commands[i],header);
+        if(!SceneCheck(camera==(modes[i]>=2 ? 0x09u : 0x8Fu)))return false;
+    }
+    bool valid=true;
+    std::thread render([&] {
+        unsigned char commander[0x100]{},other[0x100]{},copy[0x28]{};
+        edf::Put(other,0xE4,2);
+        for(unsigned i=0;i<std::size(modes);++i) {
+            const int mode=modes[i];
+            testConfig.sceneOcclusion=(mode+1)%4;
+            Redirected<CopyViewFn>(0x11B5ABD)(copy,commands[i]);
+            scenedraw::NoteViewEdge(&camera,commander,true);
+            testConfig.sceneOcclusion=(mode+2)%4;
+            valid&=SceneCheck(EffectiveSceneOcclusion()==mode && !scenedraw::SkipCommand(other,4));
+            valid&=SceneCheck(scenedraw::SkipCommand(commander,4)==(mode>=2));
+            scenedraw::NoteViewEdge(nullptr,other,true);
+            valid&=SceneCheck(!scenedraw::SkipCommand(other,4) && !ReplacePrepass(1));
+            scenedraw::NoteViewEdge(nullptr,other,false);
+            valid&=SceneCheck(EffectiveSceneOcclusion()==mode && ReplacePrepass(1)==(mode>=2));
+            scenedraw::NoteViewEdge(&camera,commander,false);
+            valid&=SceneCheck(!ReplacePrepass(1));
+        }
+    });
+    render.join();
+    return valid;
+}
+
 bool CameraPropertyCases() {
     auto** const slot=reinterpret_cast<void**>(image+0x1756888);
     void* const saved=*slot;
     void* const capture=reinterpret_cast<void*>(&CaptureProperties);
     if(!edf::PatchVtableSlot(slot,saved,capture))return false;
-    bool valid=true;
+    bool valid=QueuedViewCases();
     for(int mode=0;mode<=3;++mode) {
         testConfig.sceneOcclusion=mode;
         for(unsigned input:{0x0Bu,0x09u,0x8Fu}) {
             unsigned props=0;
-            SetMainCameraPropertiesFast(&props,input);
+            Redirected<UmbraSetPropsFn>(0x11B6B14)(&props,input);
             valid&=SceneCheck(props==(mode>=2 || input==0x09u ? 0x09u : 0x8Fu));
         }
         unsigned props=0;
@@ -1039,7 +1147,7 @@ bool OcclusionQueryCases() {
     testConfig.sceneOcclusion=0;
 
     // 6. Verify Umbra setProperties sites and Billboard vtable slot were redirected.
-    for(const unsigned site:kUmbraSetPropsCalls) {
+    for(const unsigned site:cameraSites) {
         const auto* const dst=reinterpret_cast<const unsigned char*>(Redirected<UmbraSetPropsFn>(site));
         if(dst==image+kUmbraSetPropsThunk)return false;
         const auto target=site==0x11B6B14 ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
@@ -1180,6 +1288,10 @@ int main(int argc,char** argv) {
     if(!image)return 1;
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46)return 1;
+    if(!SceneInstallFailures(argv[1])) {
+        std::puts("FAIL: partial scene hook installation");
+        return 1;
+    }
     SaveMotionIndexSites(false);
     if(InstallNativeBodyMath()!=kNativeBodyMathSites) {
         std::puts("FAIL: native physics call sites or signatures do not match");
