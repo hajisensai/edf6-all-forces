@@ -24,18 +24,16 @@ unsigned depth=0;
 struct Format {
     DXGI_FORMAT type=DXGI_FORMAT_UNKNOWN;
     unsigned bytes=0;
+    D3D11_SRV_DIMENSION dimension=D3D11_SRV_DIMENSION_UNKNOWN;
 
-    static Format Read(ID3D11Buffer* buffer,ID3D11ShaderResourceView* view) noexcept {
-        D3D11_BUFFER_DESC b{};
-        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-        buffer->GetDesc(&b);
-        view->GetDesc(&v);
-        if(v.ViewDimension!=D3D11_SRV_DIMENSION_BUFFER)return {};
+    static Format Read(const D3D11_BUFFER_DESC& b,const D3D11_SHADER_RESOURCE_VIEW_DESC& v) noexcept {
+        if(v.ViewDimension!=D3D11_SRV_DIMENSION_BUFFER &&
+           !(v.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX && v.BufferEx.Flags==0))return {};
         if(b.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) {
             if(v.Format!=DXGI_FORMAT_UNKNOWN || !b.StructureByteStride || kPoseBytes%b.StructureByteStride)return {};
-            return {v.Format,b.StructureByteStride};
+            return {v.Format,b.StructureByteStride,v.ViewDimension};
         }
-        if(v.Format==DXGI_FORMAT_R32G32B32A32_FLOAT)return {v.Format,16};
+        if(v.Format==DXGI_FORMAT_R32G32B32A32_FLOAT)return {v.Format,16,v.ViewDimension};
         return {};
     }
 };
@@ -44,13 +42,14 @@ struct PoseRing {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11Buffer> buffer;
-    ComPtr<ID3D11ShaderResourceView> views[kCapacity/kAlignment];
-    struct Known { ID3D11ShaderResourceView* view; bool matches; };
+    ComPtr<ID3D11ShaderResourceView> views[2][kCapacity/kAlignment];
+    struct Known { ID3D11ShaderResourceView* view; D3D11_SRV_DIMENSION dimension; };
     Known known[16]{};
     unsigned entries=0;
     Format format;
     std::uint32_t cursor=0;
     bool disabled=false;
+    bool announced=false;
 
     void Select(ID3D11DeviceContext* dc) noexcept {
         if(context.Get()==dc)return;
@@ -58,7 +57,7 @@ struct PoseRing {
         dc->GetDevice(&current);
         context=dc;
         if(current.Get()==device.Get())return;
-        for(auto& view:views)view.Reset();
+        for(auto& group:views)for(auto& view:group)view.Reset();
         buffer.Reset();
         device=current;
         entries=cursor=0;
@@ -90,30 +89,46 @@ struct PoseRing {
         return true;
     }
 
-    bool Accept(ID3D11Buffer* source,ID3D11ShaderResourceView* view) noexcept {
-        for(unsigned i=0;i<entries;++i)if(known[i].view==view)return known[i].matches;
-        const auto desc=Format::Read(source,view);
-        if(!buffer && !Create(desc))return false;
+    D3D11_SRV_DIMENSION Accept(ID3D11Buffer* source,ID3D11ShaderResourceView* view) noexcept {
+        for(unsigned i=0;i<entries;++i)if(known[i].view==view)return known[i].dimension;
+        D3D11_BUFFER_DESC b{};
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        source->GetDesc(&b);
+        view->GetDesc(&v);
+        const auto desc=Format::Read(b,v);
+        if(!buffer && !Create(desc))return D3D11_SRV_DIMENSION_UNKNOWN;
         const bool matches=desc.type==format.type && desc.bytes==format.bytes;
-        if(entries<std::size(known))known[entries++]={view,matches};
-        return matches;
+        const auto dimension=matches ? desc.dimension : D3D11_SRV_DIMENSION_UNKNOWN;
+        if(entries<std::size(known))known[entries++]={view,dimension};
+        return dimension;
     }
 
     ID3D11ShaderResourceView* Write(ID3D11DeviceContext* dc,ID3D11Buffer* source,ID3D11ShaderResourceView* original,
                                     const void* data,unsigned bytes,bool& discard) noexcept {
         Select(dc);
-        if(disabled || !Accept(source,original))return nullptr;
+        if(disabled)return nullptr;
+        const auto dimension=Accept(source,original);
+        if(dimension==D3D11_SRV_DIMENSION_UNKNOWN)return nullptr;
         // A failed Map at the wrap must leave the next writer needing DISCARD.
         auto next=cursor;
         const auto slice=Take(next,bytes);
-        auto& view=views[slice.offset/kAlignment];
+        const bool ex=dimension==D3D11_SRV_DIMENSION_BUFFEREX;
+        auto& view=views[ex ? 1 : 0][slice.offset/kAlignment];
         if(!view) {
             D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
             desc.Format=format.type;
-            desc.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
-            desc.Buffer.FirstElement=slice.offset/format.bytes;
+            desc.ViewDimension=dimension;
+            const auto first=slice.offset/format.bytes;
             const auto left=kCapacity-slice.offset;
-            desc.Buffer.NumElements=(left<kLimit ? left : kLimit)/format.bytes;
+            const auto count=(left<kLimit ? left : kLimit)/format.bytes;
+            if(ex) {
+                desc.BufferEx.FirstElement=first;
+                desc.BufferEx.NumElements=count;
+                desc.BufferEx.Flags=0;
+            } else {
+                desc.Buffer.FirstElement=first;
+                desc.Buffer.NumElements=count;
+            }
             if(FAILED(device->CreateShaderResourceView(buffer.Get(),&desc,&view))) {
                 Disable("CreateShaderResourceView failed");
                 return nullptr;
@@ -129,6 +144,10 @@ struct PoseRing {
         dc->Unmap(buffer.Get(),0);
         cursor=next;
         discard=slice.discard;
+        if(!announced) {
+            announced=true;
+            Log("POSES ring active dimension=%u stride=%u",unsigned(dimension),format.bytes);
+        }
         return view.Get();
     }
 };

@@ -12,12 +12,19 @@ namespace crew {
 unsigned char* image=nullptr;
 Config config;
 const Config& Cfg() noexcept {return config;}
+unsigned activations=0;
+bool nativeActivation=false;
 void Log(const char* format,...) noexcept {
     va_list args;
     va_start(args,format);
-    std::vprintf(format,args);
+    char line[256]{};
+    std::vsnprintf(line,sizeof(line),format,args);
     va_end(args);
-    std::puts("");
+    std::puts(line);
+    if(std::strncmp(line,"POSES ring active ",18)==0) {
+        ++activations;
+        nativeActivation=std::strcmp(line,"POSES ring active dimension=11 stride=32")==0;
+    }
 }
 }
 
@@ -111,6 +118,42 @@ struct Source {
     ComPtr<ID3D11Buffer> buffer;
     ComPtr<ID3D11ShaderResourceView> view;
     Holder holder{};
+    ComPtr<ID3D11UnorderedAccessView> uav;
+
+    void Native(ID3D11Device* device,bool raw=false) {
+        // The original creator fills the holder at owner+8 through the device at renderer+0x80.
+        struct NativeHolder {Holder pair; ID3D11UnorderedAccessView* output; UINT bytes;};
+        NativeHolder result{};
+        struct Owner {void* pad; NativeHolder* value; void* unused[2];} owner{nullptr,&result,{}};
+        struct Renderer {unsigned char pad[0x80]; ID3D11Device* value;} renderer{{},device};
+        using CreateFn=bool(__fastcall*)(Owner*,Renderer*,const D3D11_BUFFER_DESC*,const D3D11_SUBRESOURCE_DATA*);
+        const auto create=reinterpret_cast<CreateFn>(crew::image+0x113F520);
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth=9000*32;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        d.MiscFlags=raw ? D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS : D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        d.StructureByteStride=raw ? 0u : 32u;
+        CHECK(create(&owner,&renderer,&d,nullptr));
+        holder=result.pair;
+        buffer.Attach(holder.source);
+        view.Attach(holder.view);
+        uav.Attach(result.output);
+        CHECK(buffer && view && result.bytes==d.ByteWidth);
+        if(!view)return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        view->GetDesc(&v);
+        CHECK(v.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX);
+        CHECK(v.Format==(raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN));
+        CHECK(v.BufferEx.Flags==(raw ? D3D11_BUFFEREX_SRV_FLAG_RAW : 0u));
+        CHECK(!v.BufferEx.FirstElement && v.BufferEx.NumElements==d.ByteWidth/(raw ? 4 : 32));
+        CHECK(raw || uav);
+        if(!raw) {
+            // Isolate the flag check: a real RAW view also fails the format check.
+            CHECK(Format::Read(d,v).bytes==32);
+            v.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
+            CHECK(!Format::Read(d,v).bytes);
+        }
+    }
 
     void Make(ID3D11Device* device,DXGI_FORMAT type) {
         const bool structured=type==DXGI_FORMAT_UNKNOWN;
@@ -173,13 +216,16 @@ void Fallbacks() {
     NoteViewEdge(nullptr,nullptr,false);
 }
 
-void Warp(bool structured) {
+void Warp(bool structured,bool native=false) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
     REQUIRE_OK(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&dc));
     Context ctx{nullptr,dc.Get()};
-    Source source,other;
-    source.Make(device.Get(),structured ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32G32B32A32_FLOAT);
+    Source source,other,raw;
+    if(native) {
+        source.Native(device.Get());
+        raw.Native(device.Get(),true);
+    } else source.Make(device.Get(),structured ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32G32B32A32_FLOAT);
     other.Make(device.Get(),structured ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_UNKNOWN);
     if(!source.view || !other.view)return;
     Target target{{},&source.holder};
@@ -221,6 +267,7 @@ void Warp(bool structured) {
 
     NoteViewEdge(nullptr,nullptr,true);
     const unsigned calls=last.calls;
+    unsigned ringHits=0;
     unsigned end=0,wraps=0;
     ID3D11ShaderResourceView* firstView=nullptr;
     std::array<unsigned,65536/4> data{};
@@ -231,7 +278,11 @@ void Warp(bool structured) {
         for(unsigned j=0;j<count*8;++j)data[j]=0x3F800000u | (i<<14) | j;
         auto* view=static_cast<ID3D11ShaderResourceView*>(Poses(&target,&ctx,0,int(count),data.data()));
         CHECK(view && view!=source.view.Get() && last.calls==calls);
-        if(!view || last.calls!=calls)return;
+        if(!view || last.calls!=calls) {
+            NoteViewEdge(nullptr,nullptr,false);
+            return;
+        }
+        if(view!=source.view.Get())++ringHits;
         unsigned start=(end+511)/512*512;
         if(start+bytes>2097152) {
             start=0;
@@ -243,8 +294,11 @@ void Warp(bool structured) {
         view->GetDesc(&v);
         const unsigned stride=structured ? 32 : 16;
         CHECK(v.Format==(structured ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32G32B32A32_FLOAT));
-        CHECK(v.Buffer.FirstElement*stride==start);
-        CHECK(v.Buffer.NumElements*stride==(2097152-start<65536 ? 2097152-start : 65536));
+        CHECK(v.ViewDimension==(native ? D3D11_SRV_DIMENSION_BUFFEREX : D3D11_SRV_DIMENSION_BUFFER));
+        const bool ex=v.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX;
+        CHECK(!ex || !v.BufferEx.Flags);
+        CHECK((ex ? v.BufferEx.FirstElement : v.Buffer.FirstElement)*stride==start);
+        CHECK((ex ? v.BufferEx.NumElements : v.Buffer.NumElements)*stride==(2097152-start<65536 ? 2097152-start : 65536));
         if(!i) {
             firstView=view;
             CHECK(ring.device.Get()==device.Get() && ring.entries==1);
@@ -264,10 +318,27 @@ void Warp(bool structured) {
         dc->Unmap(readback.Get(),0);
     }
     CHECK(wraps>0);
+    CHECK(ringHits==500);
+    CHECK(crew::activations==1 && crew::nativeActivation);
     CHECK(ring.entries==1);
     ExpectStock(ctx,other.holder);
     ExpectStock(ctx,other.holder);
     CHECK(ring.entries==2);
+    Source plain;
+    if(native) {
+        ExpectStock(ctx,raw.holder);
+        // Same device and stride, same offset after wrap, different kind of view.
+        plain.Make(device.Get(),DXGI_FORMAT_UNKNOWN);
+        Target plainTarget{{},&plain.holder};
+        ring.cursor=kCapacity;
+        auto* view=static_cast<ID3D11ShaderResourceView*>(Poses(&plainTarget,&ctx,0,1,data.data()));
+        CHECK(view && view!=plain.view.Get() && view!=firstView);
+        if(view) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+            view->GetDesc(&v);
+            CHECK(v.ViewDimension==D3D11_SRV_DIMENSION_BUFFER && !v.Buffer.FirstElement);
+        }
+    }
     NoteViewEdge(nullptr,nullptr,true);
     CHECK(!ring.entries && depth==2);
     NoteViewEdge(nullptr,nullptr,false);
@@ -275,7 +346,7 @@ void Warp(bool structured) {
     NoteViewEdge(nullptr,nullptr,false);
     ExpectStock(ctx,source.holder);
     dc->ClearState();
-    std::printf("WARP %s: 500 groups, %u wraps\n",structured ? "structured" : "float4",wraps);
+    std::printf("WARP %s: ring=%u, %u wraps\n",native ? "native BUFFEREX" : structured ? "structured" : "float4",ringHits,wraps);
 }
 }
 
@@ -291,6 +362,8 @@ int wmain(int argc,wchar_t** argv) {
     if(ready) {
         upload=Stock;
         Fallbacks();
+        CHECK(!crew::activations);
+        Warp(true,true);
         Warp(true);
         Warp(false);
     }
