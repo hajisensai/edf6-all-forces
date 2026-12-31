@@ -64,7 +64,7 @@ struct Entry {
     std::uint8_t period;
     Choice choice;
 };
-struct StepState {std::uint32_t step;bool valid,enabled,ready,online,bones;};
+struct StepState {std::uint32_t step;bool valid,enabled,ready,online;ObjectPoseSites sites;};
 struct Counts {
     unsigned tracked=0,two=0,three=0,skip4=0,skip5=0,gap=0,faults=0;
 };
@@ -249,7 +249,7 @@ bool BeginStep(std::uint32_t step) noexcept {
     if(state.valid && state.step==step)return state.enabled;
     if(!Enabled()){
         if(state.enabled || serial)ClearTracking();
-        state={step,true,false,false,false,false};
+        state={step,true,false,false,false,{}};
         return false;
     }
     InfantryScopeCue cue{};
@@ -259,7 +259,7 @@ bool BeginStep(std::uint32_t step) noexcept {
     const bool complete=human && VisitPlayerLocks(human,&RecordLock,kRows);
     const bool ready=complete && lockCount<kRows && !GamePaused() && view.Fresh(step) && !InfantryScopeNow(&cue) &&
         thermal::GetStatus(human).requested==thermal::Mode::optical;
-    state={step,true,true,ready,edf41net::Online(),cfg.objectUpdateMT && ObjectUpdateWorkersReady()};
+    state={step,true,true,ready,edf41net::Online(),cfg.objectUpdateMT?ReadyObjectPoseSites():ObjectPoseSites{}};
     for(unsigned i=0;i<64;++i){
         auto& e=rows[cursor];
         cursor=(cursor+1)%kRows;
@@ -284,9 +284,10 @@ unsigned Rate(Entry& e,unsigned char* o,float hp,const float* pos,std::uint32_t 
     if(hp<e.hp || (finite && Distance2(pos,e.position)>Square(kMostMove)) || Action(o,e.kind))e.hold.Extend(now,kActionHold);
     if(!state.ready || o[kDead] || At<const void*>(o,kSelf)!=o || !std::isfinite(hp) || hp<=0 || !finite)return 1;
     if(state.online && (e.kind==Kind::ground || OnlineRunsHere(o))){++stats.online;return 1;}
-    if(!state.bones && (e.kind==Kind::soldier || e.kind==Kind::humanoid))return 1;
+    if((e.kind==Kind::soldier && !state.sites.soldier) || (e.kind==Kind::humanoid && !state.sites.humanoid))return 1;
     const auto range=RangeOf(e.kind,pos,view,e.cadence.reduced);
     if(range.centre){++stats.centre;e.hold.Extend(now,kCentreHold);}
+    // Fire, damage and locks arriving after a cached skip take effect next step (at most 1/60 s later).
     if(lockCount && Locked(e.owner.Ref()))return 1;
     if(e.hold.Active(now)){++stats.held;return 1;}
     return range.period;

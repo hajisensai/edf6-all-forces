@@ -60,7 +60,8 @@ thermal::Status thermal::GetStatus(const void*) noexcept {
 }
 bool edf41net::Online() noexcept {return fixture::network;}
 bool OnlineRunsHere(const void* o) noexcept {return o==fixture::authorityObject;}
-bool ObjectUpdateWorkersReady() noexcept {return fixture::bones;}
+ObjectPoseSites sites{true,true};
+ObjectPoseSites ReadyObjectPoseSites() noexcept {return fixture::bones?sites:ObjectPoseSites{};}
 void SetObjectUpdateSpan(unsigned n) noexcept {fixture::span=n;}
 bool SetObjectUpdateFilter(ObjectUpdateFilter f) noexcept {
     if(!fixture::hook)return false;
@@ -317,6 +318,17 @@ void Globals(){
     }
     CHECK(wheel && Period(g.o)==2 && Period(f.o)==3);
     bones=true;
+    for(unsigned mask=0;mask<8;++mask){
+        Reset();
+        sites=ObjectPoseSites::From((mask&1)!=0,(mask&2)!=0,(mask&4)!=0);
+        for(unsigned i=0;i<18;++i){
+            Start();
+            const auto ps=Both(s),ph=Both(h);
+            if(!(mask&1))CHECK(Stock(ps));
+            if((mask&6)!=6)CHECK(Stock(ph));
+        }
+        CHECK(Period(s.o)==((mask&1)?3u:1u) && Period(h.o)==((mask&6)==6?3u:1u));
+    }
     Reset();
     for(unsigned phase=0;phase<2;++phase){
         for(unsigned i=0;i<18;++i){

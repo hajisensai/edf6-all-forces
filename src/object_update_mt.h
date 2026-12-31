@@ -9,6 +9,14 @@ namespace crew {
 bool InstallObjectUpdateMultithread() noexcept;
 // Prefetch only when the consumer window was installed successfully.
 bool ObjectUpdateWorkersReady() noexcept;
+// A live window alone cannot scale a class whose registration stayed native.
+struct ObjectPoseSites {
+    bool soldier,humanoid;
+    static constexpr ObjectPoseSites From(bool human,bool model,bool piece) noexcept {
+        return {human,model && piece};
+    }
+};
+ObjectPoseSites ReadyObjectPoseSites() noexcept;
 // Game thread only. Keyframed proxies must arrive at the next slot-5 write.
 void SetObjectUpdateSpan(unsigned steps) noexcept;
 // Only return displaced instructions after matching the entire owned pose gate.

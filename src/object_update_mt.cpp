@@ -25,6 +25,7 @@ using namespace objmt;
 
 Engine engine;
 bool installed=false;
+ObjectPoseSites poseSites{};
 const unsigned char* installedPoseGate=nullptr;
 const unsigned char* installedQueryGates[objmt::kQueryCount]{};
 // 过滤层表（[[image+0x20B2970]+8]+0x24，32 个 uint32）：每次开窗读一份；读不到时任何查询都 flush。
@@ -307,6 +308,7 @@ bool InstallObjectUpdateMultithread() noexcept {
     };
     const bool humanoid=models && capture(kRegisterHumanoid);
     const bool piece=humanoid && capture(kRegisterPiece);
+    poseSites=ObjectPoseSites::From(human,humanoid,piece);
     const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
     const bool basicAnim=Original(kBasicAnimPath) && capture(kRegisterBasicAnim);
     const bool ufo507=Original(kUfo507Path) && capture(kRegisterUfo507);
@@ -344,6 +346,9 @@ bool InstallObjectUpdateMultithread() noexcept {
 }
 
 bool ObjectUpdateWorkersReady() noexcept { return installed && !engine.disabled; }
+ObjectPoseSites ReadyObjectPoseSites() noexcept {
+    return ObjectUpdateWorkersReady()?poseSites:ObjectPoseSites{};
+}
 bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept {
     const auto* site=image+objmt::kPoseGate;
     if(!ObjectUpdateWorkersReady() || !installedPoseGate || !edf::Readable(site,sizeof original) ||
