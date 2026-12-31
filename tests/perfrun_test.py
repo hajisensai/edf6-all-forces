@@ -923,17 +923,13 @@ def ini_option() -> None:
     check(o['ini'] == ['HavokMultithread=1', 'Debug=0'], '--ini repeats, in order')
     check(perfrun.launch_settings(o) == (('Debug=1', 'PerfProbe=1', 'HavokMultithread=1', 'Debug=0'), 0) and
           'ini=settings,' in inspect.getsource(perfrun.one_run), '--ini reaches drive.run after Debug=1 and PerfProbe=1')
-    # What is read once in a launch cannot be flipped in it: by the ini's own words, and what gpufx.cpp installs only when it is on.
+    # What is read once in a launch cannot be flipped in it: by the ini's own words.
     import config_keys
-    with open(os.path.join(ROOT, 'src', 'gpufx', 'gpufx.cpp'), encoding='utf-8') as f:
-        gpufx = f.read()
-    start = gpufx.index('if(Cfg().enabled && Cfg().nativePlant12)')
-    install = gpufx[start:gpufx.index('InstallTrails()', start)]
-    fields = {k.field: k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key)}
-    once = {fields[m] for m in re.findall(r'Cfg\(\)\.(native\w+12)', install)} | \
-        {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key) and re.search('启动时读取|改后要重启游戏', ''.join(k.ini or ()))} | {'FrameD3D12', 'NativePresent12'}
-    check(len(once) >= 20 and once <= perfrun.FIXED, f'fixed in a launch: {sorted(once - perfrun.FIXED)}')
-    for name in ('FrameD3D12', 'NativePresent12', 'NativePost12'):
+    once = {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key) and re.search('启动时读取|改后要重启游戏', ''.join(k.ini or ()))}
+    check(once and once <= perfrun.FIXED, f'fixed in a launch: {sorted(once - perfrun.FIXED)}')
+    names = {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key)}
+    check(perfrun.FIXED <= names, f'FIXED names a key that is gone: {sorted(perfrun.FIXED - names)}')
+    for name in ('PerfProbe', 'TexturePool'):
         try:
             perfrun.options(['stress:1', '--dll', 'installed', '--flip', name + '=1'])
             check(False, f'--flip {name} must be refused')

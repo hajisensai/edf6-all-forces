@@ -27,7 +27,7 @@ int TeamCount() noexcept {
 }
 namespace {
 using Byte=unsigned char;
-Table table{};
+LazyRows<Table,1> tables;   // made by the first Step, so `active` means it is there
 LazyRows<HitCache,1> hitCache;
 unsigned live[kCapacity]{},liveCount=0;
 struct Window {
@@ -40,7 +40,7 @@ Window w{};
 Clock clock{};
 unsigned alive[static_cast<unsigned>(Kind::count)]{},cursor[30]{};
 void Moved(const float* off) noexcept {
-    if(active)for(auto& r:table.rows)if(r.object)AddOffset(r.from,off);
+    if(active)for(auto& r:tables[0].rows)if(r.object)AddOffset(r.from,off);
 }
 OriginShiftHook shift(Moved);
 const float* Position(const Byte* o) noexcept { return reinterpret_cast<const float*>(o+kPosition); }
@@ -70,15 +70,15 @@ Target LookupTarget(const Byte* o,int team) noexcept {
         });
     };
     const Kind kind=hitCache.Allocate("UNITSTATS hit cache")
-        ? hitCache[0].Lookup(table,o,ctrl,team,clock.elapsed,classify)
-        : classify(table.Get(o,ctrl,clock.elapsed,false)!=nullptr);
+        ? hitCache[0].Lookup(tables[0],o,ctrl,team,clock.elapsed,classify)
+        : classify(tables[0].Get(o,ctrl,clock.elapsed,false)!=nullptr);
     return {kind,team};
 }
 void Scan(const void* object,bool enemy) noexcept {
     const auto* o=static_cast<const Byte*>(object);
     if(!o || o[kDead])return;
     const int team=At<int>(o,kTeam);
-    table.Register(o,ObjRef::Of(o).ctrl,{enemy ? Kind::enemy : Classify(o),team},clock.elapsed,Position(o),At<float>(o,kHp),false);
+    tables[0].Register(o,ObjRef::Of(o).ctrl,{enemy ? Kind::enemy : Classify(o),team},clock.elapsed,Position(o),At<float>(o,kHp),false);
 }
 void Enemy(void*,const void* object,const float*) noexcept { Scan(object,true); }
 void __fastcall Ignore(void*,unsigned) noexcept {}
@@ -95,7 +95,7 @@ void Gather() noexcept {
     // Rebuild only at registration time; a step visits the compact set, not the registry.
     liveCount=0;
     for(unsigned i=0;i<kCapacity;++i) {
-        const auto& r=table.rows[i];
+        const auto& r=tables[0].rows[i];
         if(r.object && !r.dead && clock.elapsed-r.seen<kExpiry)live[liveCount++]=i;
     }
 }
@@ -129,7 +129,7 @@ void Measure() noexcept {
     for(unsigned n=0;n<liveCount;++n) {
         const unsigned i=live[next++];
         if(next==liveCount)next=0;
-        auto& r=table.rows[i];
+        auto& r=tables[0].rows[i];
         if(!r.object || r.dead || clock.elapsed-r.seen>=kExpiry)continue;
         const auto* o=static_cast<const Byte*>(r.object);
         if(batch) {
@@ -139,7 +139,7 @@ void Measure() noexcept {
         const int team=At<int>(o,kTeam);
         if(r.team!=team) {
             const auto target=LookupTarget(o,team);
-            if(!table.Register(o,r.ctrl,target,clock.elapsed,Position(o),hp,false))continue;
+            if(!tables[0].Register(o,r.ctrl,target,clock.elapsed,Position(o),hp,false))continue;
         }
         Observe(r,hp,o[kDead]!=0);
         if(r.dead || r.kind==Kind::other)continue;
@@ -166,7 +166,7 @@ void Print(unsigned elapsed) noexcept {
         "lost=%u dispatched=%u used=%u castused=%u faults=%u disabled=%u",
         tag,elapsed/60,names[static_cast<unsigned>(w.mode)],f.hits,e.hits,f.damage,e.damage,w.units/60.0,f.below,f.stuck,
         w.segment,w.steps,w.length,w.steps,w.units,w.enemyUnits,w.deaths.friendly,w.deaths.enemy,
-        w.deaths.teamkill,w.deaths.other,w.lost+table.lost,
+        w.deaths.teamkill,w.deaths.other,w.lost+tables[0].lost,
         execution.dispatched,execution.used,execution.castused,execution.faults,unsigned(execution.disabled));
 }
 } // namespace
@@ -174,11 +174,12 @@ void Print(unsigned elapsed) noexcept {
 void Reset() noexcept {
     if(!active)return;
     active=false;clock={};liveCount=0;w={};execution={};
-    std::memset(&table,0,sizeof table);
+    std::memset(&tables[0],0,sizeof(Table));
     if(hitCache.Allocated())std::memset(&hitCache[0],0,sizeof(HitCache));
     std::memset(cursor,0,sizeof cursor);
 }
 void Step(std::uint32_t now,Mode mode,unsigned length) noexcept {
+    if(!tables.Allocate("UNITSTATS"))return;
     active=true;
     const unsigned elapsed=clock.elapsed;
     const bool gap=now-clock.native!=1;
@@ -191,7 +192,7 @@ void Step(std::uint32_t now,Mode mode,unsigned length) noexcept {
             elapsed/60,alive[0],alive[1],alive[2],alive[3],alive[4]);
     if(changed) {
         const unsigned next=w.segment+1;
-        w={};w.segment=next;execution={};table.lost=0;
+        w={};w.segment=next;execution={};tables[0].lost=0;
     }
     w.mode=mode;w.length=length;w.lines=0;
     if(elapsed%30==0)Gather();
@@ -199,13 +200,13 @@ void Step(std::uint32_t now,Mode mode,unsigned length) noexcept {
     ++w.steps;
 }
 Target BeforeHit(const Byte* o) noexcept {
-    const auto target=stepobj::Reads(o,kTeam+4) ? LookupTarget(o,At<int>(o,kTeam)) : Target{};
+    const auto target=active && stepobj::Reads(o,kTeam+4) ? LookupTarget(o,At<int>(o,kTeam)) : Target{};
     return target;
 }
 void Hit(const Byte* o,Target target,const Attack& attack,float damage,float hp,bool dead) noexcept {
     if(!active)return;
     AddDamage(w.friendly,w.enemy,attack.side,damage);
-    if(auto* r=table.Register(o,ObjRef::Of(o).ctrl,target,clock.elapsed,Position(o),hp,true))
+    if(auto* r=tables[0].Register(o,ObjRef::Of(o).ctrl,target,clock.elapsed,Position(o),hp,true))
         Observe(*r,hp,dead,attack);
 }
 } // namespace crew::unitstats

@@ -619,14 +619,10 @@ def wait_population(game: str, log: str, timeout: float, gate=None, want: int = 
 # Changing these requires a new physics world or a new mission load. Re-enter for A and B alike.
 REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread'}
 # FIXED is read once in a launch, the device's or a hook's making: a new value in the ini is loaded and changes nothing (or, installed off,
-# cannot come on). NativeCloud12, NativeRayPack12 and NativeScars12 are published every frame (gpufx.cpp PublishOptions): not here.
-FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix',
-         'TexturePool', 'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent',
-         'FrameD3D12', 'NativePresent12', 'NativeField12', 'NativeFieldColor12', 'NativeFieldMulti12', 'NativeFieldShadow12', 'NativePost12',
-         'NativePostShared12', 'NativeMesh12', 'NativeInstance12', 'NativeInterface12', 'NativeHud12', 'NativeTrails12', 'NativeCompute12',
-         'NativeMarks12', 'NativePlant12', 'NativeLeaf12', 'NativeSky12', 'NativeDecal12', 'NativeCluster12', 'NativeLighting12',
-         'NativeFXAA12', 'NativeAO12', 'NativeLayer12', 'VehicleWelding', 'BigWorld', 'TerrainShare', 'Edf41Sound', 'Edf41Ai',
-         'Edf41Mother', 'Edf41Mother401', 'Edf41Robo'}
+# cannot come on).
+FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix', 'TexturePool',
+         'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent', 'VehicleWelding', 'BigWorld', 'TerrainShare',
+         'Edf41Sound', 'Edf41Ai', 'Edf41Mother', 'Edf41Mother401', 'Edf41Robo'}
 
 
 def switch_names(settings: list[str]) -> set[str]:
