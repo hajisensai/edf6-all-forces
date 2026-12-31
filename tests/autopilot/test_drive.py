@@ -362,6 +362,51 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(len(rows), 4)
             self.assertTrue(drive.restore_placed(self.game))
 
+    def test_run_mount_and_restore_profiles(self):
+        import allforces_launch
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        def mounted(*args, **kwargs):
+            self.assertTrue(allforces_launch.is_mounted(self.game))
+            self.assertEqual((self.plugins / 'EDF6VehicleCrew.dll').read_bytes(), b'crew')
+            return 0
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), patch.object(drive, 'run', mounted):
+            self.assertEqual(drive.command_main(['run', 'RM015']), 0)
+            self.assertFalse(allforces_launch.is_mounted(self.game))
+            with drive.test_mount(self.game):
+                self.assertEqual(drive.command_main(['run', 'RM015']), 0)
+                self.assertTrue(allforces_launch.is_mounted(self.game))
+
+    def test_restore_selects_only_profile_with_work(self):
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game):
+            drive.install(self.game)
+            with patch.object(drive, 'test_mount', side_effect=AssertionError('wrong profile')):
+                self.assertEqual(drive.command_main(['restore']), 0)
+            self.assertFalse(drive.anything_left(self.game))
+            with drive.test_mount(self.game):
+                drive.install(self.game)
+            self.assertEqual(drive.command_main(['restore']), 0)
+            self.assertFalse((af / (drive.NAME + '.session.json')).exists())
+
+    def test_restore_conflicting_profiles(self):
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        with drive.test_mount(self.game):
+            drive.install(self.game)
+        drive.place_file(self.game, 'Plugins/new.dll', b'test')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(drive.command_main(['restore']), 1)
+        for directory in (self.plugins, af):
+            self.assertIn(str(directory), out.getvalue())
+        self.assertTrue((af / (drive.NAME + '.session.json')).exists())
+        self.assertEqual((self.plugins / 'new.dll').read_bytes(), b'test')
+        self.assertTrue(drive.anything_left(self.game))
+
     def test_live_isolated_mount(self):
         import allforces_launch
         af = Path(self.game, 'Mods-AllForces', 'Plugins')
@@ -1267,8 +1312,25 @@ class DriverTest(unittest.TestCase):
         backup.write_bytes(b'changed')
         stamp = 1234567890123456700
         os.utime(target, ns=(stamp, stamp))
-        self.assertTrue(drive.restore_placed(self.game))
+        self.assertFalse(drive.restore_placed(self.game))
         self.assertEqual(target.stat().st_mtime_ns, stamp)
+        self.assertEqual(backup.read_bytes(), b'changed')
+        self.assertEqual(drive._manifest(self.game)[0]['kept'], entry['kept'])
+
+    def test_wrong_original_digest_never_discards_only_backup(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        entry, = drive._manifest(self.game)
+        entry['original_sha256'] = entry['payload_sha256']
+        backup = Path(drive.placed_dir(self.game), entry['kept'])
+        for restored in (False, True):
+            entry['restored'] = restored
+            drive._write_manifest(self.game, [entry])
+            self.assertFalse(drive.restore_placed(self.game))
+            self.assertEqual(backup.read_bytes(), b'installed')
+            self.assertEqual(target.read_bytes(), b'ours')
+            self.assertEqual(drive._manifest(self.game)[0]['kept'], entry['kept'])
 
     def test_restore_partial_write_then_rerun(self):
         target = self.plugins / 'crew.dll'

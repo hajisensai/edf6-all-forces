@@ -591,7 +591,9 @@ def restore_placed(game: str) -> bool:
     uninstalled (when its session is there): a file still holding the payload gets its original back byte for byte
     (mtime too) or is removed when there was none; one already holding the original needs nothing; one changed by
     someone else is left as it is, with its original and its manifest entry kept (said so). The game must be closed.
-    True when nothing is left."""
+    True when nothing is left. Digest checks cannot cover a write between the final check and replacement (R4)
+    or distinguish a later byte-identical install (R5). Losing the manifest of additions only leaves no backups
+    from which to identify those additions (R8)."""
     require_closed()
     try:
         entries = _manifest(game)
@@ -656,8 +658,8 @@ def restore_placed(game: str) -> bool:
             kept = os.path.join(placed_dir(game), e['kept'])
             if os.path.exists(kept):
                 path = os.path.join(game, 'Mods', e['dest'])
-                if _sha(path) != e['original_sha256']:
-                    print('changed after restore: left as it is:', path, 'original kept at', kept)
+                if _sha(kept) != e['original_sha256'] or _sha(path) != e['original_sha256']:
+                    print('backup or destination differs from the original:', path, 'backup kept at', kept)
                     left.append(e)
                     continue
                 os.remove(kept)
@@ -685,9 +687,24 @@ def restore_placed(game: str) -> bool:
     return not left and not stray
 
 
-def anything_left(game: str) -> bool:
-    """A run's placements (placed_dir) or its autopilot (its session) still in the game folder: restore_placed's work."""
-    return os.path.lexists(placed_dir(game)) or os.path.isfile(os.path.join(plugins(game), NAME + '.session.json'))
+def anything_left(game: str, profile: str = 'Mods') -> bool:
+    """A placement directory or owned autopilot session, even in an unmounted profile."""
+    directory = os.path.join(game, profile, 'Plugins')
+    return (os.path.lexists(os.path.join(directory, NAME + '.placed')) or
+            os.path.isfile(os.path.join(directory, NAME + '.session.json')))
+
+
+def restore(game: str) -> bool:
+    require_closed()
+    current, other = anything_left(game), anything_left(game, modfiles.AF_DIR)
+    if current and other:
+        print('both profiles have unfinished tests, neither touched:', plugins(game),
+              os.path.join(game, modfiles.AF_DIR, 'Plugins'))
+        return False
+    if other:
+        with test_mount(game):
+            return anything_left(game) and restore_placed(game)
+    return restore_placed(game)
 
 
 def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
@@ -1586,8 +1603,7 @@ def command_main(argv: list[str]) -> int:
             print('AUDIO FAIL:', fault)
             return 1
     elif cmd == 'restore':
-        with test_mount(game):
-            return 0 if restore_placed(game) else 1
+        return 0 if restore(game) else 1
     elif cmd == 'launch':
         launch(game)
     elif cmd == 'hide':
@@ -1615,8 +1631,9 @@ def command_main(argv: list[str]) -> int:
             options['gate'] = Gate()
             options['during'] = tour_during(game, tour['missions'], difficulty, tour['count'], tour['stay'], loadouts,
                                             options['gate'], result)
-        rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
-                 int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
+        with test_mount(game):
+            rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
+                     int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
         if tour:
             print(f'tour: {result["entered"]} of {tour["count"]} loads ran' +
                   (f'; stopped: {result["error"]}' if result['error'] else ''))
