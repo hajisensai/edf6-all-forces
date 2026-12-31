@@ -17,7 +17,7 @@
 #include "layout.h"
 #include "memory.h"
 #include "npcai.h"
-#include "payload.h"
+#include "seat_turret_fire.h"
 #include "object_net_transport.h"
 #include "seat_net.h"
 #include "seat_turret_net.h"
@@ -255,7 +255,7 @@ void FrameLocked(unsigned char* v) noexcept {
     x->seen=now;x->lastMs=now;
     const bool runs=RunsUnmannedTurrets(v),autoOn=VehicleAutoTurretsOn(v);
     seat_turret_net::State out{};
-    unsigned fired=0;
+    unsigned attempted=0;
     for(int n=0;n<x->count;++n) {
         Turret& t=x->t[n];
         Aim want{};bool fire=false;
@@ -263,7 +263,7 @@ void FrameLocked(unsigned char* v) noexcept {
         if(!t.here && now-t.remoteAt<=seat_turret_net::kRemoteMs)want=t.remote;
         seat_turret::Swing(t.now,want,LimitsOf(*t.spec),dt,kOnAim);
         // Its own fire after the turn (HasShot: the muzzle's line as last built), once a seat.
-        if(fire && !(fired&(1u<<t.seat))){fired|=1u<<t.seat;UnmannedTurretsFire(v,t.seat);}
+        if(fire)seat_turret::FireOnce(v,t.seat,attempted);
         if(t.here && t.holder<static_cast<int>(seat_net::kMostHolders)) {
             out.trained|=static_cast<std::uint8_t>(1u<<n);
             out.holder[n]=static_cast<std::int16_t>(t.holder);out.yaw[n]=t.now.yaw;out.pitch[n]=t.now.pitch;
