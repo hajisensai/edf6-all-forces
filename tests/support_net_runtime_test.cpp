@@ -37,7 +37,17 @@ unsigned gravityPackets=0;
 unsigned qmarkPackets=0,qmarkContexts=0,qmarkResets=0;std::uint32_t qmarkPeers=0;bool qmarkReady=false;
 EDF6CoopPeer Peer(const char* id) { EDF6CoopPeer p{};strcpy_s(p.id,id);return p; }
 // flags/key: as EDF6Coop ABI 3 delivers them (EDF6CoopExtensionMessage: bit 0 a state message, and its key).
-struct Packet { EDF6CoopPeer sender;unsigned char bytes[crew::support_net::kWireSize];std::uint32_t flags=0,key=0; };
+struct Packet {
+    EDF6CoopPeer sender;
+    unsigned char bytes[crew::support_net::kWireSize];
+    std::uint32_t flags=0,key=0;
+    std::uint64_t receivedOn=0;
+};
+// Keep the same two identities at the same indices during promotion and demotion.
+bool stablePair=false;
+const char* LocalName() {return stablePair || host ? "host":"client";}
+const char* RemoteName() {return stablePair || host ? "client":"host";}
+std::uint64_t helloChallenge=0;
 std::deque<Packet> incoming;
 HMODULE WINAPI Module(LPCWSTR name) {
     if(!wcscmp(name,L"EOSSDK-Win64-Shipping.dll"))return reinterpret_cast<HMODULE>(2);
@@ -310,24 +320,27 @@ void Check(bool ok,const char* why) { ++checks;if(!ok){std::fprintf(stderr,"FAIL
 std::uint32_t EDF6COOP_CALL Room(EDF6CoopRoomStatus* out) {
     Check(out && out->size==sizeof(*out),"room() gets its size");
     out->ready=ready;out->isHost=host;out->rosterVersion=generation;out->worldEpoch=1;out->peerCount=peerCount;
-    out->local=Peer(host ? "host" : "client");out->host=Peer("host");return 1;
+    out->local=Peer(LocalName());out->host=Peer(host ? LocalName():RemoteName());return 1;
 }
 std::uint32_t EDF6COOP_CALL PeerAt(std::uint64_t roster,std::uint32_t index,EDF6CoopPeerStatus* out) {
     if(roster!=generation || index>=peerCount || stale)return 0;
-    out->state=EDF6COOP_PEER_READY;out->generation=link;out->id=Peer(host ? "client" : "host");return 1;
+    out->state=EDF6COOP_PEER_READY;out->generation=link;out->id=Peer(RemoteName());return 1;
 }
 // Every reliable message: the support protocol's (counted in sendCount), enemy control's bounded one (its limits), a
 // channel's.
 std::uint32_t EDF6COOP_CALL Send(std::uint64_t expected,const EDF6CoopPeer* target,std::uint32_t lane,const void* bytes,
                                  std::uint32_t size,std::uint32_t byteLimit,std::uint32_t packetLimit) {
-    Check(expected==link && target && !std::strcmp(target->id,host ? "client" : "host"),"send binds the peer and its link generation");
+    Check(expected==link && target && !std::strcmp(target->id,RemoteName()),"send binds the peer and its link generation");
     Check(lane<EDF6COOP_EXTENSION_LANES,"send names a lane");
     if(byteLimit || packetLimit) {
         Check(bytes && size==4 && byteLimit==768*1024 && packetLimit==768,"bounded send forwards the caller's real SDK ceilings exactly");
         ++boundedSendCalls;return boundedSendResult;
     }
     Message m;
-    if(Decode(bytes,size,m)){Check(lane==crew::plugin_net::laneSupport,"the support protocol on its lane");++sendCount;}
+    if(Decode(bytes,size,m)) {
+        Check(lane==crew::plugin_net::laneSupport,"the support protocol on its lane");++sendCount;
+        if(m.kind==Kind::hello)helloChallenge=m.challenge;
+    }
     else if(blockChannels)return EDF6COOP_EXTENSION_SEND_WOULD_BLOCK;
     else ++otherSends;
     return EDF6COOP_EXTENSION_SEND_ACCEPTED;
@@ -347,8 +360,9 @@ std::uint32_t EDF6COOP_CALL Poll(std::uint64_t roster,EDF6CoopExtensionMessage* 
     ++batchPolls;*out=0;
     while(*out<most && !incoming.empty() && (*out+1)*kWireSize<=bytes) {
         // Coop names a sender only by its roster index: one outside the roster never reaches the plugin.
-        if(std::strcmp(incoming.front().sender.id,"client") || peerCount!=1){incoming.pop_front();continue;}
-        items[*out]={0,*out*kWireSize,kWireSize,incoming.front().flags,incoming.front().key,0,link};
+        if(std::strcmp(incoming.front().sender.id,RemoteName()) || peerCount!=1){incoming.pop_front();continue;}
+        const auto& packet=incoming.front();
+        items[*out]={0,*out*kWireSize,kWireSize,packet.flags,packet.key,0,packet.receivedOn ? packet.receivedOn : link};
         std::memcpy(static_cast<unsigned char*>(buffer)+*out*kWireSize,incoming.front().bytes,kWireSize);
         incoming.pop_front();++*out;
     }
@@ -432,6 +446,82 @@ void Notices() {
     online=false;Step();
     Check(!crew::SupportNetNotice(text,200),"offline: no notice");
     installed=true;online=true;MissionReset();
+}
+// A sealed mission cannot reinterpret a transaction's peer indexes or
+// swap its authority. A transport blip may only resume the same roles.
+void HostChange() {
+    stablePair=true;installed=online=ready=host=gateReady=true;peerCount=1;
+    ++generation;++link;tick+=1000;
+    crew::ConfigureSupportNet({&PlanCall,&Validate,&Spawn,&Destroy,&Derive});
+    const auto inject=[](const Message& msg,std::uint64_t receivedOn=0) {
+        Packet p{};p.sender=Peer(RemoteName());p.receivedOn=receivedOn;
+        Check(Encode(msg,p.bytes,sizeof p.bytes),"host-change fixture encodes actual support message");
+        incoming.push_back(p);
+    };
+    Message hello;hello.kind=Kind::hello;hello.request=1;hello.challenge=123;
+    inject(hello);Step();
+    Check(crew::session.RoomReady() && crew::plugin_net::Host(),"initial host handshake");
+    blockChannels=true;
+    Check(crew::SendCommand(1,"NCMDxxxx",8) && crew::outbox.Count()==1,"old host has a blocked outbound message");
+    blockChannels=false;
+    const auto sent=otherSends;
+    host=false;++generation;++link;Step();
+    Check(!crew::running && crew::blockedUntilMission && !crew::plugin_net::Ready() &&
+          !crew::outbox.Count() && otherSends==sent,"demotion closes the old authority without flushing into the new room");
+    const auto polls=batchPolls;
+    Step();Check(batchPolls==polls,"the sealed mission no longer drains the old room");
+
+    MissionReset();++generation;tick+=1000;helloChallenge=0;Step();
+    Check(helloChallenge && !crew::plugin_net::Ready(),"new mission guest waits for this handshake");
+    Message welcome;welcome.kind=Kind::welcome;welcome.challenge=helloChallenge;welcome.epoch=200;
+    welcome.request=1;welcome.ok=1;
+    inject(welcome,link-1);Step();
+    Check(!crew::session.Up() && !crew::plugin_net::Ready(),"welcome on a retired link is not a guest handshake");
+    inject(welcome);Step();
+    Check(crew::session.RoomReady() && !crew::plugin_net::Host() && crew::plugin_net::HostPeer()==1,
+          "a fresh mission activates the new host's guest");
+    const auto previousWelcome=welcome;
+    ready=false;Step();ready=true;tick+=1000;Step();
+    Check(helloChallenge!=previousWelcome.challenge && !crew::blockedUntilMission,
+          "a same-role transport interruption can resume with a fresh challenge");
+    inject(previousWelcome);Step();
+    Check(!crew::session.Up(),"late welcome from before suspension does not select a room");
+    welcome.challenge=helloChallenge;inject(welcome);Step();
+    Check(crew::session.RoomReady() && crew::session.Epoch()==welcome.epoch,"the guest can rejoin its original epoch");
+    host=true;++generation;++link;Step();
+    Check(!crew::running && crew::blockedUntilMission && !crew::plugin_net::Ready(),
+          "guest promotion cannot reuse its old host's transaction ledger");
+
+    MissionReset();++generation;tick+=1000;inject(welcome);Step();
+    const auto newEpoch=crew::session.Epoch();
+    Check(crew::plugin_net::Host() && newEpoch && newEpoch!=welcome.epoch && !crew::session.RoomReady(),
+          "late former-host welcome cannot activate a new host's peer");
+    inject(hello);Step();
+    Check(crew::session.RoomReady() && crew::session.Epoch()==newEpoch,"fresh peer handshake releases the promoted host");
+    MissionReset();stablePair=false;peerCount=0;
+    Check(!crew::running && !crew::session.Epoch() && !crew::plugin_net::Ready() && !crew::outbox.Count(),
+          "the room's handshake and outbound queue vanish together");
+
+    // In contrast to a transport pause, the explicit mission reset owns
+    // the native transaction teardown. Reusing its first plan must not
+    // let a late local failure for the old token cancel the new child.
+    ++generation;Step();
+    Plan child{};child.catalogId=kPreparedDroneCatalog;child.count=1;crew::netref::MakePlayer(0,child.requester);
+    auto& unit=child.units[0];unit.resourceId=crew::kSupportSubDroneResource;unit.variant=99;
+    unit.matrix[0]=unit.matrix[5]=unit.matrix[10]=unit.matrix[15]=1;
+    const auto old=crew::SubmitPreparedSupportPlan(child);Step();
+    Check(old && crew::SupportTransactionActive(old),"fixture has an activated native child before leaving");
+    const auto destroyed=destroyCount;
+    crew::SupportMissionReturnedToLobby();Step();
+    Check(crew::SupportNetShut() && !crew::SupportRequestsOpen() && !crew::SubmitPreparedSupportPlan(child),
+          "the lobby is not a resumed support mission");
+    MissionReset();++generation;Step();
+    Check(destroyCount==destroyed+1 && !crew::SupportTransactionActive(old),"next mission retired the old child exactly once");
+    const auto next=crew::SubmitPreparedSupportPlan(child);Step();
+    crew::ReportSupportFailure(old);
+    Check(next && next!=old && crew::SupportTransactionActive(next) && destroyCount==destroyed+1,
+          "an old-world rollback cannot cancel a new child with the same plan");
+    MissionReset();
 }
 void WorldParticipants() {
     installed=true;online=true;ready=false;actors=2;expectedActors=3;gateReady=false;
@@ -653,5 +743,6 @@ int main() {
     MissionReset();
     WorldParticipants();
     Notices();
+    HostChange();
     std::printf("support runtime bridge: %d checks passed\n",checks);
 }
