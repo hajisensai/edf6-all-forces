@@ -195,7 +195,7 @@ def exec_job(job: str) -> int:
             bad = wrong_files(job, spec['sha256'])
             if why:
                 rc = REFUSED
-                log.write(f'remote_live: not started: {why}; the owner using it: --anyway (ask them first)\n')
+                log.write(f'remote_live: not started: {why} (--anyway: although the owner uses it; ask them first)\n')
             elif bad:
                 log.write(f'remote_live: not started: these arrived damaged: {bad}\n')
             else:
