@@ -41,6 +41,15 @@ Modes active;
 bool owned=false;
 int draws=0,restored=0;
 float fraction=0;
+camera::Frame display;
+bool cameraBeforePose=false;
+void DrawCameras(float phase) noexcept {
+    display.Draw(2);
+    cameraBeforePose=!owned && display.alpha==phase;
+}
+void FinishCameras() noexcept {display.Open(0,1.f);}
+bool PictureEye(const void* id,float out[3]) noexcept {return display.Eye(2,id,out);}
+float PictureAlpha(float phase) noexcept {return display.epoch?display.alpha:phase;}
 const Modes& Now() noexcept {return active;}
 bool OwnsPoses() noexcept {return owned;}
 void DrawPoses(float alpha) noexcept {++draws;owned=true;fraction=alpha;}
@@ -650,6 +659,29 @@ void RootIdentity() {
 // 4b. Where the poses are written: not at BeginFrame (System::Update deletes objects after it), not at the render
 // recording's call (0x1198FA4: the recording copies the poses again before it draws), at its first projection, once; the
 // end fence puts them back.
+void CameraWindow() {
+    Reset();
+    const M4 a=Pose(0.f,0,0,0),b=Pose(.4f,4,0,2);
+    TickTo(cam,a,.8f);TickTo(cam,b,1.f);
+    picture::camera::Pair pair;
+    Check(picture::CameraSteps(cam,pair) && !picture::CameraSteps(cam2,pair),"only stepped cameras have a pair");
+    std::memcpy(cam2,cam,sizeof cam);
+    framerateview::BeginFrame(0,.25f);
+    picture::active.poses=picture::active.camera=true;
+    picture::display.Open(2,.25f);
+    Check(picture::display.Bind(cam,&pair,cam2,false,&pair),"camera window attached");
+    Record();
+    // Even a further callback using the owner identity cannot write the real camera.
+    Project(cam);
+    float eye[3]{};
+    Check(picture::cameraBeforePose && FrameRateAlpha()==.25f && FrameRateDrawnEye(cam,eye) && eye[0]==1.f,
+          "projection takes the private image before the pose turn");
+    Check(Same(World(cam),b.m,64) && Fov(cam)==1.f && !Find(cam)->written &&
+          Near(World(cam2),Pose(.1f,1,0,.5f).m),"no live camera blend or pending restore");
+    Fence();
+    Check(!FrameRateDrawnEye(cam,eye) && Same(World(cam),b.m,64),"fence retires the private image");
+    picture::active={};
+}
 void SnapshotWindow() {
     Reset();
     picture::active.poses=true;
@@ -897,6 +929,7 @@ int main() {
     PrevCur();
     Roots();
     SnapshotWindow();
+    CameraWindow();
     RecordPoint();
     Riding();
     RootSampling();

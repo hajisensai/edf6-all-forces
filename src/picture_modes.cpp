@@ -2,6 +2,7 @@
 #include "picture_shadow.h"
 #include "picture_record.h"
 #include "picture_poses.h"
+#include "picture_camera.h"
 #include "snapshot_feed.h"
 #include "frame_rate.h"
 #include "config.h"
@@ -20,6 +21,7 @@ Modes Requested(const Config& c) noexcept {
             c.uiLayer!=0,c.splitRing!=0,c.splitApp!=0,c.pictureThread!=0};
 }
 bool Enabled() noexcept {return selected.record && !refused;}
+bool PrivateProjection() noexcept {return Now().camera;}
 void* Open(void* system) noexcept {
     const auto state=system && system==RecordSystem() ? RefreshShadow(system) : Shadow::kUnavailable;
     skipped=state!=Shadow::kOk;
@@ -44,12 +46,14 @@ bool Install() noexcept {
     if(c.snapshotProbe || !RecordDriverReady() || !InstallShadow() || !renderrecord::Install()) {
         Refuse("recording owner, frame gate, independent snapshot probe or fence");return false;
     }
-    renderrecord::Halves pair{nullptr,nullptr,Enabled,Open,KeepShadow,CameraId,CopyProjectionInputs};
+    renderrecord::Halves pair{nullptr,nullptr,Enabled,Open,KeepShadow,CameraId,CopyProjectionInputs,PrivateProjection};
     if(!PrepareRecording(pair.front,pair.back) || !renderrecord::InstallSplit(pair)) {
         Refuse("recording boundaries");return false;
     }
     ready.poses=InstallPoses();
     if(!ready.poses)Log("PICTURE poses unavailable: no step or recording observer");
+    ready.camera=ready.poses && InstallCameras();
+    if(ready.poses && !ready.camera)Log("PICTURE camera unavailable: marker or environment binding");
     installed=true;
     Log("PICTURE installed capable=%03X",ready.Bits());
     return true;
@@ -71,6 +75,7 @@ void Latch() noexcept {
     const auto& c=Cfg();
     auto next=c.enabled && c.frameRateCap ? snapshot::feed::Resolve(Requested(c),ready,c.snapshotProbe!=0) : off;
     if(next.Bits()==selected.Bits())return;
+    if(selected.camera && !next.camera)ResetCameras();
     if(selected.poses && !next.poses)ResetPoses();
     if(selected.record && !next.record)DropShadow();
     if(refused)return;
@@ -87,5 +92,5 @@ void NoteSteps(std::uint32_t n) noexcept {if(Installed())windows.Complete(n);}
 std::uint64_t WindowStep() noexcept {return windows.Step();}
 std::uint32_t Epoch() noexcept {return windows.Epoch();}
 void RunWindow() noexcept {if(!windows.Run())Refuse("invalid recording window");}
-void ResetWindow() noexcept {windows.Reset();skipped=false;ResetPoses();}
+void ResetWindow() noexcept {windows.Reset();skipped=false;ResetCameras();ResetPoses();}
 } // namespace crew::picture

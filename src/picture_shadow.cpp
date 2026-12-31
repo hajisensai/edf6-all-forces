@@ -131,7 +131,10 @@ void* RecordSystem() noexcept {
 const void* CameraId(const void* p) noexcept {return recording ? recording->Identity(p) : p;}
 void* ShadowOf(const void* p) noexcept {return recording ? recording->Picture(p) : nullptr;}
 void CopyProjectionInputs(void* camera) noexcept {
-    if(recording)if(auto* c=recording->Find(camera))c->Inputs();
+    if(recording)if(auto* c=recording->Find(camera)) {
+        if(Now().camera)c->projected=true; // every turn already wrote this private projection
+        else c->Inputs();
+    }
 }
 
 void* BindLens(void* camera,void* control) noexcept {

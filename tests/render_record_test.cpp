@@ -214,6 +214,20 @@ void Pose(void* p,const int*,bool first) noexcept {
     Check(p==&originalCamera && first && !renderrecord::FrontHalf(),"one first projection uses owner");
     ++projections;originalCamera=7;order[orderAt++]='p';
 }
+bool PrivateProjection() noexcept {return true;}
+bool adjusted=false;
+void PrivateMove(void* p,const int*,bool first) noexcept {
+    Check(first && p==&privateCamera && originalCamera==3,"weapon turn only receives the private image");
+    *static_cast<int*>(p)+=3;
+    adjusted=true;
+}
+void PrivateCheck(void* p,const int*,bool) noexcept {
+    Check(adjusted && p==&privateCamera && privateCamera==7 && originalCamera==3,
+          "occlusion turn sees the same changed image without writing the owner");
+}
+void MarkProjected(void* p) noexcept {
+    Check(p==&privateCamera && privateCamera==7 && originalCamera==3,"published without owner recopy");
+}
 void* Back(void* p,std::uint64_t x,std::uint64_t y) {
     Check(p==(available?&privateSystem:&originalSystem) && x==0x12345678ABCDEF01ull && y==17,"back receives selected System");
     Check(!renderrecord::FrontHalf() && renderrecord::DrawingCopy()==available,"original back on unavailable frame");
@@ -242,6 +256,14 @@ void Split() {
         Check(!recordOpen && !renderrecord::DrawingCopy() && !renderrecord::FrontHalf(),"closed outside its recording");
     }
     Check(bound==2 && projections==2 && copied==1 && finished==1,"never replay the front or publish a failed binding");
+    available=true;originalCamera=3;privateCamera=4;orderAt=0;
+    halves.privateProjection=PrivateProjection;
+    halves.syncInputs=MarkProjected;
+    renderrecord::SetProject(renderrecord::Slot::kFrameRate,nullptr);
+    renderrecord::SetProject(renderrecord::Slot::kGunShake,PrivateMove);
+    renderrecord::SetProject(renderrecord::Slot::kFirstPerson,PrivateCheck);
+    RecordHook(&originalSystem,0x12345678ABCDEF01ull,17);
+    Check(adjusted && originalCamera==3 && privateCamera==7 && copied==1,"keeps the real camera untouched");
     halves={};
 }
 }  // namespace

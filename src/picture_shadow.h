@@ -9,7 +9,8 @@ void* ShadowSystem() noexcept;
 void* RecordSystem() noexcept;
 const void* CameraId(const void* camera) noexcept;
 void* ShadowOf(const void* camera) noexcept;
-// Called only for a mapped camera, after the original registered turns.
+// Called only for a mapped camera, after all registered turns. In camera
+// snapshot mode this records the projection without recopying its inputs.
 void CopyProjectionInputs(void* camera) noexcept;
 // A trace camera can be selected during viewport zero's projection.
 // The factory and the native activate/deactivate calls always use the owner.

@@ -62,6 +62,35 @@ def check(dll):
             dst = int(insn.op_str, 0)
             assert all(not (site < dst < site+dis[site].size) for site in (first, second))
     print('recording: selectors, stack, lock scopes, submit and unwind boundaries verified')
+    # Follow the two new producer calls into the installed image. In
+    # particular, the projection copy alone is not a valid marker owner.
+    camera = (Path(__file__).resolve().parents[1]/'src'/'picture_camera.cpp').read_text(encoding='utf8')
+    names = {k: int(v,16) for k,v in re.findall(
+        r'\b(marksCall|marksFn|timeCall|timeFn|environment|renderer)=0x([0-9A-F]+)',camera)}
+    for family in ('marks','time'):
+        site = names[family+'Call']
+        signature = re.search(r'\b'+family+r'Code\[\]=\{([^}]+)\}',camera).group(1)
+        expected = bytes(int(x,0) for x in signature.split(','))
+        assert data[site+5-len(expected):site+5] == expected
+        assert data[site] == 0xE8 and site+5+struct.unpack_from('<i',data,site+1)[0] == names[family+'Fn']
+    for at,expected in ((names['marksCall']-7,0x20B2958),(names['timeCall']-7,names['environment']),
+                        (names['timeCall']-14,names['renderer']),(0x119784D,names['renderer'])):
+        assert at+7+struct.unpack_from('<i',data,at+3)[0] == expected
+    assert names['marksFn']==0x11977F0 and names['timeFn']==0x112BAA0
+    assert struct.unpack_from('<Q',data,0x1768C10+5*8)[0]-pe.OPTIONAL_HEADER.ImageBase==0xF7B80
+    code.detail=True
+    for at,base_register,offset in (
+            (0x11977FF,'rcx',0x4D8),(0x118D99E,'rdi',0x208),
+            (0xF7BCB,'rdi',0x358),(0xF80DC,'rdi',0x360),
+            (0xF7C85,'rdi',0xB00),(0xF6D8D,'rdi',0xB40),
+            (0xF811A,'rdi',0x5E8),(0xF8121,'rdi',0x5F8),
+            (0xFA0ED,'r14',0x1D8),(0xFA137,'r14',0x1E8),
+            (0x1198DEF,'r14',0xCD8),(0x1198DFE,'r14',0xCDC),
+            (0x1198E1C,'r14',0xCE4)):
+        inst=next(code.disasm(data[at:at+15],at))
+        assert any(o.type==capstone.CS_OP_MEM and inst.reg_name(o.mem.base)==base_register and
+                   o.mem.disp==offset for o in inst.operands), hex(at)
+    print('camera: both caller signatures, globals, marker lists, environment time and pause verified')
 
 
 if __name__ == '__main__':

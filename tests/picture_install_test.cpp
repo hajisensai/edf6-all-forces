@@ -34,6 +34,9 @@ bool InstallSplit(Halves parts) noexcept {slots=parts;return true;}
 }
 namespace picture {
 unsigned poseInstalls=0,poseResets=0;
+unsigned cameraInstalls=0,cameraResets=0;
+bool InstallCameras() noexcept {++cameraInstalls;return poseInstalls==1;}
+void ResetCameras() noexcept {++cameraResets;}
 bool InstallPoses() noexcept {++poseInstalls;return true;}
 void ResetPoses() noexcept {++poseResets;}
 bool InstallShadow() noexcept {return fence;}
@@ -83,9 +86,15 @@ int main(int argc,char** argv) {
         config.snapshotPoses=1;
         Latch();
         Check(poseInstalls==1 && Now().poses && PosesLatched(),"late pose activation");
+        config.snapshotCamera=1;
+        Latch();
+        Check(cameraInstalls==1 && Now().camera && slots.privateProjection && slots.privateProjection(),
+              "private camera selected only after the pose listener");
         config.snapshotProbe=1;
         Latch();
         Check(!Now().poses && !PosesLatched() && poseResets && Now().record,"probe owns the only reader");
+        Check(!Now().camera && !slots.privateProjection() && cameraResets,"probe closes the camera window");
+        config.snapshotCamera=0;
         config.snapshotProbe=0;
         config.snapshotPoses=0;
         config.splitRecord=0;
