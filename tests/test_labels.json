@@ -16412,7 +16412,8 @@
     "registry_index",
     "resets",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "air_support_arrival_is_the_flight_controls": {
@@ -16472,7 +16473,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "andryusha_marks_agree": {
@@ -16895,7 +16897,8 @@
     "src",
     "srcscan",
     "ticks",
-    "vc"
+    "vc",
+    "vehicle_flags"
    ]
   },
   "boardable_seats_take_every_class": {
@@ -17512,7 +17515,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "collision_box_codec_holds_its_child": {
@@ -17638,7 +17642,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "damage_stats_wired": {
@@ -17676,7 +17681,8 @@
     "registry_index",
     "resets",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "dreadnought_agrees": {
@@ -17869,7 +17875,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_asset_pack": {
@@ -18046,6 +18053,7 @@
     "modfiles",
     "os",
     "patched",
+    "raw_team_writes",
     "re",
     "registry",
     "registry_index",
@@ -18060,6 +18068,7 @@
     "ticks",
     "traceback",
     "vc",
+    "vehicle_flags",
     "vehicle_phase",
     "vehicle_step",
     "xm_units"
@@ -18098,7 +18107,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_big_dragon_sounds": {
@@ -18140,7 +18150,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_calls_convert": {
@@ -18247,7 +18258,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_class_names": {
@@ -18288,7 +18300,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_clone_destructor_slot": {
@@ -18361,7 +18374,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_dlc_objects": {
@@ -18398,7 +18412,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_dlc_packs": {
@@ -18434,7 +18449,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_dragon_catalog_names": {
@@ -18643,7 +18659,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_friends_load_in_edf6": {
@@ -18788,7 +18805,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_hector_gait": {
@@ -18944,7 +18962,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_kill_counters_save_slots": {
@@ -19012,7 +19031,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_map_wires_real": {
@@ -19319,7 +19339,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_mother401_parts_collision_layer": {
@@ -19355,7 +19376,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_mother401_parts_take_the_hull_level": {
@@ -19428,7 +19450,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "ticks"
+    "ticks",
+    "vehicle_flags"
    ]
   },
   "edf41_mother_parts_default_migrates": {
@@ -19512,7 +19535,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_motherships_not_faked": {
@@ -19546,7 +19570,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_net_contract": {
@@ -19632,7 +19657,8 @@
     "re",
     "src",
     "srcscan",
-    "tempfile"
+    "tempfile",
+    "vehicle_flags"
    ]
   },
   "edf41_objects_shipped": {
@@ -19668,7 +19694,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_outfit_item_label": {
@@ -19746,7 +19773,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "tempfile"
+    "tempfile",
+    "vehicle_flags"
    ]
   },
   "edf41_outfits_pipeline_math": {
@@ -19798,7 +19826,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_outfits_shipped": {
@@ -19831,7 +19860,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_rest_behaviour_real": {
@@ -19918,7 +19948,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_robo_registered": {
@@ -19952,7 +19983,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_shared_asset_backed_up_by_older_install": {
@@ -20126,7 +20158,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_sk_grass_real": {
@@ -20261,7 +20294,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_stat_lines": {
@@ -20351,7 +20385,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf41_story_small_dragons_upgrade": {
@@ -20389,7 +20424,8 @@
     "re",
     "src",
     "srcscan",
-    "tempfile"
+    "tempfile",
+    "vehicle_flags"
    ]
   },
   "edf41_trees_real": {
@@ -21103,7 +21139,8 @@
     "re",
     "src",
     "srcscan",
-    "tempfile"
+    "tempfile",
+    "vehicle_flags"
    ]
   },
   "edf5_campaign_ui_variants_real": {
@@ -21164,7 +21201,8 @@
     "re",
     "src",
     "srcscan",
-    "tempfile"
+    "tempfile",
+    "vehicle_flags"
    ]
   },
   "edf5_dlc_edf6_changed": {
@@ -21278,7 +21316,8 @@
     "re",
     "src",
     "srcscan",
-    "tempfile"
+    "tempfile",
+    "vehicle_flags"
    ]
   },
   "edf5_dlc_shipped": {
@@ -21312,7 +21351,8 @@
     "os",
     "re",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "edf5_found_by_gamedir": {
@@ -21622,6 +21662,7 @@
     "src",
     "srcscan",
     "vc",
+    "vehicle_flags",
     "vehicle_phase"
    ]
   },
@@ -22279,7 +22320,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "ticks"
+    "ticks",
+    "vehicle_flags"
    ]
   },
   "ground_mission_builders_take_the_game_alone": {
@@ -22352,6 +22394,7 @@
     "resets",
     "src",
     "srcscan",
+    "vehicle_flags",
     "vehicle_step"
    ]
   },
@@ -22688,7 +22731,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "heli_store_flies_its_own_arc": {
@@ -23372,6 +23416,7 @@
     "modfiles",
     "os",
     "patched",
+    "raw_team_writes",
     "re",
     "registry",
     "registry_index",
@@ -23386,6 +23431,7 @@
     "ticks",
     "traceback",
     "vc",
+    "vehicle_flags",
     "vehicle_phase",
     "vehicle_step",
     "xm_units"
@@ -24129,7 +24175,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "ticks"
+    "ticks",
+    "vehicle_flags"
    ]
   },
   "map_hides_stock_hud": {
@@ -24239,7 +24286,8 @@
     "registry_index",
     "resets",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "max_frame_latency_default_back_to_0": {
@@ -24577,6 +24625,7 @@
     "runs_when_disabled",
     "src",
     "srcscan",
+    "vehicle_flags",
     "vehicle_phase"
    ]
   },
@@ -24982,7 +25031,8 @@
     "resets",
     "src",
     "srcscan",
-    "ticks"
+    "ticks",
+    "vehicle_flags"
    ]
   },
   "play_edge_margin_is_the_big_maps": {
@@ -25156,7 +25206,8 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "ported_weapon_locators_fit": {
@@ -25314,7 +25365,8 @@
     "resets",
     "runs_when_disabled",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "prune_members_keeps_what_the_model_uses": {
@@ -26102,7 +26154,8 @@
     "runs_when_disabled",
     "sazabi_sound_wired",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "seam_field_makes_the_block_periodic": {
@@ -26296,6 +26349,7 @@
     "modfiles",
     "os",
     "patched",
+    "raw_team_writes",
     "re",
     "registry",
     "registry_index",
@@ -26311,6 +26365,7 @@
     "ticks",
     "traceback",
     "vc",
+    "vehicle_flags",
     "vehicle_phase",
     "vehicle_step",
     "xm_units"
@@ -26421,6 +26476,7 @@
     "sidecar_copies_agree",
     "src",
     "srcscan",
+    "vehicle_flags",
     "vehicle_phase"
    ]
   },
@@ -26494,6 +26550,7 @@
     "sight_zoom_wired",
     "src",
     "srcscan",
+    "vehicle_flags",
     "vehicle_step"
    ]
   },
@@ -26625,7 +26682,8 @@
     "src",
     "srcscan",
     "ticks",
-    "vc"
+    "vc",
+    "vehicle_flags"
    ]
   },
   "sound_at_takes_a_still_sound": {
@@ -27063,7 +27121,8 @@
     "registry_index",
     "split_missile_wired",
     "src",
-    "srcscan"
+    "srcscan",
+    "vehicle_flags"
    ]
   },
   "stock_gauges_wired": {
@@ -27105,7 +27164,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "stock_gauges_wired"
+    "stock_gauges_wired",
+    "vehicle_flags"
    ]
   },
   "stock_guidance_wired": {
@@ -27141,7 +27201,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "stock_guidance_wired"
+    "stock_guidance_wired",
+    "vehicle_flags"
    ]
   },
   "stock_gun_sight_ranged": {
@@ -27295,6 +27356,7 @@
     "srcscan",
     "stock_payload_and_seats_wired",
     "vc",
+    "vehicle_flags",
     "vehicle_phase"
    ]
   },
@@ -27370,7 +27432,8 @@
     "registry_index",
     "src",
     "srcscan",
-    "stock_vehicle_hud_wired"
+    "stock_vehicle_hud_wired",
+    "vehicle_flags"
    ]
   },
   "store_looks": {
@@ -27468,6 +27531,7 @@
     "src",
     "srcscan",
     "support_arrives_from_off_the_map",
+    "vehicle_flags",
     "vehicle_phase",
     "vehicle_step"
    ]
@@ -27760,8 +27824,10 @@
     "ROOT",
     "in_team_field",
     "os",
+    "raw_team_writes",
     "re",
     "src",
+    "srcscan",
     "team_changes_go_through_set_team"
    ]
   },
@@ -27891,7 +27957,8 @@
     "resets",
     "src",
     "srcscan",
-    "turret_aim_wired"
+    "turret_aim_wired",
+    "vehicle_flags"
    ]
   },
   "turret_cam_wired": {
@@ -27927,6 +27994,7 @@
     "src",
     "srcscan",
     "turret_cam_wired",
+    "vehicle_flags",
     "vehicle_step"
    ]
   },
@@ -27976,7 +28044,8 @@
     "srcscan",
     "ticks",
     "ultimate_copies_agree",
-    "vc"
+    "vc",
+    "vehicle_flags"
    ]
   },
   "uninstall_misaligned_skips_table": {
@@ -28118,6 +28187,7 @@
     "resets",
     "src",
     "srcscan",
+    "vehicle_flags",
     "vehicle_phase",
     "vehicle_ram_wired",
     "vehicle_step"
@@ -28158,6 +28228,7 @@
     "runs_when_disabled",
     "src",
     "srcscan",
+    "vehicle_flags",
     "vehicle_phase",
     "vehicle_sound_wired"
    ]

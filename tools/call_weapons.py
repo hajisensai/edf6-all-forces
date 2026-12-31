@@ -928,6 +928,11 @@ def load_shared(game_root: str) -> Shared:
 def stack(game_root: str) -> dict[str, bytes]:
     """Prepare the SGOs and shared tables without writing to Mods. Keep every existing row at its index and use
     placeholders for support calls on the map. Only generated data from verified inputs is reused."""
+    source = {rel: base(game_root, rel) for rel in SHARED}
+    before = row_ids(source[TABLE])
+    plan = plan_rows(before)
+    room = record_room(game_root)
+    check_room(len(before) + len(plan.appended), room)   # before the ports are built: a refusal costs nothing
     fast = stock is _REAL_STOCK
     s_digest = (lambda rel: stock_digest(game_root, rel)) if fast else None
     ports, left_out = pw.build(game_root, lambda rel: stock(game_root, rel), stock_digest=s_digest)
@@ -937,22 +942,14 @@ def stack(game_root: str) -> dict[str, bytes]:
               + '; '.join(reasons[:3]) + (' ...' if len(reasons) > 3 else ''))
     live = [c for c in CALLS if not placeholder(c)]   # a support on the map, an undeployed unit: a placeholder row
     fallback = {c.id for c in live if model_missing(c)}
-    source = {rel: base(game_root, rel) for rel in SHARED}
-    s: Shared | None = None
-    plan: Plan | None = None
     kept: set[str] = set()
-    if left_out:
-        # Only parse WEAPONTABLE.SGO upfront when a port is missing and may keep an existing row.
-        table_doc = dsgo.parse(source[TABLE])
-        before = [r.items[0] for r in _rows(table_doc, TABLE)]
-        plan = plan_rows(before)
+    if left_out:   # a missing port may keep its existing row
         kept = {p.id for p in pw.PORTS if p.id not in ports and left_out[p.id].startswith(pw.Unavailable.__name__)
                 and plan.at[p.id] < len(before) and before[plan.at[p.id]] == p.id
                 and all(os.path.isfile(_mods(game_root, rel)) for rel in pw.files(p))}
     # Port assets are returned directly by their converter. This stage depends only on which ports were built/kept
     # and their row definitions. Hash the effective registry values (including the order of any named DSGO fields).
     definitions = [(p.id, p.template, p.category, p.level, p.stars, p.game, p.text) for p in pw.PORTS]
-    room = record_room(game_root)
     ctx = mapcache.context('call_weapons', module='call_weapons', live=[c.id for c in live], fallback=sorted(fallback),
                            built=sorted(ports), kept=sorted(kept), room=room[0], fast_stock=fast,
                            ports=modfiles.sha256(json.dumps(definitions, ensure_ascii=False).encode()))
@@ -981,10 +978,6 @@ def stack(game_root: str) -> dict[str, bytes]:
     if result is None:
         s = Shared(dsgo.parse(source[TABLE]), {rel: dsgo.parse(source[rel]) for rel in TEXTS}, source)
         _check_counts(game_root, len(s.rows), {rel: len(s.text_rows(rel)) for rel in TEXTS})
-        before = s.ids
-        if plan is None:
-            plan = plan_rows(before)
-        check_room(len(before) + len(plan.appended), room)
         for rel in SHARED:
             inputs('BASE/' + rel)
         result = _stack_rows(s, plan, live, fallback, set(ports), kept,
