@@ -88,34 +88,25 @@ def regions(im, layout='tank'):
                 visible=radar>=250 and armour>=100 and weapon>=50 and reticle>=(85 if infantry else 13))
 
 
-def assess(text: str, frames: list[dict], *, direct: bool=True) -> dict:
+def assess(text: str, frames: list[dict]) -> dict:
     """Match actual MSAA allocation and HUD refresh to the presenting chain."""
     problems=[]
     expected=set(re.findall(r'\bFLIP HUD allocate extent=(\d+x\d+) samples=(\d+/\d+) format=(\d+)',text))
     used=set(re.findall(r'\bFLIP HUD refresh extent=(\d+x\d+) samples=(\d+/\d+) format=(\d+)',text))
     if 'FLIP HUD samples installed=1' not in text or not expected or expected!=used:
         problems.append('unconfirmed HUD target sampling')
-    if direct:
-        match=re.search(r'\bPRESENT12 direct (\d+x\d+) source_samples=(\d+) format=(\d+) status=00000000 active\b',text)
-        if not match or not re.search(r'\bPRESENT12 direct frames=[1-9]\d* ',text):
-            problems.append('no actual direct presentation')
-            match=None
-        if 'PRESENT12 submission failed' in text:
-            problems.append('present failed')
-    else:
-        match=re.search(r'\bFLIP resolved (\d+x\d+) MSAA (\d+) to presentation buffer\b',text)
-        if not match or 'PRESENT12 direct ' in text:
-            problems.append('no confirmed DX11 resolve')
-    if match and not any(size==match[1] and pair.split('/')[0]==match[2]=='8' and
-                         (not direct or fmt==match[3]) for size,pair,fmt in used):
+    match=re.search(r'\bFLIP resolved (\d+x\d+) MSAA (\d+) to presentation buffer\b',text)
+    if not match:
+        problems.append('no confirmed DX11 resolve')
+    elif not any(size==match[1] and pair.split('/')[0]==match[2]=='8' for size,pair,_ in used):
         problems.append('HUD samples do not match the original colour target')
     if len(frames)<3 or sum(bool(f['visible']) for f in frames)<3 or not frames[-1]['visible']:
         problems.append('incomplete or missing visible HUD')
-    return dict(verified=not problems,problems=problems,direct=direct,frames=frames,
+    return dict(verified=not problems,problems=problems,frames=frames,
                 surfaces=[dict(extent=x,samples=y,format=z) for x,y,z in sorted(used)])
 
 
-def read_run(directory: Path, text: str, *, direct: bool=True, layout: str='tank') -> dict:
+def read_run(directory: Path, text: str, *, layout: str='tank') -> dict:
     from PIL import Image
     frames=[]
     for path in sorted((directory/'shots').glob('*.png')):
@@ -124,4 +115,4 @@ def read_run(directory: Path, text: str, *, direct: bool=True, layout: str='tank
         with Image.open(path) as im:
             result=regions(im,layout)
         frames.append(dict(name=path.name,sha256=hashlib.sha256(path.read_bytes()).hexdigest(),**result))
-    return dict(layout=layout,**assess(text,frames,direct=direct))
+    return dict(layout=layout,**assess(text,frames))

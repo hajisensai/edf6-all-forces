@@ -1,24 +1,43 @@
 // The fork-join pool (src/worker_pool.h has the contract).
 #include "worker_pool.h"
+#include "step_ab_wait.h"
 #include <atomic>
 #include <cwchar>
 #include <immintrin.h>
+#pragma comment(lib,"synchronization.lib")
 
 namespace crew::workers {
 namespace {
 constexpr int kMostWorkers=8;
-constexpr int kChunk=2;          // indices a thread takes at a time: soldiers cost unevenly, so small pieces
+constexpr std::uint32_t kRunPiece=2;     // indices a thread takes at a time: soldiers cost unevenly, so small pieces
+constexpr int kLanes=static_cast<int>(Lane::Count);
+constexpr int kSlots=4;                  // batches of one lane at the same time; one more runs on its caller alone
+constexpr int kHelpers[kLanes]={3,6,2};
+constexpr int kSpin=400;                 // pauses before the caller sleeps for the last pieces (about 10-20 us)
 
-struct Job {
-    TaskFn fn=nullptr;
-    void* ctx=nullptr;
-    int count=0;
-    unsigned mxcsr=0;
-    std::atomic<int> next{0};        // the next index not taken
-    // High bit closes admission. Bits 8..15 are unused permits, bits
-    // 0..7 the number of workers actually holding a reference to this job.
+// Slots are static: a worker may look at one whose batch ended long ago, and learns that from the gate alone.
+#pragma warning(push)
+#pragma warning(disable:4324)   // padded on purpose: two batches share no cache line
+struct alignas(64) Batch {
+    // The high bit closes admission. Bits 8..15 are unused permits, bits 0..7 the workers inside.
     static constexpr unsigned closed=1u<<31,permit=1u<<8,active=permit-1;
     std::atomic<unsigned> gate{closed};
+    std::atomic<bool> owned{false};           // a caller has the slot
+    std::atomic<std::uint64_t> next{0};       // the next index not taken
+    std::atomic<std::uint64_t> count{0};      // atomic: Waiting reads it before admission
+    std::uint32_t grain=1;
+    TaskFn each=nullptr;                      // Run
+    RangeFn range=nullptr;                    // ParallelFor
+    void* ctx=nullptr;
+    unsigned mxcsr=0;
+    std::atomic<int> faults{0};
+    std::atomic<bool> faultTaken{false};
+    Fault first{};
+
+    bool Waiting() const noexcept {
+        const auto value=gate.load();
+        return !(value&closed) && value>=permit && next.load()<count.load();
+    }
     bool Enter() noexcept {
         auto value=gate.load();
         while(!(value&closed) && value>=permit) {
@@ -26,26 +45,50 @@ struct Job {
         }
         return false;
     }
-    bool LastAfterClose() noexcept {
-        const unsigned before=gate.fetch_sub(1);
-        return (before&(closed|active))==(closed|1u);
+    // back: the worker goes to a higher lane, another may take its place.
+    void Leave(bool back) noexcept {
+        auto value=gate.load();
+        unsigned to;
+        do to=value-1+(back && !(value&closed) ? permit : 0);
+        while(!gate.compare_exchange_weak(value,to));
+        if((to&(closed|active))==closed)WakeByAddressSingle(&gate);
     }
-    std::atomic<int> faults{0};
-    std::atomic<bool> faultTaken{false};
-    Fault first{};
+    // Every index has been taken: no one else in, then the ones inside out.
+    void Close() noexcept {
+        auto value=gate.fetch_or(closed)|closed;
+        if(value&active)for(int i=0;i<kSpin && (value&active);++i){_mm_pause();value=gate.load();}
+        while(value&active) {
+            WaitOnAddress(&gate,&value,sizeof value,INFINITE);
+            value=gate.load();
+        }
+    }
 };
+#pragma warning(pop)
 
-Job job;
+Batch batches[kLanes][kSlots];
+// Idle workers. A worker counts itself, looks at the batches once more and sleeps; a caller opens its batch, then takes
+// workers off the count and posts one credit for each. Taking oneself off again fails only when a credit is coming.
+std::atomic<int> idle{0};
 HANDLE wake=nullptr;
-std::atomic<int> pending{0}; // semaphore credits not yet collected
-HANDLE done=nullptr; // last admitted worker after the caller closed the gate
 HANDLE threads[kMostWorkers]{};
-int made=0;                          // workers running
+std::atomic<int> made{0};                 // workers running
+SRWLOCK makeLock=SRWLOCK_INIT;
 std::atomic<bool> quit{false};
 std::atomic<int> limit{0};
 std::atomic<DumpWriter> writer{nullptr};
 std::atomic<MINIDUMP_TYPE> dumpType{MiniDumpNormal};
 std::atomic<bool> dumpedOnce{false};
+thread_local bool inside=false;           // this thread runs a body
+
+bool TakeIdle() noexcept {
+    int n=idle.load();
+    while(n>0)if(idle.compare_exchange_weak(n,n-1))return true;
+    return false;
+}
+bool WaitingAbove(int lane) noexcept {
+    for(int l=0;l<lane;++l)for(const auto& b:batches[l])if(b.Waiting())return true;
+    return false;
+}
 
 int Workers() noexcept {
     SYSTEM_INFO si{};
@@ -58,7 +101,7 @@ int Workers() noexcept {
     return n;
 }
 
-void Dump(EXCEPTION_POINTERS* ep) noexcept {
+void Dump(EXCEPTION_POINTERS* ep,Fault& fault) noexcept {
     const DumpWriter write=writer.load();
     if(!write || dumpedOnce.exchange(true))return;
     wchar_t dir[MAX_PATH];
@@ -78,70 +121,121 @@ void Dump(EXCEPTION_POINTERS* ep) noexcept {
     MINIDUMP_EXCEPTION_INFORMATION info{GetCurrentThreadId(),ep,FALSE};
     write(GetCurrentProcess(),GetCurrentProcessId(),file,dumpType.load(),&info,nullptr,nullptr);
     CloseHandle(file);
-    job.first.dumped=true;
+    fault.dumped=true;
 }
 
-// The fault's facts kept (the first one's in full) before the stack unwinds; the call is then abandoned.
-int Caught(EXCEPTION_POINTERS* ep,int index) noexcept {
-    job.faults.fetch_add(1);
-    if(!job.faultTaken.exchange(true)) {
-        job.first.code=ep->ExceptionRecord->ExceptionCode;
-        job.first.address=ep->ExceptionRecord->ExceptionAddress;
-        job.first.index=index;
-        job.first.thread=GetCurrentThreadId();
-        Dump(ep);
+// The fault's facts kept (the first one's in full) before the stack unwinds; the piece is then abandoned.
+int Caught(EXCEPTION_POINTERS* ep,Batch& b,std::uint64_t index) noexcept {
+    b.faults.fetch_add(1);
+    if(!b.faultTaken.exchange(true)) {
+        b.first.code=ep->ExceptionRecord->ExceptionCode;
+        b.first.address=ep->ExceptionRecord->ExceptionAddress;
+        b.first.index=static_cast<int>(index);
+        b.first.thread=GetCurrentThreadId();
+        Dump(ep,b.first);
     }
     return EXCEPTION_EXECUTE_HANDLER;
 }
-
-void Call(int index) noexcept {
+void CallEach(Batch& b,std::uint64_t index) noexcept {
     __try {
-        job.fn(job.ctx,index);
-    } __except(Caught(GetExceptionInformation(),index)) {}
+        b.each(b.ctx,static_cast<int>(index));
+    } __except(Caught(GetExceptionInformation(),b,index)) {}
+}
+void CallRange(Batch& b,std::uint64_t begin,std::uint64_t end) noexcept {
+    __try {
+        b.range(b.ctx,static_cast<std::uint32_t>(begin),static_cast<std::uint32_t>(end));
+    } __except(Caught(GetExceptionInformation(),b,begin)) {}
 }
 
-void Drain() noexcept {
+// Pieces until none is left (false), or, for a worker of `lane`, until a higher lane waits (true).
+bool Drain(Batch& b,int lane) noexcept {
+    const auto count=b.count.load(std::memory_order_relaxed);
+    const bool outer=inside;
+    inside=true;
+    bool left=false;
     for(;;) {
-        const int at=job.next.fetch_add(kChunk);
-        if(at>=job.count)return;
-        const int end=at+kChunk<job.count ? at+kChunk : job.count;
-        for(int i=at;i<end;++i)Call(i);
+        const auto at=b.next.fetch_add(b.grain);
+        if(at>=count)break;
+        const auto end=at+b.grain<count ? at+b.grain : count;
+        if(b.each)for(auto i=at;i<end;++i)CallEach(b,i);
+        else CallRange(b,at,end);
+        if(lane>0 && WaitingAbove(lane)){left=true;break;}
     }
+    inside=outer;
+    return left;
+}
+
+bool WorkOnce() noexcept {
+    for(int lane=0;lane<kLanes;++lane)for(auto& b:batches[lane]) {
+        if(!b.Waiting() || !b.Enter())continue;
+        // The slot may hold a newer batch by now; admission makes its fields readable either way.
+        const unsigned mine=_mm_getcsr();
+        _mm_setcsr(b.mxcsr);
+        const bool back=Drain(b,lane);
+        _mm_setcsr(mine);
+        b.Leave(back);
+        return true;
+    }
+    return false;
 }
 
 DWORD WINAPI Worker(void*) {
-    for(;;) {
+    while(!quit.load()) {
+        if(WorkOnce())continue;
+        idle.fetch_add(1);
+        if(WaitingAbove(kLanes) && TakeIdle())continue;
         WaitForSingleObject(wake,INFINITE);
-        if(quit.load())return 0;
-        pending.fetch_sub(1);
-        // A late wake may join a newer, still open batch. Never read
-        // job data before admission, even if the wake was for this job.
-        if(!job.Enter())continue;
-        const unsigned mine=_mm_getcsr();
-        _mm_setcsr(job.mxcsr);
-        Drain();
-        _mm_setcsr(mine);
-        if(job.LastAfterClose())SetEvent(done);
     }
+    return 0;
 }
 
-bool Make(int want) noexcept {
-    if(!wake) {
-        wake=CreateSemaphoreW(nullptr,0,kMostWorkers,nullptr);
-        done=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        if(!wake || !done) {
-            if(wake)CloseHandle(wake);
-            if(done)CloseHandle(done);
-            wake=done=nullptr;
-            return false;
-        }
-    }
-    while(made<want) {
+void Make(int want) noexcept {
+    if(made.load()>=want)return;
+    AcquireSRWLockExclusive(&makeLock);
+    if(!wake)wake=CreateSemaphoreW(nullptr,0,0x7FFF,nullptr);
+    while(wake && made.load()<want) {
         const HANDLE t=CreateThread(nullptr,256*1024,&Worker,nullptr,0,nullptr);
         if(!t)break;
-        threads[made++]=t;
+        threads[made.load()]=t;
+        made.fetch_add(1);
     }
-    return true;
+    ReleaseSRWLockExclusive(&makeLock);
+}
+
+int Dispatch(Lane lane,std::uint32_t count,std::uint32_t grain,TaskFn each,RangeFn range,void* ctx,int helpers,
+             Fault* fault) noexcept {
+    const int l=static_cast<int>(lane);
+    const auto pieces=(static_cast<std::uint64_t>(count)+grain-1)/grain;
+    const int most=Workers();
+    if(helpers>most)helpers=most;
+    if(static_cast<std::uint64_t>(helpers)>pieces-1)helpers=static_cast<int>(pieces-1);
+    if(inside)helpers=0;
+    if(helpers>0) {
+        Make(most);
+        if(helpers>made.load())helpers=made.load();
+    }
+    Batch* b=nullptr;
+    if(helpers>0)for(auto& slot:batches[l])if(!slot.owned.load() && !slot.owned.exchange(true)){b=&slot;break;}
+    Batch alone;
+    if(!b){b=&alone;helpers=0;}
+    b->each=each;b->range=range;b->ctx=ctx;b->grain=grain;b->mxcsr=_mm_getcsr();
+    b->next.store(0);b->count.store(count);
+    b->faults.store(0);b->faultTaken.store(false);b->first={};
+    if(helpers>0) {
+        b->gate.store(static_cast<unsigned>(helpers)*Batch::permit);
+        int post=0;
+        while(post<helpers && TakeIdle())++post;
+        if(post)ReleaseSemaphore(wake,post,nullptr);
+    }
+    Drain(*b,0);
+    if(helpers>0) {
+        const stepab::Blocked waiting;
+        b->Close();
+    }
+    const int faulted=b->faults.load();
+    if(fault){*fault=b->first;fault->count=faulted;}
+    if(b!=&alone)b->owned.store(false);
+    return faulted;
 }
 }  // namespace
 
@@ -149,48 +243,30 @@ void SetDumpWriter(DumpWriter w,MINIDUMP_TYPE type) noexcept { dumpType.store(ty
 void SetLimit(int n) noexcept { limit.store(n<0 ? 0 : n); }
 int Threads() noexcept { return Workers()+1; }
 
+int ParallelFor(Lane lane,std::uint32_t count,std::uint32_t grain,RangeFn body,void* ctx,Fault* fault) noexcept {
+    if(fault)*fault={};
+    if(!body || !count || lane>=Lane::Count)return 0;
+    return Dispatch(lane,count,grain ? grain : 1,nullptr,body,ctx,kHelpers[static_cast<int>(lane)],fault);
+}
 int Run(TaskFn fn,void* ctx,int count,Fault* fault) noexcept {
     if(fault)*fault={};
     if(!fn || count<=0)return 0;
-    job.fn=fn;job.ctx=ctx;job.count=count;job.mxcsr=_mm_getcsr();
-    job.next.store(0);job.faults.store(0);job.faultTaken.store(false);job.first={};
-    int wakeN=Workers();
-    const int pieces=(count+kChunk-1)/kChunk;
-    if(wakeN>pieces-1)wakeN=pieces-1;
-    if(wakeN>0 && Make(wakeN)) {
-        if(wakeN>made)wakeN=made;
-    } else wakeN=0;
-    if(wakeN>0) {
-        job.gate.store(static_cast<unsigned>(wakeN)*Job::permit);
-        // Old unconsumed credits can wake workers for this job. Only
-        // the caller posts, workers can only decrease pending.
-        const int post=wakeN-pending.load();
-        if(post>0) {
-            pending.fetch_add(post);
-            if(!ReleaseSemaphore(wake,post,nullptr))pending.fetch_sub(post);
-        }
-    }
-    Drain();
-    // Every index has been claimed. Close admission atomically with
-    // counting in-flight readers. Only those readers must finish.
-    if(wakeN>0 && (job.gate.fetch_or(Job::closed)&Job::active))
-        WaitForSingleObject(done,INFINITE);
-    const int faulted=job.faults.load();
-    if(fault){*fault=job.first;fault->count=faulted;}
-    return faulted;
+    return Dispatch(Lane::Sim,static_cast<std::uint32_t>(count),kRunPiece,fn,nullptr,ctx,kMostWorkers,fault);
 }
 
 void Shutdown() noexcept {
-    if(!made)return;
-    quit.store(true);
-    // There may still be unconsumed credits from a completed job.
-    while(WaitForSingleObject(wake,0)==WAIT_OBJECT_0){}
-    ReleaseSemaphore(wake,made,nullptr);
-    WaitForMultipleObjects(static_cast<DWORD>(made),threads,TRUE,INFINITE);
-    for(int i=0;i<made;++i){CloseHandle(threads[i]);threads[i]=nullptr;}
-    made=0;
-    CloseHandle(wake);CloseHandle(done);wake=done=nullptr;
-    pending.store(0);
-    quit.store(false);
+    AcquireSRWLockExclusive(&makeLock);
+    const int n=made.load();
+    if(n) {
+        quit.store(true);
+        ReleaseSemaphore(wake,n,nullptr);
+        WaitForMultipleObjects(static_cast<DWORD>(n),threads,TRUE,INFINITE);
+        for(int i=0;i<n;++i){CloseHandle(threads[i]);threads[i]=nullptr;}
+        made.store(0);
+        CloseHandle(wake);wake=nullptr;
+        idle.store(0);
+        quit.store(false);
+    }
+    ReleaseSRWLockExclusive(&makeLock);
 }
 }  // namespace crew::workers

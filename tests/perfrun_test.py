@@ -30,6 +30,7 @@ import inspect
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -845,6 +846,24 @@ def perfrun_probe_options() -> None:
 
 def drive_during() -> None:
     import drive
+    from unittest.mock import Mock, patch
+    for launched, running, sent in ((42, [42], True), (42, [42, 43], False), (42, [43], False), (None, [42], False)):
+        gate, busy = drive.Gate(), Mock()
+        gate.started = Mock(pid=launched) if launched else None
+        if launched:
+            gate.started.alive.return_value = True
+        with patch.object(drive, 'game_pids', return_value=running), patch.object(drive, 'command') as command:
+            perfrun.watch_busy(busy, 'scratch', gate)
+            pid, low_memory = busy.start.call_args.args
+            check(pid() == launched, 'monitor only the game this run started')
+            low_memory()
+            check(gate.quit_sent == sent, 'low memory quit must still own the only game')
+            if sent:
+                command.assert_called_once_with('scratch', 'quit')
+                gate.started.alive.return_value = False
+                check(pid() is None, 'no monitoring after this handle signalled')
+            else:
+                command.assert_not_called()
     src = inspect.getsource(drive._session)   # drive.run's launch and stay
     check('during' in inspect.signature(drive.run).parameters and 'not worker.is_alive()' in src,
           "drive.run's stay ends when `during` returns")
@@ -902,8 +921,20 @@ def ini_option() -> None:
         check(False, '--flip D3DCalls must be refused')
     _, o = perfrun.options(['stress:1', '--ini', 'HavokMultithread=1', '--ini', 'Debug=0', '--dll', 'installed'])
     check(o['ini'] == ['HavokMultithread=1', 'Debug=0'], '--ini repeats, in order')
-    check("ini=('Debug=1', 'PerfProbe=1', *opts['ini'])" in inspect.getsource(perfrun.one_run),
-          '--ini reaches drive.run after Debug=1 and PerfProbe=1')
+    check(perfrun.launch_settings(o) == (('Debug=1', 'PerfProbe=1', 'HavokMultithread=1', 'Debug=0'), 0) and
+          'ini=settings,' in inspect.getsource(perfrun.one_run), '--ini reaches drive.run after Debug=1 and PerfProbe=1')
+    # What is read once in a launch cannot be flipped in it: by the ini's own words.
+    import config_keys
+    once = {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key) and re.search('启动时读取|改后要重启游戏', ''.join(k.ini or ()))}
+    check(once and once <= perfrun.FIXED, f'fixed in a launch: {sorted(once - perfrun.FIXED)}')
+    names = {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key)}
+    check(perfrun.FIXED <= names, f'FIXED names a key that is gone: {sorted(perfrun.FIXED - names)}')
+    for name in ('PerfProbe', 'TexturePool'):
+        try:
+            perfrun.options(['stress:1', '--dll', 'installed', '--flip', name + '=1'])
+            check(False, f'--flip {name} must be refused')
+        except SystemExit as exc:
+            check('separate launch' in str(exc), f'--flip {name}: a launch each')
     try:
         perfrun.options(['stress:1', '--ini', 'HavokMultithread'])
         check(False, '--ini without = refused')
@@ -1460,18 +1491,28 @@ def combat_batch() -> None:
     def ssh(host, command, **kw):
         commands.append(command)
         output = ''
-        if 'rev-parse --verify HEAD' in command:
-            output = '1234\n'
+        if host == 'fixture' and not command.startswith('test -d'):
+            assert 'vm_slot.py run C:/slots/s1 token -- ' in command
         if 'sha256sum ' in command:
             output = ''.join(f'{v}  build/{k}\n' for k,v in hashes.items()).encode()
         if 'ls -1 ' in command:
             output = 'combat.json\nsummary.md\nbudget170.json\n'
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
-    def scp(args, **kw):
+    def hold(args, **kw):
+        from unittest.mock import Mock
+        assert args[0] == 'ssh' and '1234:pylib/vm_slot.py' in args[-1]
+        proc = Mock(stdin=io.StringIO(), stdout=io.StringIO('{"path":"C:/slots/s1","token":"token"}\n'))
+        proc.poll.return_value = None
+        return proc
+
+    def transfer(args, **kw):
+        if args[0] == 'git':
+            assert args[-2:] == ['--get', 'core.autocrlf']
+            return subprocess.CompletedProcess(args, 0, stdout='false')
         assert args[0] == 'scp'
         target = args[-1]
-        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1]]
+        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1] if arg != '-r']
         if str(target).startswith('fixture:'):
             transfers.append(names)
         elif 'combat.json' in names:
@@ -1482,7 +1523,11 @@ def combat_batch() -> None:
                 (Path(target)/Path(name).name).write_bytes(blob)
         return subprocess.CompletedProcess(args, 0)
 
+    refs = []
+
     def git(*args):
+        if args[0] == 'push':
+            refs.append(args)
         return {('rev-parse', 'HEAD'):'1234', ('rev-parse', 'HEAD:pylib'):'abc'}.get(args,'')
 
     with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
@@ -1490,11 +1535,12 @@ def combat_batch() -> None:
         build = root/'build'
         (build/'combat-range-abc').mkdir(parents=True)
         dll = build/remote.BINARIES[0]
-        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', worktrees='wt', repo='repo',
+        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', repo='repo',
                                                lease_cmd='lease', env={'EDF6_DIR':'game'}))
         with (patch.object(cb,'ROOT',root), patch.object(remote,'ROOT',root),
               patch.object(remote.rc,'ssh',ssh), patch.object(remote.rc,'_git',git),
-              patch.object(remote.subprocess,'run',scp), patch.object(perfrun,'DEFAULT_DLL',str(dll)),
+              patch.object(remote.subprocess,'run',transfer), patch.object(remote.subprocess,'Popen',hold),
+              patch.object(perfrun,'DEFAULT_DLL',str(dll)),
               patch.object(gamedir,'find_or_dev',return_value=str(root)), patch.object(cb,'collect',capture),
               patch.object(drive,'test_mount',return_value=contextlib.nullcontext()),
               patch.object(gamelease,'lease',return_value=contextlib.nullcontext()),
@@ -1512,6 +1558,9 @@ def combat_batch() -> None:
                           sum('lease acquire' in x for x in commands) == sum('lease release' in x for x in commands) == 1,
                           'PVE repeats transfer four binaries once, six isolated raw captures, one build and lease'))
             pve = batch('pve')
+            name = 'combat-' + hashlib.sha256(str(root).encode()).hexdigest()[:12]
+            cases.append((refs == [('push', '-q', 'fixture:repo', f'1234:refs/heads/slot/{name}/1234')],
+                          'combat builds push only the commit-specific slot ref'))
             cases.append((pve['valid'] and not pve['stable170'] and pve['runs'][1]['failed_windows']==[2] and
                           len(pve['runs']) == 6 and (root/'pve/06-fencer/summary.md').is_file(),
                           'one missed window remains visible in a complete, valid batch'))
@@ -2016,6 +2065,44 @@ def loadtime_rows() -> None:
         check(rc == 0 and 'none.log: no LOADTIME rows' in out.getvalue(), 'perf_report --loadtime prints each log')
 
 
+def rotation_run() -> None:
+    """--rotate: the ini that lets the plugin switch the items, a long window without stacks, one verdict an item from its log."""
+    from step_ab_report_test import fixture
+    for items, bits in ((['wheels', 'seats'], 384), (['units'], 1024), (['wheels', 'seats', 'units'], 1408)):
+        _, units = perfrun.options(['bench:1500', '--dll', 'installed', *(a for n in items for a in ('--rotate', n + '=0.5'))])
+        check(units['ini'] == [f'StepAb={bits}', 'UnitDecideMT=1'] and units['rotate'] == dict.fromkeys(items, 0.5),
+              'independent and joint unit turns use a single shared switch')
+    _, sound = perfrun.options(['bench:2000', '--dll', 'installed', '--rotate', 'sound=1.15'])
+    check(sound['rotate'] == {'sound': 1.15} and sound['ini'] == ['StepAb=512', 'SoundAsync=1'],
+          '--rotate accepts the measurement-only sound switch')
+    scenario, o = perfrun.options(['bench:1500', '--dll', 'installed', '--rotate', 'crowdPose=0.8', '--rotate', 'teamWake=0.25',
+                                   '--ini', 'X=1'])
+    check(scenario == 'bench:1500' and o['ini'] == ['StepAb=17', 'CrowdPose=1', 'TeamWakeFast=1', 'X=1'] and
+          (o['cpu'], o['stacks']) == (perfrun.ROTATE_CPU, 0) and o['rotate'] == {'crowdPose': 0.8, 'teamWake': 0.25},
+          '--rotate: StepAb, each item switched on, watched long, nothing suspended')
+    for bad in (['M001', 'RM015'], ['M001', '--stop', 'step<=20'], ['M001', '--flip', 'A=1'], ['M001', '--cycle', '2'],
+                ['M001', '--rotate', 'enlist=1'], ['M001', '--rotate', 'pose=1']):
+        try:
+            perfrun.options([*bad, '--dll', 'installed', '--rotate', 'crowdPose=1'])
+            check(False, f'{bad} refused with --rotate')
+        except SystemExit:
+            pass
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, 'vehiclecrew.log'), 'w', encoding='utf-8') as f:
+            f.writelines(fixture(['crowdPose', 'teamWake'], 14, saves={'crowdPose': 1, 'teamWake': 0.1}))
+        busy = {'limit': 600, 'waited': 2, 'voided': 0, 'over': None, 'pauses': [{'cause': 'cpu', 'at': 1041.5, 'seconds': 1.5}]}
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = perfrun.rotation(d, {'busy': busy, 'population': {'want': 1500, 'mean': 1200, 'held': False}}, o['rotate'])
+        text = said.getvalue()
+        check(code == 1 and text.startswith('本局判定作废') and 'pairs 12, 停止线 0.8: 过' in text and '停止线 0.25: 不过' in text and '(1 in a busy pause)' in text and
+              'mean 1200 of 1500' in text and 'Sampling paused 1 times' in text, 'the verdicts, without the busy segment: ' + text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(perfrun.rotation(d, {'error': 'x'}, {'crowdPose': 0.8}) == 1, 'a failed run is no pass')
+            check(perfrun.rotation(d, {}, {'crowdPose': 0.8}) == 0, 'every line passed')
+            held = {'want': 1500, 'mean': 1200, 'held': False}
+            check(perfrun.rotation(d, {'population': held}, {'crowdPose': 0.8}) == 1, 'the same over fewer enemies than asked: no pass')
+
+
 busy_gate.probe_of = lambda *_: busy_gate.Load   # this machine's own load is not these tests' (tests/busy_gate_test.py)
 scenario_files()
 log_turnover()
@@ -2042,6 +2129,7 @@ combat_capture()
 combat_batch()
 legs_run()
 flip_run()
+rotation_run()
 contention_run()
 print(f'{len(failures)} failed' if failures else 'all passed')
 sys.exit(1 if failures else 0)

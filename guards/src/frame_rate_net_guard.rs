@@ -24,7 +24,8 @@ use std::rc::Rc;
 pub const READS: &[&str] = &["src/*", "common/edf/game_frame.h"];
 
 /// Ship AI, vehicle input, Think, PvpFrame, SupportActorFrame.
-const SEE_FRAME: &[&str] = &["carrierlaser.cpp", "crew.cpp", "npcai.cpp", "pvp.cpp", "support_dispatch.cpp"];
+const SEE_FRAME: &[&str] = &["carrierlaser.cpp", "crew.cpp", "npcai.cpp", "pvp.cpp", "support_dispatch.cpp",
+                            "unit_step.cpp"];   // StepLists at 0x1199232, inside the step loop
 
 const PER_FRAME_FILES: &[&str] = &[
     "dmgnum.cpp", "firstperson.cpp", "frame_pacing.cpp", "frame_rate.cpp", "frame_rate_view.cpp", "frame_rate_objects.cpp",

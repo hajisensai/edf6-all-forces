@@ -42,7 +42,7 @@ options
   --difficulty N    default 1
   --ini KEY=VALUE   KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run (repeatable; drive.py --ini), e.g. an A/B
                     of a switch: HavokMultithread=0 against HavokMultithread=1
-  --out DIR         default tmp/perf/<scenario>-<time>
+  --out DIR         default tmp/perf/<scenario>-<time>; refused with files in it
   --presentmon EXE  PresentMon (not shipped: it needs ETW, run perfrun as an administrator) over the clean window:
                     presentmon.csv, the display side (latency-2) in the report
   --cycle N         a load run instead (hitch-5): nothing sampled; the mission left and entered again N times in one
@@ -93,6 +93,14 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
                     (tools/perf_standard.py). The run ends in one VERDICT: PASS, FAIL or UNCLEAR, from thread CPU time in the
                     machine's standard ms: a busy machine needs no waiting for and no second run. --flip then runs STOP_ROUNDS
                     x 2 short legs without stack windows (switches that re-enter the mission: STOP_REENTRY_ROUNDS x 2)
+  --rotate NAME=MS  (repeatable) several optimisations settled in one launch of one scenario: the plugin switches them itself (ini
+                    StepAb, src/step_ab.h: one on at a time, each once a round, all off in between) and times whole simulation
+                    steps; NAME must save at least MS ms a step (tools/step_ab_report.py ITEMS). --cpu is how long the rotation is
+                    watched (default ROTATE_CPU), no stack window. NAME=MS@WINDOW judges the windows it can
+                    save in at the speed the others show (tools/step_ab_report.py). units switches wheels and seats together (UnitStats=10).
+                    A segment cut into by a pause (--busy-wait) is left out with its
+                    pairs, and the watching goes on for as long as the pause took. rotation.md has every item's saving, 95%
+                    interval, pairs and 过 / 不过 / 不明确
   --again REASON    measured already (the same DLL, scene and settings: perf-results.jsonl): the kept result is printed and the
                     game not started, unless this says why it must be (the game crashed, the switch did not take ...); the
                     reason is kept with the new result
@@ -126,6 +134,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -133,11 +142,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import d3d_calls_collect as records
 import gamedir  # noqa: E402
+import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
 # a leg's clean window CONTENDED_BUSY busy with others on more than CONTENDED_OTHERS cores is flagged (contention)
 from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
 import busy_gate  # noqa: E402
 import perf_standard  # noqa: E402
+import step_ab_report  # noqa: E402
 
 # bench: soldiers by default (the same S at every E, so the slope is the enemies'); seconds after E is reached before
 # sampling (the enemies walking in from 180-450 m); how long a count that stops rising is waited on before sampling it
@@ -147,6 +158,7 @@ FLIP_CPU = 12       # --flip's clean window a leg (four of them a scenario), unl
 FLIP_STACKS = 8     # a stay leg's stack window: its phases (pre_update ...) for the A/B table, shorter than --stacks
 # --stop: many short legs, not few long ones: the pairs' spread is the interval (perf_standard.saving). The PERF STD rows are a
 # second long, so the old setting's are out after STOP_SETTLE; no stack windows, their suspended threads are not a cost.
+ROTATE_CPU = 600    # --rotate: four items' round is 38 s of steps at 60 a second
 STOP_ROUNDS, STOP_REENTRY_ROUNDS, STOP_CPU, STOP_SETTLE = 6, 4, 10, 2.0
 BENCH_PINNED = 0.95   # the window's mean enemies under this share of E: the report says the count was not held
 WARM = {'grand': 45.0, 'swarm': 30.0, 'horde': 40.0, 'blast': 40.0}   # the waves need this long to fill up; a stock mission's start: 25 s
@@ -255,11 +267,12 @@ def is_range(scenario: str) -> bool:
 
 
 def sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-           presentmon: str | None = None, *, busy: busy_gate.Busy | None = None) -> None:
+           presentmon: str | None = None, *, started: gamelaunch.Game | None,
+           busy: busy_gate.Busy | None = None) -> None:
     """The run's `during`: wait `warm`, then the clean window (rip_sampler interval 0 and typeperf side by side), then
     the stack window. A failure is kept in marks['error'] (and ends the stay, as any return does)."""
     try:
-        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, busy=busy)
+        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, started=started, busy=busy)
     except Exception as e:   # noqa: BLE001 - kept for the run's verdict; the run must still quit and restore
         marks['error'] = f'{type(e).__name__}: {e}'
 
@@ -290,11 +303,19 @@ SPAN_FILES = ('cpu.txt', 'gpu.csv', 'presentmon.csv', 'presentmon-console.log')
 SPAN_MIN = 2.0   # a stretch cut shorter than this has no whole second in it
 
 
+def _sampler_window(note: str) -> list[float] | None:
+    """Absolute times inside the sampler, excluding attach and cleanup, even on early exit."""
+    match = re.search(r'^window_us (\d+) (\d+)$', note, re.M)
+    if match and int(match[2]) >= int(match[1]):
+        return [int(v) / 1_000_000 for v in match.groups()]
+    return None
+
+
 def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_gate.Busy | None) -> dict:
-    """One stretch of the clean window into folder `out`, at most `seconds` long, less when the machine gets busy: 'wall' what the
+    """One stretch of the clean window into the folder `out` made for it, at most `seconds` long, less when the machine gets busy: 'wall' what the
     files cover, 'clean' that up to where the load began (None: nothing whole), the machine's cores."""
-    os.makedirs(out, exist_ok=True)
     stop = os.path.join(out, 'stop')
+    pauses = busy.pauses if busy else 0
     # pid_<pid>_ exactly: pid_<pid>* would take in every process whose id starts with the game's
     gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
                             str(seconds), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],
@@ -307,27 +328,32 @@ def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_g
     before = machine_times()
     sampler = subprocess.Popen([SAMPLER, str(pid), str(seconds), '0', os.path.join(out, 'cpu.txt'), stop],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    pauses = busy.pauses if busy else 0
     cut = None
     while True:
         try:
             _, said = sampler.communicate(timeout=0.25 if busy else None)
-            break
+            finished = True
         except subprocess.TimeoutExpired:
-            if cut is None and busy and (busy.pauses != pauses or busy.over):
-                cut = busy.clock() - busy.since if busy.pauses != pauses else 0.0   # how long ago the load began
-                cut = time.time() - cut
+            finished = False
+        # A pause may be confirmed during the final poll, even with no timeout.
+        if cut is None and busy and (busy.pauses != pauses or busy.over):
+            age = busy.clock() - busy.since if busy.pauses != pauses else 0.0
+            cut = time.time() - age
+            if not finished:
                 with open(stop, 'w', encoding='utf-8'):
                     pass
-    end = time.time()
+        if finished:
+            break
     after = machine_times()
-    # rip_sampler times its own `seconds` after attaching (SymInitialize first) and exits right after: the window is
-    # the last seconds before it returned, not from its start
-    ran = re.search(r'ran (\d+) ms', said or '')
-    begin = end - (int(ran[1]) / 1000 if ran else seconds)
-    span: dict = {'wall': [begin, end], 'clean': [begin, end if cut is None else min(cut, end)], 'cut': cut is not None}
-    if sampler.returncode:
-        span['error'] = f'rip_sampler (CPU window) exit {sampler.returncode}: {(said or "").strip()[-200:]}'
+    wall = _sampler_window(said)
+    span: dict = {'wall': wall, 'clean': None, 'cut': cut is not None}
+    requested = cut is not None and sampler.returncode == 6 and 'incomplete: stop requested' in said
+    if sampler.returncode and not requested:
+        span['error'] = f'rip_sampler (CPU window) exit {sampler.returncode}: {said.strip()[-200:]}'
+    elif not wall or (not requested and wall[1] <= wall[0]):
+        span['error'] = 'rip_sampler (CPU window) missing actual window'
+    else:
+        span['clean'] = [wall[0], wall[1] if cut is None else min(cut, wall[1])]
     if before and after and after[1] > before[1]:   # the sampler's attach (SymInitialize) in it too: a little long
         cores = os.cpu_count() or 1
         span['machine'] = {'cores': cores, 'busy_cores': round((after[0] - before[0]) / (after[1] - before[1]) * cores, 2)}
@@ -345,31 +371,45 @@ def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_g
 
 
 def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-            presentmon: str | None = None, *, busy: busy_gate.Busy | None = None, pauses: int | None = None) -> None:
+            presentmon: str | None = None, *, started: gamelaunch.Game | None,
+            busy: busy_gate.Busy | None = None, pauses: int | None = None) -> None:
     """`busy`: the clean window's clock stands still while the machine is too busy: the window is then several stretches
-    (marks['windows']['spans'], cpu_s in all), 'cpu' and the files the longest one. `pauses` (a --flip leg): busy.pauses when its pair
+    (marks['windows']['spans'], cpu_s in all), 'cpu' and the files the longest one, without the seconds the load had begun in. `pauses` (a --flip leg): busy.pauses when its pair
     began; any pause since then, and nothing is kept (marks['voided']), the pair is taken again."""
-    import drive
-    t0 = time.time()
-    pids = drive.game_pids()
-    if not pids:
-        marks['error'] = 'no game process'
+    made: list[str] = []
+    try:
+        _sample_spans(out, warm, cpu_s, stacks_s, interval, marks, presentmon, started, busy, pauses, made)
+    finally:
+        for folder in () if 'target_s' in marks else made:   # a scene step keeps its raw samples
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _sample_spans(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict, presentmon: str | None,
+                  started: gamelaunch.Game | None, busy: busy_gate.Busy | None, pauses: int | None, made: list[str]) -> None:
+    import perf_report
+    if not started or not started.alive():
+        marks['error'] = 'the launched game is gone'
         return
-    pid = pids[0]
+    pid = started.pid
+    os.makedirs(out, exist_ok=True)
     marks['pid'] = pid
-    time.sleep(max(0.0, t0 + warm - time.time()))
+    time.sleep(max(0.0, warm))
     whole = pauses is not None
     spans: list[tuple[dict, str]] = []
     left = float(cpu_s)
     while left > 0.5:
         if busy and (busy.over or whole and busy.pauses != pauses or not busy.wait()):
             break
-        folder = os.path.join(out, f'span-{len(spans) + 1}')
+        if not started.alive():
+            marks['error'] = 'the launched game exited before CPU sampling'
+            break
+        folder = tempfile.mkdtemp(prefix=f'span-{len(spans) + 1}-', dir=out)   # made here and now: nothing of an earlier run in it, only this is removed
+        made.append(folder)
         span = _span(folder, pid, max(1, math.ceil(left)), presentmon, busy)
         spans.append((span, folder))
         if 'error' in span:
             marks['error'] = span['error']
-            return
+            break
         clean = span['clean'][1] - span['clean'][0]
         if clean >= SPAN_MIN or not span['cut']:
             left -= clean
@@ -378,18 +418,24 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
     voided = whole and busy and busy.pauses != pauses
     good = [s for s in spans if s[0]['clean']]
     if good and not voided:
-        best, folder = max(good, key=lambda s: s[0]['wall'][1] - s[0]['wall'][0])
+        best, folder = max(good, key=lambda s: s[0]['clean'][1] - s[0]['clean'][0])
+        if best['cut']:
+            perf_report.cut_rows(folder, best['wall'][0], best['clean'][1])
         for name in SPAN_FILES:
             if os.path.exists(os.path.join(folder, name)):
                 os.replace(os.path.join(folder, name), os.path.join(out, name))
-        marks['windows'] = {'cpu': best['wall']}
+        marks['windows'] = {'cpu': best['clean']}
+        if best['cut']:   # rip_sampler's totals cannot be cut: what they are the CPU time of (perf_report.sampled_s)
+            marks['windows']['sampled'] = best['wall']
         if len(spans) > 1 or best['cut']:
             marks['windows']['spans'] = [s['clean'] for s, _ in good]
         for key in ('machine', 'presentmon'):
             if key in best:
                 marks[key] = best[key]
-    for _, folder in spans:
-        shutil.rmtree(folder, ignore_errors=True)
+    if 'target_s' in marks:
+        marks['cpu_samples'] = [s for s, _ in spans]
+    if 'error' in marks:
+        return
     if voided:
         marks['voided'] = True
         return
@@ -397,14 +443,23 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
         marks['ended'] = busy.over
         return
     if stacks_s > 0:
+        if not started.alive() or 'windows' not in marks:
+            marks['error'] = 'no live game or CPU window before stack sampling'
+            return
         r = subprocess.run([SAMPLER, str(pid), str(stacks_s), str(interval), os.path.join(out, 'stacks.txt')],
                            capture_output=True, text=True)
-        end = time.time()
-        if r.returncode:
-            marks['error'] = f'rip_sampler (stacks) exit {r.returncode}: {r.stderr.strip()[-200:]}'
-            return
-        marks['windows']['stacks'] = [end - stacks_s, end]
         marks['sampler_note'] = r.stderr.strip()[-200:]
+        window = _sampler_window(r.stderr)
+        if window:
+            marks['windows']['stacks'] = window
+        if r.returncode:
+            marks['error'] = f'rip_sampler (stacks) exit {r.returncode}: {marks["sampler_note"]}'
+        elif not window or window[1] <= window[0]:
+            marks['error'] = 'rip_sampler (stacks) missing actual window'
+        else:
+            ran = re.search(r'^ran (\d+) ms$', r.stderr, re.M)
+            if not ran or int(ran[1]) < stacks_s * 1000:
+                marks['error'] = 'rip_sampler (stacks) incomplete duration'
 
 
 def busy_for(opts: dict) -> busy_gate.Busy:
@@ -417,10 +472,9 @@ def watch_busy(busy: busy_gate.Busy, game: str, gate) -> None:
     """From the mission's start on, its loading too: the machine watched, the game quit as at any run's end when commit runs out."""
     import drive
 
-    def pid() -> int | None:
-        pids = drive.game_pids()
-        return pids[0] if pids else None
-    busy.start(pid, lambda: gate.end(drive.Gate.QUITTING, lambda: drive.command(game, 'quit')))
+    started = gate.started
+    busy.start(lambda: started.pid if started and started.alive() else None,
+               lambda: gate.end(drive.Gate.QUITTING, lambda: drive.quit_game(game, started)))
 
 
 def busy_ended(busy: busy_gate.Busy, marks: list[dict]) -> None:
@@ -594,8 +648,11 @@ def wait_population(game: str, log: str, timeout: float, gate=None, want: int = 
 
 # Changing these requires a new physics world or a new mission load. Re-enter for A and B alike.
 REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread'}
-FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix',
-         'TexturePool', 'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent'}
+# FIXED is read once in a launch, the device's or a hook's making: a new value in the ini is loaded and changes nothing (or, installed off,
+# cannot come on).
+FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix', 'TexturePool',
+         'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent', 'VehicleWelding', 'BigWorld', 'TerrainShare',
+         'Edf41Sound', 'Edf41Ai', 'Edf41Mother', 'Edf41Mother401', 'Edf41Robo'}
 
 
 def switch_names(settings: list[str]) -> set[str]:
@@ -675,6 +732,14 @@ def check_wave_window(plan, opts: dict, marks: dict, log: str) -> None:
                                    'held': objects['enemies'][0] >= BENCH_PINNED * want}
 
 
+def launch_settings(opts: dict) -> tuple[tuple[str, ...], int]:
+    """What a launch puts over the game's own ini, in order, the later of two for one key winning; and the D3DCalls mode it runs with, read
+    once: with a run of legs the first one's ini= is in the file by then. The kept results' keys are made of these (store_keys)."""
+    legs = opts.get('legs') or []
+    settings = ('Debug=1', 'PerfProbe=1', *(('LivePerf=1',) if len(legs) > 1 else ()), *opts['ini'])
+    return settings, records.mode_of(opts['calls'], (*settings, *(legs[0]['ini'] if len(legs) > 1 else ())))
+
+
 def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, variant: str = '') -> int:
     """One launch of the game: the scenario, sampled, its run.json and logs in `out`; everything put back. Non-zero
     when nothing was sampled, the run failed, or the range's files could not be put back (the game still running)."""
@@ -685,7 +750,8 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     os.makedirs(out, exist_ok=True)
     plan = plan_for(scenario)
     warm = warm_for(scenario, opts['warm'])
-    marks: dict = {'d3dCalls': records.mode_of(opts['calls'], tuple(opts['ini']))}
+    settings, mode = launch_settings(opts)
+    marks: dict = {'d3dCalls': mode}
     log = plugin_log(game)
     # the plugin appends to its log across launches: only what this launch writes is this run's
     log_at = log_mark(log)
@@ -717,7 +783,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
                 return
             marks['population_ready'] = time.time()
         sample(out, warm, opts['cpu'], opts['stacks'], opts['interval'], marks, opts.get('presentmon'),
-               busy=busy)
+               started=gate.started, busy=busy)
 
     loaded = loaded_plugins(game, dll)   # before the launch: the files the game is about to load
     kept = keep_symbols(dll, out)
@@ -733,8 +799,8 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
         # Debug=1 is the shipped default (EDF6VehicleCrew.ini): the PERF rows, and what players run; PerfProbe=1 the
         # frame split, the render thread and the channels (src/perf_probe.h)
         rc = drive.run(game, mission, opts['difficulty'], longest,
-                       os.path.join(out, 'autopilot.log'), place=place, ini=('Debug=1', 'PerfProbe=1', *opts['ini']),
-                       calls=opts['calls'], calls_out=os.path.join(out, 'd3d-calls'),
+                       os.path.join(out, 'autopilot.log'), place=place, ini=settings,
+                       calls=mode, calls_out=os.path.join(out, 'd3d-calls'),
                        shots=os.path.join(out, 'shots') if opts['shots'] else None,
                        extra=() if cycle else ('running',), keys=tuple(opts.get('keys', ())) if cycle else (),
                        during=None if cycle else during, gate=gate,
@@ -779,6 +845,9 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     if marks.get('error') or 'windows' not in marks:
         print('sampling failed:', marks.get('error') or marks.get('ended') or f'drive.py ended first (rc {rc})')
         return rc if marks.get('ended') and not marks.get('error') else 1
+    if why := perf_standard.unfit(marks):
+        print('invalid sample:', why)
+        return rc or 1
     return rc
 
 
@@ -979,7 +1048,7 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 ini_now = leg['ini']
                 _sample(dirs[i], warms[i] if leg['stay'] else max(state['settle'], warms[i] - (time.time() - fought)), opts['cpu'],
                         0 if opts.get('stops') else FLIP_STACKS if leg['stay'] else opts['stacks'], opts['interval'], marks,
-                        opts.get('presentmon'), busy=busy, **whole)
+                        opts.get('presentmon'), started=gate.started, busy=busy, **whole)
                 if again(marks):
                     continue
                 if busy.over:
@@ -1043,7 +1112,7 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 pair.update(pauses=busy.pauses, clock=busy.clock())
                 whole = {'pauses': busy.pauses}
             _sample(dirs[i], warms[i], opts['cpu'], 0 if opts.get('flip') and opts.get('stops') else opts['stacks'],
-                    opts['interval'], marks, opts.get('presentmon'), busy=busy, **whole)
+                    opts['interval'], marks, opts.get('presentmon'), started=gate.started, busy=busy, **whole)
             keys.join()
             if again(marks):
                 continue
@@ -1084,10 +1153,8 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
              warm_for(leg['scenario'], leg['warm'] if leg['warm'] is not None else opts['warm']) for leg in legs]
     difficulties = [leg['difficulty'] if leg['difficulty'] is not None else opts['difficulty'] for leg in legs]
     skipped: list = [[] for _ in legs]
-    launch_ini = ('Debug=1', 'PerfProbe=1', 'LivePerf=1', *opts['ini'])
+    launch_ini, mode = launch_settings({**opts, 'legs': legs})
     initial_ini = (*launch_ini, *legs[0]['ini'])
-    # The hook reads the mode once, even if a later leg reloads the ini.
-    mode = records.mode_of(opts['calls'], initial_ini)
     legmarks: list[dict] = [{'d3dCalls': mode} for _ in legs]
     # the launch's ini (before drive.run places it, from the game's own): a later leg's ini= go over it
     state = {'gate': drive.Gate(), 'written': False, 'ini': drive.ini_with(game, records.with_mode(launch_ini, mode)), 'busy': busy_for(opts), 'settle': settle}
@@ -1154,10 +1221,10 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
                    busy=state['busy'].summary(), **marks)
         with open(os.path.join(d, 'run.json'), 'w', encoding='utf-8') as f:
             json.dump(run, f, indent=1)
-    failed = [(names[i], m) for i, m in enumerate(legmarks) if ('windows' not in m and 'ended' not in m) or m.get('error')]
-    for name, marks in failed:
-        state = 'invalid sample' if 'windows' in marks else 'not sampled'
-        print(f'leg {name} {state}: {marks.get("error") or "not reached"}')
+    failed = [(names[i], m, why) for i, m in enumerate(legmarks)
+              if (why := perf_standard.unfit(m)) or 'windows' not in m and 'ended' not in m]
+    for name, marks, why in failed:
+        print(f'leg {name} {"invalid sample" if "windows" in marks else "not sampled"}: {why or "not reached"}')
     return rc or (1 if failed else 0)
 
 
@@ -1181,11 +1248,8 @@ def legs_table(dirs: list[str]) -> str:
             run = {}
         scenario = run.get('scenario', '?')
         warm = f'{run["warm"]:.0f}' if 'warm' in run else ''
-        errors = [run[k] for k in ('error', 'key_error') if run.get(k)]
-        pop = run.get('population') or {}
-        if pop and not pop.get('held'):   # bench: the window did not hold E (its numbers are another size's)
-            errors.append(f'population not held: {pop.get("mean", 0):.0f} of {pop.get("want")} (max {pop.get("max")})')
-        err = ('**ERROR** ' + '; '.join(errors).replace('|', '/')) if errors else ''
+        why = perf_standard.unfit({k: v for k, v in run.items() if k != 'drive_rc'})   # one for the launch: main's exit code says it
+        err = '**ERROR** ' + why.replace('|', '/') if why else ''
         if 'cpu' not in run.get('windows', {}):
             why = (run.get('error') or run.get('ended') or 'not reached').replace('|', '/')
             err = err or '**ERROR** not sampled'
@@ -1196,7 +1260,6 @@ def legs_table(dirs: list[str]) -> str:
         fs = perf_report.frame_summary(perf_report.read_perf(log, cw))
         objs = perf_report.read_objects(log, cw)
         cpu = perf_report.read_cpu(os.path.join(d, 'cpu.txt')) if os.path.exists(os.path.join(d, 'cpu.txt')) else {}
-        secs = cw[1] - cw[0]
         own = ''
         try:
             with open(os.path.join(d, 'report.md'), encoding='utf-8') as f:
@@ -1204,8 +1267,9 @@ def legs_table(dirs: list[str]) -> str:
             own = f'{m[1]}%' if m else ''
         except OSError:
             pass
-        c = f'{cpu.get("total", sum(cpu.values())) / 10 / secs:.0f}' if cpu else ''
-        busy = contention(run, cpu.get('total', sum(cpu.values())) / 10 / secs if cpu else None)
+        load = cpu.get('total', sum(cpu.values())) / 10 / perf_report.sampled_s(run) if cpu else None
+        c = f'{load:.0f}' if cpu else ''
+        busy = contention(run, load)
         if busy and perf_standard.read_windows(log, cw):   # the standard ms below stand; this row is by the wall clock
             err += ('; ' if err else '') + busy + ' (this row only: the standard ms are not affected)'
         elif busy:
@@ -1225,7 +1289,7 @@ def options(argv: list[str]) -> tuple[str, dict]:
     opts = {'dll': DEFAULT_DLL, 'ab': None, 'rounds': 2, 'warm': None, 'cpu': 20, 'stacks': 20, 'interval': 2,
             'difficulty': 1, 'out': None, 'shots': False, 'restore': False, 'ini': [], 'presentmon': None,
             'cycle': 0, 'cycle_stay': 20.0, 'keys': [], 'legs': [], 'leg_timeout': 900.0, 'next_reboot': False,
-            'flip': None, 'normal_priority': False, 'audible': False, 'calls': 0, 'stops': [], 'again': None, 'busy_wait': busy_gate.BUSY_WAIT}
+            'flip': None, 'normal_priority': False, 'audible': False, 'calls': 0, 'stops': [], 'rotate': {}, 'again': None, 'busy_wait': busy_gate.BUSY_WAIT}
     pos = []
     i = 0
     while i < len(argv):
@@ -1248,6 +1312,15 @@ def options(argv: list[str]) -> tuple[str, dict]:
             i += 2
         elif a == '--stop':
             opts['stops'].append(argv[i + 1])
+            i += 2
+        elif a == '--rotate':
+            try:
+                name, stop = step_ab_report.parse_stop(argv[i + 1])
+            except ValueError as e:
+                raise SystemExit(f'--rotate {e}') from None
+            if not step_ab_report.built(name):
+                raise SystemExit(f'--rotate {name}: its module is not in this build')
+            opts['rotate'][name] = stop
             i += 2
         elif a == '--again':
             opts['again'] = argv[i + 1].strip()
@@ -1303,6 +1376,15 @@ def options(argv: list[str]) -> tuple[str, dict]:
             opts['cpu'] = STOP_CPU if opts['stops'] else FLIP_CPU
     if opts['stops'] and (opts['ab'] or opts['cycle']):
         raise SystemExit('--stop: not with --ab (measure each DLL once, then perf_standard.py compare) or --cycle')
+    if opts['rotate']:
+        if len(legs) > 1 or opts['flip'] or opts['ab'] or opts['cycle'] or opts['stops']:
+            raise SystemExit('--rotate is one scenario in one launch: not with legs, --flip, --ab, --cycle or --stop')
+        names = list(step_ab_report.ITEMS)
+        opts['ini'] = [f'StepAb={sum(1 << names.index(n) for n in opts["rotate"])}',
+                       *dict.fromkeys(f'{step_ab_report.ITEMS[n]}=1' for n in opts['rotate']), *opts['ini']]
+        opts['stacks'] = 0
+        if '--cpu' not in argv:
+            opts['cpu'] = ROTATE_CPU
     opts['stops'] = [perf_standard.parse_stop(s, bool(opts['flip'])) for s in opts['stops']]
     if len(legs) > 1:
         for bad, why in ((opts['ab'], '--ab'), (opts['cycle'], '--cycle'), (opts['keys'], '--key (key= on a leg)')):
@@ -1315,6 +1397,7 @@ def options(argv: list[str]) -> tuple[str, dict]:
             opts['warm'] = leg['warm']
         if leg['difficulty'] is not None:
             opts['difficulty'] = leg['difficulty']
+        opts['ini'] += leg['ini']
     opts['legs'] = legs
     if opts['dll'] == 'installed':
         opts['dll'] = None
@@ -1366,16 +1449,16 @@ def flip_legs(legs: list[dict], flip: list[str], rounds: int) -> list[dict]:
 
 def store_keys(game: str, opts: dict, std: dict) -> list[tuple[str, dict]]:
     """What this launch would add to the kept results: (the name perf_standard.run_legs gives it, its key), one a scenario of an
-    A/B, one a leg otherwise. None for legs that stay in the mission of the leg before: what they measure hangs on that one."""
+    A/B, one a leg otherwise. Called with the install mounted, as the game will find it (main). None for legs that stay in the mission of the leg before: what they measure hangs on that one."""
     import drive
     legs = opts['legs']
     if not opts['flip'] and any(leg['stay'] for leg in legs):
         return []
-    launch = ('Debug=1', 'PerfProbe=1', *(('LivePerf=1',) if len(legs) > 1 else ()), *opts['ini'])
+    settings, mode = launch_settings(opts)
+    launch = drive.ini_with(game, settings)
     loaded = loaded_plugins(game, opts['dll'])
     with open(os.path.join(ROOT, 'EDF6VehicleCrew.ini'), encoding='utf-8-sig') as f:
         shipped = f.read()
-    ini = perf_standard.ini_diff(drive.ini_with(game, launch).decode('utf-8-sig'), shipped)
     out = []
     seen = set()
     for name, leg in zip(leg_names(legs), legs):
@@ -1383,10 +1466,13 @@ def store_keys(game: str, opts: dict, std: dict) -> list[tuple[str, dict]]:
             continue
         seen.add(leg.get('group'))
         single = len(legs) == 1
+        # its own ini= over the launch's as run_legs writes it (one leg: options() has it in the launch's), the mode the launch's
+        text = drive.edit_ini(launch, (*(() if single else leg['ini']), f'{records.KEY}={mode}'))
+        ini = perf_standard.ini_diff(text.decode('utf-8-sig'), shipped)
         scene = {'scenario': leg['scenario'], 'warm': warm_for(leg['scenario'], leg['warm'] if leg['warm'] is not None else
                                                                opts['warm']),
                  'difficulty': leg['difficulty'] if leg['difficulty'] is not None else opts['difficulty'],
-                 'keys': [list(k) for k in (opts['keys'] if single else leg['keys'])], 'ini': sorted(leg['ini']),
+                 'keys': [list(k) for k in (opts['keys'] if single else leg['keys'])],
                  'normal_priority': opts['normal_priority']}
         out.append((perf_standard.group_name(leg['scenario'], leg['group']) if opts['flip'] else name,
                     perf_standard.key_of(dll=loaded['sha256'] or '', turret=loaded['turret_sha256'], scene=scene,
@@ -1434,10 +1520,9 @@ def conclude(out: str, opts: dict, keys: list[tuple[str, dict]], std: dict, rc: 
             break
     if busy.get('pauses') or busy.get('over'):
         texts.append(paused_text(busy))
-    for name, legs in perf_standard.run_legs(out).items():
+    for name, result in perf_standard.results(out, std).items():
         if len(opts['legs']) == 1 and keys:
             name = keys[0][0]   # one run: its folder is `out` itself
-        result = perf_standard.evaluate(legs, std)
         if busy.get('over'):
             result['ended'] = busy['over']
             if result['problem']:
@@ -1447,6 +1532,29 @@ def conclude(out: str, opts: dict, keys: list[tuple[str, dict]], std: dict, rc: 
             entry = perf_standard.keep(named[name], result, out, [s.text for s in opts['stops']], opts['again'])
             texts.append(f'kept as {entry["id"]}\n')
     return '\n'.join(texts)
+
+
+def rotation(out: str, run: dict, stops: dict[str, float]) -> int:
+    """--rotate's verdicts (rotation.md): what the plugin timed, without the segments the machine was too busy in."""
+    log = os.path.join(out, 'vehiclecrew.log')
+    if not os.path.isfile(log):
+        return 1
+    with open(log, encoding='utf-8', errors='replace') as rows:
+        text, code = step_ab_report.report(rows, stops, step_ab_report.pauses_of(run))
+    if run.get('error'):
+        text += f'the run failed: {run["error"]}\n'
+        code = code or 1
+    held = run.get('population')
+    if held and not held['held']:
+        text = f'本局判定作废，敌人数没保持住: mean {held["mean"]:.0f} of {held["want"]}\n\n' + text
+        code = 1
+    if (run.get('busy') or {}).get('pauses'):
+        text += '\n' + paused_text(run['busy'])
+    with open(os.path.join(out, 'rotation.md'), 'w', encoding='utf-8') as f:
+        f.write(text)
+    print(text)
+    print('saved in', out)
+    return code
 
 
 def loads_report(out: str) -> str:
@@ -1459,6 +1567,54 @@ def loads_report(out: str) -> str:
     with open(os.path.join(out, 'loads.md'), 'w', encoding='utf-8') as f:
         f.write(text)
     return text
+
+
+def ab_runs(game: str, scenario: str, out: str, opts: dict) -> int:
+    """--ab: the two DLLs by turns, a launch each."""
+    import perf_report
+    why = ab_turrets(game, *opts['ab'])
+    if why:
+        raise SystemExit(why)
+    opts['stacks'] = 0
+    dirs = []
+    rc = 0
+    for k in range(opts['rounds']):
+        for name, dll in zip('AB', opts['ab']):
+            d = os.path.join(out, f'{k}{name}')
+            print(f'--- round {k + 1}/{opts["rounds"]} {name}: {dll}', flush=True)
+            rc = one_run(game, scenario, d, dll, opts, variant=name)
+            dirs.append(d)
+            if rc:
+                print(f'round {k + 1} {name} failed (exit {rc}): stopping the A/B here')
+                break
+        if rc:
+            break
+    table = perf_report.ab_table(dirs)
+    with open(os.path.join(out, 'ab.md'), 'w', encoding='utf-8') as f:
+        f.write(table)
+    print(table)
+    print('saved in', out)
+    return rc
+
+
+def legs_summary(out: str, opts: dict) -> str:
+    """A run of legs' tables, each leg's report.md written."""
+    import perf_report
+    dirs = [os.path.join(out, n) for n in leg_names(opts['legs'])]
+    for d in dirs:
+        with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
+            if 'cpu' in json.load(f).get('windows', {}):
+                perf_report.report(d)
+                print('report:', os.path.join(d, 'report.md'))
+    table = legs_table(dirs)
+    variants = [leg.get('variant', '') for leg in opts['legs']]
+    for v in sorted(set(variants)):   # a scaling table a variant (--flip: A and B each), not the legs mixed
+        scaling = perf_report.scaling_table([d for d, w in zip(dirs, variants) if w == v])
+        if scaling:
+            table += '\n' + (scaling.replace('## Scaling', f'## Scaling, {v}', 1) if v else scaling)
+    if opts['flip']:
+        table += '\n' + perf_report.flip_table(dirs, opts['flip'])
+    return table
 
 
 def main(argv: list[str]) -> int:
@@ -1478,73 +1634,41 @@ def main(argv: list[str]) -> int:
             print('the range mission put back' if gen.restore_scenario(game) else 'no range mission kept to put back')
             whole = drive.restore_placed(game)   # the placed DLLs and ini, the autopilot
         return 0 if whole else 1
-    judged = not opts['ab'] and not opts['cycle']
+    judged = not opts['ab'] and not opts['cycle'] and not opts['rotate']
     for path, target in ((SAMPLER, 'rip_sampler'), (AUTOPILOT, 'EDF6Autopilot'),
                          *(((perf_standard.RULER, 'perf_ruler'),) if judged else ())):
         if not os.path.isfile(path):   # both EXCLUDE_FROM_ALL: build.cmd alone does not make them
             raise SystemExit(f'no {path}: cmake --build build --target {target}')
     std = perf_standard.standard() if judged else {}
-    keys = store_keys(game, opts, std) if judged else []
-    if not opts['again'] and kept_already(opts, keys):
-        return 0
+    if opts['out'] and os.path.isdir(opts['out']) and os.listdir(opts['out']):
+        raise SystemExit(f'--out {opts["out"]}: not empty. An earlier run\'s files would be written over, or read as this one\'s')
     stamp = time.strftime('%m%d-%H%M%S')
-    if len(opts['legs']) > 1:
-        out = os.path.abspath(opts['out'] or os.path.join(ROOT, 'tmp', 'perf', f'legs-{stamp}'))
-        with gamelease.lease(game, 'perfrun ' + ' '.join(argv)), drive.test_mount(game):
-            rc = multi_run(game, opts['legs'], out, opts['dll'], opts)
-        dirs = [os.path.join(out, n) for n in leg_names(opts['legs'])]
-        for d in dirs:
-            with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
-                if 'cpu' in json.load(f).get('windows', {}):
-                    perf_report.report(d)
-                    print('report:', os.path.join(d, 'report.md'))
-        table = legs_table(dirs)
-        variants = [leg.get('variant', '') for leg in opts['legs']]
-        for v in sorted(set(variants)):   # a scaling table a variant (--flip: A and B each), not the legs mixed
-            scaling = perf_report.scaling_table([d for d, w in zip(dirs, variants) if w == v])
-            if scaling:
-                table += '\n' + (scaling.replace('## Scaling', f'## Scaling, {v}', 1) if v else scaling)
-        if opts['flip']:
-            table += '\n' + perf_report.flip_table(dirs, opts['flip'])
-        table += '\n' + conclude(out, opts, keys, std, rc)
+    several = len(opts['legs']) > 1
+    out = os.path.abspath(opts['out'] or os.path.join(ROOT, 'tmp', 'perf', f'legs-{stamp}' if several else
+                                                      f'{scenario.replace(":", "_")}-{stamp}'))
+    # One lease, one mount: the kept results are looked up by the very files and ini the launch then runs with.
+    with gamelease.lease(game, 'perfrun ' + ' '.join(argv)), drive.test_mount(game):
+        keys = store_keys(game, opts, std) if judged else []
+        if not opts['again'] and kept_already(opts, keys):
+            return 0
+        if opts['ab']:
+            return ab_runs(game, scenario, out, opts)
+        rc = multi_run(game, opts['legs'], out, opts['dll'], opts) if several else one_run(game, scenario, out, opts['dll'], opts)
+    if several:
+        text = legs_summary(out, opts) + '\n' + conclude(out, opts, keys, std, rc)
         with open(os.path.join(out, 'summary.md'), 'w', encoding='utf-8') as f:
-            f.write(table)
-        print(table)
+            f.write(text)
+        print(text)
         print('saved in', out)
         return rc
-    out = os.path.abspath(opts['out'] or os.path.join(ROOT, 'tmp', 'perf', f'{scenario.replace(":", "_")}-{stamp}'))
-    with gamelease.lease(game, 'perfrun ' + ' '.join(argv)), drive.test_mount(game):
-        if opts['ab']:
-            why = ab_turrets(game, *opts['ab'])
-            if why:
-                raise SystemExit(why)
-            opts['stacks'] = 0
-            dirs = []
-            rc = 0
-            for k in range(opts['rounds']):
-                for name, dll in zip('AB', opts['ab']):
-                    d = os.path.join(out, f'{k}{name}')
-                    print(f'--- round {k + 1}/{opts["rounds"]} {name}: {dll}', flush=True)
-                    rc = one_run(game, scenario, d, dll, opts, variant=name)
-                    dirs.append(d)
-                    if rc:
-                        print(f'round {k + 1} {name} failed (exit {rc}): stopping the A/B here')
-                        break
-                if rc:
-                    break
-            table = perf_report.ab_table(dirs)
-            with open(os.path.join(out, 'ab.md'), 'w', encoding='utf-8') as f:
-                f.write(table)
-            print(table)
-            print('saved in', out)
-            return rc
-        rc = one_run(game, scenario, out, opts['dll'], opts)
     if opts['cycle']:
         print(loads_report(out))
         print('saved in', out)
         return rc
     with open(os.path.join(out, 'run.json'), encoding='utf-8') as f:
         run = json.load(f)
+    if opts['rotate']:
+        return rotation(out, run, opts['rotate']) or rc
     if 'windows' in run or run.get('ended'):   # ended with nothing: its verdict (UNCLEAR) and why
         text = (perf_report.report(out) + '\n' if 'windows' in run else '') + conclude(out, opts, keys, std, rc)
         with open(os.path.join(out, 'report.md'), 'w', encoding='utf-8') as f:

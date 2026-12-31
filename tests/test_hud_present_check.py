@@ -7,8 +7,6 @@ from hud_present_check import assess, regions
 TARGET = ("FLIP HUD samples installed=1\n"
           "FLIP HUD allocate extent=3840x2160 samples=8/4294967295 format=28\n"
           "FLIP HUD refresh extent=3840x2160 samples=8/4294967295 format=28\n")
-DIRECT = ("PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active\n"
-          "PRESENT12 direct frames=5 ring_waits=0\n")
 FLIP = "FLIP resolved 3840x2160 MSAA 8 to presentation buffer\n"
 GOOD = [dict(visible=True) for _ in range(3)]
 
@@ -73,21 +71,18 @@ class TestHud(unittest.TestCase):
         self.assertFalse(regions(fixture, 'infantry')['visible'])
 
     def test_actual_chain(self):
-        self.assertTrue(assess(TARGET + DIRECT, GOOD)['verified'])
-        self.assertTrue(assess(TARGET + FLIP, GOOD, direct=False)['verified'])
-        self.assertFalse(assess(TARGET + FLIP, GOOD)['verified'])
-        self.assertFalse(assess(TARGET + FLIP + DIRECT, GOOD, direct=False)['verified'])
+        self.assertTrue(assess(TARGET + FLIP, GOOD)['verified'])
 
     def test_stale_or_empty(self):
-        for text in (TARGET + DIRECT.replace('frames=5', 'frames=0'),
-                     TARGET.replace('allocate', 'missing') + DIRECT,
-                     TARGET.replace('samples=8/', 'samples=1/') + DIRECT,
-                     TARGET + DIRECT.replace('format=28', 'format=24'),
-                     TARGET + DIRECT.replace('3840x2160', '2560x1440'),
-                     TARGET + DIRECT + 'PRESENT12 submission failed'):
+        for text in (TARGET, FLIP,
+                     TARGET.replace('allocate', 'missing') + FLIP,
+                     TARGET.replace('samples=8/', 'samples=1/') + FLIP,
+                     TARGET.replace('format=28', 'format=24', 1) + FLIP,
+                     TARGET + FLIP.replace('3840x2160', '2560x1440'),
+                     TARGET + FLIP.replace('MSAA 8', 'MSAA 4')):
             self.assertFalse(assess(text, GOOD)['verified'], text)
-        self.assertFalse(assess(TARGET + DIRECT, GOOD[:2])['verified'])
-        self.assertFalse(assess(TARGET + DIRECT, GOOD + [dict(visible=False)])['verified'])
+        self.assertFalse(assess(TARGET + FLIP, GOOD[:2])['verified'])
+        self.assertFalse(assess(TARGET + FLIP, GOOD + [dict(visible=False)])['verified'])
 
 
 if __name__ == '__main__':

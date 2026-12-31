@@ -96,7 +96,8 @@ class Stands(unittest.TestCase):
             asked.append(argv)
             kw['stdout'].write('0  Id: 1.2 Suspend: 0\n')
         gate = mock.Mock()
-        gate.pid = mine
+        gate.started = mock.Mock(pid=mine) if mine else None
+        self.started = gate.started
         with tempfile.TemporaryDirectory() as d:
             plan = probe.Plan(d, probe.FIELD, True, build='B:/b')
             w = probe.Watch('game', plan, gate)
@@ -116,7 +117,7 @@ class Stands(unittest.TestCase):
         self.assertEqual([a[0] for a in asked], [probe.CDB])
         self.assertIn('-pv', asked[0])                                          # from outside: nothing of it is held
         self.assertEqual(asked[0][asked[0].index('-p') + 1], '1')
-        self.assertEqual(ended, [('game', 1, None)])
+        self.assertEqual(ended, [('game', self.started, None)])
 
     def test_one_that_goes_on_is_left_alone(self) -> None:
         w, asked, ended = self.run_still(*(b for i in range(20) for b in ([f'x VXPROBE beat n={i} ticks={i * 300}'], *([[]] * 4))), ['x VXPROBE done after=9'], step=5.)

@@ -30,6 +30,7 @@
 // that caught up (n > 1). With the gate on that count is in frames, not ticks; the plugin passes its own: 0 when the
 // cap is above the display's refresh rate or there is none, else 1 but for 8 ticks after a catch-up.
 #include "frame_rate.h"
+#include "scene_draw/view_events.h"
 #include "frame_rate_view.h"
 #include "frame_rate_objects.h"
 #include "frame_rate_tick_pose.h"
@@ -37,6 +38,7 @@
 #include "frame_pacing_logic.h"
 #include "frame_rate_logic.h"
 #include "frame_pacing.h"
+#include "step_ab_wait.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -318,6 +320,7 @@ float volumeDt=0.0f;   // the dt of the frames since the volume smoothing last r
 void VolumeGuard(void* sound,float dt) {
     volumeDt+=dt;
     if(!Steps())return;
+    const stepab::FrameWork work(false);
     reinterpret_cast<void(*)(void*,float)>(image+kVolume)(sound,volumeDt);
     volumeDt=0.0f;
 }
@@ -385,6 +388,7 @@ int WheelTakeHook(char take) noexcept {
 }
 
 void SyncHook(void* renderer,unsigned vsync) {
+    scenedraw::NoteFrameEnd();
     if(gateOn)vsync=vsyncWanted && !catchUp ? 1u : 0u;
     reinterpret_cast<SyncSubmitFn>(image+kSyncSubmit)(renderer,vsync);
 }
@@ -596,6 +600,7 @@ void InstallFrameRate() noexcept {
     const int guards=InstallGuards();
     const int takes=InstallInputTakes();
     const bool sync=InstallSync();
+    if(sync)scenedraw::sceneFrame.store(1,std::memory_order_release);
     if(guards!=kGuards || takes!=2 || !sync) {
         Log("FRAMERATE guards %d/%d, input takes %d/2, sync=%d: not all in, no frame gate (the game keeps its rate)",guards,kGuards,takes,sync);
         return;

@@ -57,12 +57,14 @@
 #include "patches.h"
 #include "sazabi.h"
 #include "shield.h"
+#include "heli_shield_gate.h"
 #include "sidecar.h"
 #include "soldier_factory.h"
 #include "aircraft_class.h"
 #include "soldier_type_patches.h"
 #include "sightzoom_api.h"
 #include "sound.h"
+#include "sound_async.h"
 #include "stab_api.h"
 #include "strikes.h"
 #include "turretcam_api.h"
@@ -103,6 +105,11 @@
 #include "havok_mt.h"
 #include "texture_pool.h"
 #include "object_update_mt.h"
+#include "crowd_pose.h"
+#include "step_ab.h"
+#include "unit_step.h"
+#include "unit_stats.h"
+#include "wheel_probe.h"
 #include "scene_pool.h"
 #include "floatgun.h"
 #include "firstperson.h"
@@ -199,6 +206,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kRenderArrays,"render arrays",kLoadOnly) \
     M(kRenderDevice,"D3D call record",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
+    M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
@@ -264,6 +272,11 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
     M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
+    M(kStepAb,"step ab",nullptr) \
+    M(kCrowdPose,"crowd pose","its step's tables are dropped by step ab's reset") \
+    M(kUnitStats,"unit stats",nullptr) \
+    M(kUnitStep,"unit step",nullptr) \
+    M(kWheelProbe,"wheel probe",nullptr) \
     M(kNanWriter,"nan writer",kLoadOnly) \
     M(kClingHitGuard,"cling hit guard",kLoadOnly) \
     M(kScenePool,"scene pool",kLoadOnly) \
@@ -339,6 +352,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierTypePatches,"soldier type patches",kLoadOnly) \
     M(kEnemyControlRadar,"enemy control radar",kLoadOnly) \
     M(kRadarDots,"radar dots",kLoadOnly) \
+    M(kHeliShieldGate,"heli shield gate","the first anchor barrier is remembered for the entire process") \
     M(kControlledPvpSpawn,"controlled pvp spawn",kLoadOnly) \
     M(kEnemyControlNativePvp,"enemy control native pvp",nullptr) \
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
@@ -363,7 +377,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
     M(kAirstrikes,"airstrikes",nullptr) \
     M(kCrew,"crew",nullptr) \
-    M(kSceneOcclusion,"scene occlusion",kLoadOnly) \
+    M(kSceneOcclusion,"scene occlusion",nullptr) \
     M(kSceneTerrain,"scene terrain",kLoadOnly) \
     M(kSceneMapPoses,"scene map poses",kLoadOnly) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
@@ -476,6 +490,8 @@ constexpr InstallEntry kInstalls[]={
     // six player classes (soldier_classes.cpp): before the game status, whose constructor reads the mode data's
     // SoldierInit (SetMode 0xDC460 from 0xD6722)
     {IP::kBeforeGameStatus,Id::kSoldierClasses,&Install<&InstallSoldierClasses>},
+    // All redirects must precede sound system initialization at 0x7AE100.
+    {IP::kBeforeAppInit,Id::kSoundAsync,&Install<&InstallSoundAsync>},
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
@@ -556,6 +572,10 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
+    {IP::kFeatures,Id::kStepAb,&Install<&stepab::Install>},   // before the performance probe chains over its call sites
+    {IP::kFeatures,Id::kCrowdPose,&Install<&crowdpose::Install>},
+    {IP::kFeatures,Id::kUnitStep,&Install<&unitstep::Install>},
+    {IP::kFeatures,Id::kWheelProbe,&Install<&InstallWheelProbe>},
     {IP::kFeatures,Id::kNanWriter,&Install<&nanwatch::InstallNanWriter>},   // Debug=1: the 14 callers of the body place write checked for NaN (nan_watch.h, #148)
     {IP::kFeatures,Id::kClingHitGuard,&Install<&clinghit::InstallClingHitGuard>},   // the Cling controller takes no ground hit with a NaN point / normal (cling_hit.h, #148)
     {IP::kFeatures,Id::kScenePool,&Install<&InstallScenePool>},   // the stock xgs job pool's batches on the plugin's pool (ini ScenePool; scene_pool.cpp)
@@ -630,6 +650,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEdf41Mother401,&Install<&InstallEdf41Mother401>},   // EDF4.1's UfoMother401 (ini Edf41Mother401; edf41mother401.cpp)
     {IP::kFeatures,Id::kEnemyControlRadar,[](const LoadContext&) noexcept {Log("ENEMY CONTROL radar=%d",InstallEnemyControlRadar());}},
     {IP::kFeatures,Id::kRadarDots,&Install<&InstallRadarDots>},   // the stock radar's dots, one draw a colour (radar_dots_native.cpp)
+    {IP::kFeatures,Id::kHeliShieldGate,&Install<&InstallHeliShieldGate>},
     {IP::kFeatures,Id::kControlledPvpSpawn,[](const LoadContext&) noexcept {Log("ENEMY CONTROL spawn ownership=%d",InstallControlledPvpSpawnBridge());}},
     {IP::kFeatures,Id::kEnemyControlNativePvp,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native PVP ownership=%d",EnemyControlNativePvpInstall());}},
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},
@@ -680,6 +701,7 @@ constexpr ResetEntry kResets[]={
     {RP::kReleaseHolds,Id::kEnemyControlNativePvp,[]() noexcept {
         if(!EnemyControlNativePvpReset())Log("ENEMY CONTROL pending native ownership restore retained across mission reset");}},
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
+    {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
@@ -689,11 +711,15 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kFortressAA,&Call<&ResetFortressAA>},
     {RP::kMissionState,Id::kAntBurrow,&Call<&ResetAntBurrow>},
     {RP::kMissionState,Id::kGpuFx,&Call<&gpufx::Reset>},
+    {RP::kMissionState,Id::kSceneOcclusion,&Call<&scenedraw::ResetOcclusion>},
     {RP::kMissionState,Id::kCrew,&Call<&ResetCrew>},
     {RP::kMissionState,Id::kHeli,&Call<&ResetHelis>},
     {RP::kMissionState,Id::kGround,&Call<&ResetGround>},
     {RP::kMissionState,Id::kNpcGunners,&Call<&ResetNpcAi>},
     {RP::kMissionState,Id::kNpcParallel,&Call<&ResetNpcParallel>},   // the soldiers' parallel Decide: guesses, intents, counts (npcai.cpp mt)
+    {RP::kMissionState,Id::kUnitStats,&Call<&unitstats::Reset>},
+    {RP::kMissionState,Id::kUnitStep,&Call<&unitstep::Reset>},
+    {RP::kMissionState,Id::kWheelProbe,&Call<&ResetWheelProbe>},
     {RP::kMissionState,Id::kQMarks,&Call<&ResetQMarks>},   // the Q marks, ours and the teammates' (qmark.cpp)
     {RP::kMissionState,Id::kAutoTurret,&Call<&AutoTurretMissionReset>},   // EDF6AutoTurret's auto-aim back to its ini's (off), its lock let go (turretaim.cpp)
     {RP::kMissionState,Id::kNpcPost,&Call<&ResetNpcPosts>},

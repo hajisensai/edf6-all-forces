@@ -2,7 +2,7 @@
 
 The game's original client may be smaller than its private render targets.
 Read every witness. A requested resolution or a desktop capture alone does
-not establish what the renderer or the DX12 queue actually received.
+not establish what the renderer or the D3D11 swap chain actually received.
 """
 from __future__ import annotations
 
@@ -27,20 +27,25 @@ _TARGETS = re.compile(
     r"PERF SURFACE targets=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 "
     rf"scratch=4/4 half=1920x1080 client=({_SIZE}) unchanged=1 offline=1 verified=1")
 _VIEW = "PERF SURFACE viewport=3840x2160 origin=0,0 count=1 verified=1"
-_DIRECT = re.compile(r"PRESENT12 direct 3840x2160 source_samples=8 format=(?:10|24|28|87) status=00000000 active")
-_PRESENT = re.compile(r"PRESENT12 direct frames=([1-9][0-9]{0,18}) ring_waits=([0-9]{1,19})")
+_FLIP = 'FLIP swap chain 3840x2160: flip discard, 2 buffers, windowed 1,'
+_RESOLVE = 'FLIP resolved 3840x2160 MSAA 8 to presentation buffer'
+_PRESENT = re.compile(r"FLIP presented frames=([1-9][0-9]{0,18})")
+# ReportDevice verifies wrapper, MSAA, chain and buffer 0 formats are equal.
+# HUD allocation/refresh and the two RCOV edges expose their numeric value.
+_HUD = re.compile(r"FLIP HUD (?:allocate|refresh) extent=3840x2160 samples=8/4294967295 format=(10|24|28|87)")
 _CHAIN = re.compile(
     r"PERF RENDER swap chain 3840x2160 [0-9]+/[0-9]+ Hz, 2 buffer\(s\), swap effect 4, "
     r"flags 0x[0-9A-Fa-f]+, windowed 1, samples 1")
-_MARKERS = ("PERF SURFACE", "PRESENT12 ", "PERF RENDER swap chain", "FLIP swap chain", "FLIP kept blt",
-            "RENDER DX12 post ", "HUD draw ", "FIELD12 pass=")
+_MARKERS = ("PERF SURFACE", "FLIP presented", "PERF RENDER swap chain", "FLIP swap chain", "FLIP kept blt",
+            "FLIP resolved", "FLIP HUD allocate", "FLIP HUD refresh", "HUD draw ")
 
 
 def review(text: str) -> dict:
     """Check the single launch, the actual scene and every paired observation."""
     problems: list[str] = []
     source = client = device = mode = first = last = None
-    requests = devices = targets = viewports = direct = swaps = presented = waits = 0
+    requests = devices = targets = viewports = flips = resolves = swaps = presented = 0
+    colour_format = None
     pending = False
     isolated = None
     origins = 0
@@ -59,13 +64,13 @@ def review(text: str) -> dict:
         if body.startswith("PERF SURFACE "):
             if hit := _REQUEST.fullmatch(body):
                 requests += 1
-                if requests != 1 or devices or direct or presented:
+                if requests != 1 or devices or flips or presented:
                     reject(line, "duplicate or late surface request")
                 source, client, mode = hit[1], hit[2], int(hit[3])
                 if source not in (_HALF, _FULL) and (source,client,mode) != (_WIDE,_WIDE,2):
                     reject(line, "unexpected original dimensions")
             elif hit := _ISOLATED.fullmatch(body):
-                if (source != _WIDE or devices or presented or not direct or isolated or
+                if (source != _WIDE or devices or presented or not flips or isolated or
                         (hit[1],hit[2]) not in ((_HALF,'512'),(_WIDE,'0'))):
                     reject(line, "inconsistent or late physical origin")
                 isolated = dict(visible=hit[1],content=_HALF,offset=[int(hit[2]),0],sites=20)
@@ -76,7 +81,7 @@ def review(text: str) -> dict:
             elif hit := _DEVICE.fullmatch(body):
                 devices += 1
                 device = hit[1]
-                if requests != 1 or devices != 1 or presented or device != _FULL:
+                if flips != 1 or devices != 1 or presented or device != _FULL:
                     reject(line, "missing request, wrong device or repeated device setup")
                 if source == _WIDE and not isolated:
                     reject(line, "missing wide-window isolation evidence")
@@ -114,44 +119,39 @@ def review(text: str) -> dict:
                 if "offline=0" in body or "driver=0" in body or "reason=network" in body:
                     offline = False
                 reject(line, f"invalid or refused surface evidence: {body[:180]}")
-        elif _DIRECT.fullmatch(body):
-            direct += 1
-            if requests != 1 or direct != 1 or presented:
-                reject(line, "duplicate or misplaced native presentation source")
+        elif body.startswith(("FLIP swap chain", "FLIP kept blt")):
+            flips += 1
+            if requests != 1 or flips != 1 or devices or not body.startswith(_FLIP):
+                reject(line, "invalid, misplaced or repeated flip chain")
+        elif body.startswith("FLIP resolved"):
+            resolves += 1
+            if devices != 1 or resolves != 1 or presented or body != _RESOLVE:
+                reject(line, "invalid, misplaced or repeated MSAA resolve")
+        elif body.startswith("FLIP HUD "):
+            hit = _HUD.fullmatch(body)
+            if not hit or colour_format not in (None, hit[1]):
+                reject(line, "inconsistent HUD colour surface")
+            else:
+                colour_format = hit[1]
         elif hit := _PRESENT.fullmatch(body):
-            frames, current_waits = int(hit[1]), int(hit[2])
+            frames = int(hit[1])
             expected = 1 if not presented else 600 if presented == 1 else presented + 600
-            if not (direct == devices == swaps == 1):
-                reject(line, "native submissions before surface setup")
-            if frames != expected or not waits <= current_waits <= frames:
-                reject(line, "native presentation counter interrupted or reset")
-            presented, waits = frames, current_waits
-        elif body.startswith("PRESENT12 "):
-            reject(line, f"invalid or failed native presentation: {body[:150]}")
+            if not (resolves == devices == swaps == 1):
+                reject(line, "presentation before surface setup")
+            if frames != expected:
+                reject(line, "presentation counter interrupted or reset")
+            presented = frames
         elif body.startswith("PERF RENDER swap chain "):
             swaps += 1
             if swaps != 1 or presented or not _CHAIN.fullmatch(body):
                 reject(line, "invalid or repeated native swap chain")
-        elif body.startswith(("FLIP swap chain ", "FLIP kept blt")):
-            if not body.startswith("FLIP swap chain 3840x2160: flip discard, 2 buffers, windowed 1,"):
-                reject(line, "unexpected flip-chain dimensions or mode")
-        elif body.startswith(("RENDER DX12 post full ", "RENDER DX12 post plain ")):
-            scratch = _HALF if body.startswith("RENDER DX12 post full ") else "0x0"
-            if f" scratch={scratch} " not in body or not body.endswith(" extent=" + _FULL):
-                reject(line, "post-processing extent or scratch mismatch")
-        elif body.startswith("RENDER DX12 post texture "):
-            if not body.startswith("RENDER DX12 post texture 3840x2160 "):
-                reject(line, "unexpected shared HDR texture extent")
         elif body.startswith("HUD draw "):
             if not body.startswith("HUD draw 3840x2160 (screen 3840x2160,"):
                 reject(line, "unexpected HUD extent")
-        elif body.startswith(("FIELD12 pass=0 ", "FIELD12 pass=1 ")):
-            if " 3840x2160 samples=1 " not in body or " vp=1/0,0,3840,2160 " not in body:
-                reject(line, "main terrain target or viewport mismatch")
-        elif "PERF SURFACE" in body:
+        else:
             reject(line, "malformed surface marker")
 
-    for count, label in ((requests, "request"), (devices, "device"), (direct, "native source"),
+    for count, label in ((requests, "request"), (devices, "device"), (flips, "flip chain"), (resolves, "resolve"),
                          (swaps, "swap chain"), (presented, "submissions"), (targets, "target arrays"),
                          (viewports, "rasterizer viewport")):
         if not count:
@@ -162,7 +162,7 @@ def review(text: str) -> dict:
         reject(0, "incomplete target/viewport pairs")
     if previous_epoch is not None and previous_epoch != presented // 600:
         reject(0, "surface samples stopped before native presentation")
-    return dict(verified=not problems, problems=problems, source=source, client=client, device=device,
+    return dict(verified=not problems, problems=problems, source=source, client=client, device=device, colour_format=colour_format,
                 isolated=isolated, origins=origins,
                 targets=targets, viewports=viewports, unchanged=bool(unchanged and requests and devices and targets),
                 offline=bool(offline and requests and targets), first=first, last=last, mode=mode, presented=presented)
@@ -174,7 +174,7 @@ _EDGE_TARGET = re.compile(
     rf"RVIEW targets=(before|after) extent={_FULL} rect={_FULL} hdr=5/5 depth=2/2 gbuffer=8/8 "
     rf"scratch=4/4 slot=0,0 renderer=0,0 client=({_SIZE}) physical=1 offline=1 verified=1")
 _EDGE_OUTPUT = re.compile(
-    rf"RVIEW output=(before|after) chain={_FULL}x1 buffers=2/2 flip=4 windowed=1 colour={_FULL}x8 "
+    rf"RVIEW output=(before|after) chain={_FULL}x1 buffers=1/2 flip=4 windowed=1 colour={_FULL}x8 "
     rf"format=(10|24|28|87) quality=FFFFFFFF viewport={_FULL} origin=0,0 count=1 sameContext=1 verified=1")
 
 
@@ -209,8 +209,8 @@ def review_window(text: str) -> dict:
     prefix = '\n'.join(lines[:events[-1][1]+1])
     setup = review(prefix)
     issues.extend(setup['problems'])
-    direct = re.findall(r'PRESENT12 direct 3840x2160 source_samples=8 format=(10|24|28|87) status=00000000 active',prefix)
-    if clients != {setup['client']} or len(direct) != 1 or formats != set(direct):
+    if (clients != {setup['client']} or len(formats) != 1 or
+            (setup['colour_format'] and setup['colour_format'] not in formats)):
         issues.append('changed client or presentation format at RCOV edges')
     from render_coverage import parse
     try:

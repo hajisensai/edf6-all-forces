@@ -202,10 +202,14 @@ def standard(fresh: bool = False) -> dict:
 
 
 def dear(w: Window, side: str, std: dict, part: str) -> float:
-    """What the ruler's `part` cost over the standard (1.0: the same) on that thread; the game thread's when the render thread
-    took no readings."""
-    gauge = w.gauge.get(side) or w.gauge['game']
-    return gauge[part] / std['ns'][part]
+    """What the ruler's `part` cost over the standard (1.0: the same) on that thread."""
+    return w.gauge[side][part] / std['ns'][part]
+
+
+def measured(w: Window, metric: str) -> bool:
+    """Whether the second has the metric at all. The render thread's cycles are 0 and its ruler empty when it was never opened (its Present
+    hook refused, src/perf_probe.cpp TryPresentHook): not a render thread that costs nothing, nor one the game thread's ruler speaks for."""
+    return metric not in ('render', 'process') or bool(w.gauge['render']) and w.ms['render'] > 0
 
 
 def factor(w: Window, metric: str, std: dict, mix: dict) -> float:
@@ -374,6 +378,10 @@ def verdict_of(low: float, high: float, stop: Stop) -> str:
 
 # --- A launch's legs to a result ---
 
+def enough(kept: list[Window], of: list[Window]) -> bool:
+    return len(kept) >= max(KEPT_MIN, math.ceil(KEPT_SHARE * len(of)))
+
+
 def evaluate(legs: list[tuple[str, list[Window]]], std: dict) -> dict:
     """One scenario's result: `legs` in their order, each its variant ('A' / 'B', or '' for one build) and its seconds."""
     by: dict[str, list[int]] = {}
@@ -396,7 +404,7 @@ def evaluate(legs: list[tuple[str, list[Window]]], std: dict) -> dict:
             else:
                 kind = why.split(' ')[0] if why.split(' ')[0] in JUMP else why
                 dropped[kind] = dropped.get(kind, 0) + 1
-    good = [len(k) >= max(KEPT_MIN, math.ceil(KEPT_SHARE * len(ws))) for k, (_, ws) in zip(kept, legs)]
+    good = [enough(k, ws) for k, (_, ws) in zip(kept, legs)]
     counted = [w for k, ok in zip(kept, good) if ok for w in k]
     out = {'problem': None, 'legs': len(legs), 'legs_kept': sum(good), 'seconds': len(every), 'seconds_kept': len(counted),
            'dropped': dropped, 'metrics': {}}
@@ -418,10 +426,15 @@ def evaluate(legs: list[tuple[str, list[Window]]], std: dict) -> dict:
                               f'{PAIRS_MIN} needed')
             return out
         for metric in ALL_METRICS:
-            out['metrics'][metric] = {'A': absolute([a for a, _ in pairs], metric, std),
-                                      'B': absolute([b for _, b in pairs], metric, std), 'saving': saving(pairs, metric, std),
-                                      'cpu': [statistics.fmean(w.ms[metric] for p in pairs for w in p[s]) for s in (0, 1)],
-                                      'wall': [statistics.fmean(w.wall[metric] for p in pairs for w in p[s]) for s in (0, 1)]
+            seen = [tuple([w for w in side if measured(w, metric)] for side in p) for p in pairs]
+            seen = [(a, b) for (a, b), p in zip(seen, pairs) if enough(a, p[0]) and enough(b, p[1])]
+            if len(seen) < PAIRS_MIN:
+                out['metrics'][metric] = {'problem': f'{metric} was measured in {len(seen)} of {len(pairs)} A/B pairs, {PAIRS_MIN} needed'}
+                continue
+            out['metrics'][metric] = {'A': absolute([a for a, _ in seen], metric, std),
+                                      'B': absolute([b for _, b in seen], metric, std), 'saving': saving(seen, metric, std),
+                                      'cpu': [statistics.fmean(w.ms[metric] for p in seen for w in p[s]) for s in (0, 1)],
+                                      'wall': [statistics.fmean(w.wall[metric] for p in seen for w in p[s]) for s in (0, 1)]
                                       if metric in counted[0].wall else None}
         return out
     usable = [k for k, ok in zip(kept, good) if ok]
@@ -429,7 +442,12 @@ def evaluate(legs: list[tuple[str, list[Window]]], std: dict) -> dict:
         out['problem'] = f'{len(counted)} undisturbed seconds, 8 needed'
         return out
     for metric in ALL_METRICS:
-        out['metrics'][metric] = {'': absolute(usable, metric, std), 'cpu': [statistics.fmean(w.ms[metric] for w in counted)],
+        seen = [[w for w in leg if measured(w, metric)] for leg in usable]
+        seen = [s for s, leg in zip(seen, usable) if enough(s, leg)]
+        if sum(map(len, seen)) < 8:
+            out['metrics'][metric] = {'problem': f'{metric} was measured in {sum(map(len, seen))} seconds, 8 needed'}
+            continue
+        out['metrics'][metric] = {'': absolute(seen, metric, std), 'cpu': [statistics.fmean(w.ms[metric] for s in seen for w in s)],
                                   'wall': [statistics.fmean(w.wall[metric] for w in counted)] if metric in counted[0].wall else None}
     return out
 
@@ -443,6 +461,10 @@ def judge(result: dict, stops: list[Stop]) -> tuple[str, list[str]]:
     each, lines = [], []
     for s in stops:
         m = result['metrics'][s.metric]
+        if m.get('problem'):
+            each.append('UNCLEAR')
+            lines.append(f'UNCLEAR {s.text}: {m["problem"]}')
+            continue
         if s.op == '>=':
             value, low, high = (m['saving'][k] for k in ('ms', 'low', 'high'))
             if s.side == 'A':
@@ -469,6 +491,8 @@ def text_of(result: dict, stops: list[Stop], title: str = '') -> str:
     if result.get('ruler'):
         out.append('ruler over the standard: ' + ', '.join(f'{p} x{v:.2f}' for p, v in result['ruler'].items())
                    + f'; other processes on {result["others"]:.1f} cores')
+    if result.get('left_out'):
+        out.append('legs left out: ' + '; '.join(result['left_out']))
     if result['problem']:
         return '\n'.join([*out, f'no numbers: {result["problem"]}']) + '\n'
     out.append('')
@@ -477,6 +501,9 @@ def text_of(result: dict, stops: list[Stop], title: str = '') -> str:
             '|---|' + '---|' * (6 if ab else 4)]
     for name in ALL_METRICS:
         m = result['metrics'][name]
+        if m.get('problem'):
+            out.append(f'| {name} | {m["problem"]} |' + ' |' * (5 if ab else 3))
+            continue
         cpu = ' / '.join(f'{v:.3f}' for v in m['cpu'])
         wall = ' / '.join(f'{v:.3f}' for v in m['wall']) if m['wall'] else ''
         if ab:
@@ -486,7 +513,7 @@ def text_of(result: dict, stops: list[Stop], title: str = '') -> str:
         else:
             v = m['']
             out.append(f'| {name} | {v["ms"]:.3f} | {v["low"]:.3f} .. {v["high"]:.3f} | {cpu} | {wall} |')
-    if ab and any(result['metrics'][n]['saving']['ruler_moved'] for n in ALL_METRICS):
+    if ab and any(result['metrics'][n].get('saving', {}).get('ruler_moved') for n in ALL_METRICS):
         out += ['', '\\* the two sides\' rulers differ beyond their noise: both divided by the pair\'s common factor (saving())']
     return '\n'.join(out) + '\n'
 
@@ -496,23 +523,56 @@ def group_name(scenario: str, group: int | None) -> str:
     return scenario + (f' #{group + 1}' if group else '')
 
 
-def run_legs(out: str) -> dict[str, list[tuple[str, list[Window]]]]:
-    """The scenarios of a perfrun output folder (a run, or its legs), each its legs in their order."""
+def unfit(run: dict) -> str | None:
+    """Why a sampled leg (its run.json, or perfrun's marks for it) says nothing about what was asked, None when it does."""
+    why = [run[k] for k in ('error', 'key_error') if run.get(k)]
+    held = run.get('population')
+    if held and not held.get('held'):   # bench: the numbers are another size's
+        why.append(f'population not held: {held.get("mean", 0):.0f} of {held.get("want")} (max {held.get("max")})')
+    if run.get('drive_rc'):
+        why.append(f'the run failed (drive.py exit {run["drive_rc"]})')
+    return '; '.join(why) or None
+
+
+def _runs(out: str) -> list[tuple[str, dict, str]]:
+    """The run.json files of a perfrun output folder in their order: (the scenario's name, the run, its folder)."""
     dirs = [out] if os.path.isfile(os.path.join(out, 'run.json')) else \
         [os.path.join(out, n) for n in os.listdir(out) if os.path.isfile(os.path.join(out, n, 'run.json'))]
     runs = []
     for d in dirs:
         with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
-            runs.append((json.load(f), d))
+            run = json.load(f)
+        # one build's legs are results of their own; an A/B's belong together
+        runs.append((group_name(run.get('scenario', '?'), run.get('group')) if run.get('variant') else os.path.basename(d), run, d))
+    return sorted(runs, key=lambda r: r[1].get('leg', 0))
+
+
+def run_legs(out: str) -> dict[str, list[tuple[str, list[Window]]]]:
+    """The scenarios of a perfrun output folder (a run, or its legs), each its legs in their order; an unfit leg without seconds, so its
+    pair is out with it."""
     scenes: dict[str, list[tuple[str, list[Window]]]] = {}
-    for run, d in sorted(runs, key=lambda r: r[0].get('leg', 0)):
+    for name, run, d in _runs(out):
         windows = run.get('windows') or {}
         spans = windows.get('spans') or ([windows['cpu']] if 'cpu' in windows else [])   # paused: the stretches between (busy_gate.py)
-        rows = [w for span in spans if not run.get('error') for w in read_windows(os.path.join(d, 'vehiclecrew.log'), tuple(span))]
-        # one build's legs are results of their own; an A/B's belong together
-        name = group_name(run.get('scenario', '?'), run.get('group')) if run.get('variant') else os.path.basename(d)
+        rows = [w for span in spans if not unfit(run) for w in read_windows(os.path.join(d, 'vehiclecrew.log'), tuple(span))]
         scenes.setdefault(name, []).append((run.get('variant') or '', rows))
     return scenes
+
+
+def results(out: str, std: dict) -> dict[str, dict]:
+    """evaluate() of each scenario of a perfrun output folder, with why legs were left out."""
+    left: dict[str, list[str]] = {}
+    for name, run, d in _runs(out):
+        if why := unfit(run):
+            left.setdefault(name, []).append(f'{os.path.basename(d)}: {why}')
+    each = {}
+    for name, legs in run_legs(out).items():
+        each[name] = result = {**evaluate(legs, std), 'ab': any(v for v, _ in legs)}
+        if name in left:
+            result['left_out'] = left[name]
+            if result['problem']:
+                result['problem'] = '; '.join([*([result['problem']] if result['seconds'] else []), *left[name]])
+    return each
 
 
 # --- The results kept ---
@@ -537,9 +597,13 @@ def ini_diff(text: str, shipped: str) -> dict[str, str]:
     return {k: v for k, v in sorted(ini_values(text).items()) if base.get(k) != v}
 
 
+# 2: `ini` is what the game ran with, D3DCalls and a scenario's own ini= in it (1 kept some results under settings that never ran).
+KEY_VERSION = 2
+
+
 def key_of(*, dll: str, turret: str | None, scene: dict, flip: list[str], ini: dict[str, str], std: dict) -> dict:
-    sides = sorted((s.partition('=')[0].strip().lower(), s.partition('=')[2].strip()) for s in flip)
-    return {'dll': dll, 'turret': turret, 'scene': scene, 'flip': [list(s) for s in sides], 'ini': ini, 'ruler': std['ruler'],
+    sides = sorted({s.partition('=')[0].strip().lower(): s.partition('=')[2].strip() for s in flip}.items())   # the last of a key is what runs
+    return {'version': KEY_VERSION, 'dll': dll, 'turret': turret, 'scene': scene, 'flip': [list(s) for s in sides], 'ini': ini, 'ruler': std['ruler'],
             'standard': std['id']}
 
 
@@ -593,6 +657,8 @@ def compare(a: dict, b: dict, side_a: str, side_b: str, stop: Stop | None) -> st
         if e['result']['problem']:
             raise SystemExit(f'{e["id"]} has no numbers: {e["result"]["problem"]}')
     ka, kb = a['key'], b['key']
+    if ka.get('version') != KEY_VERSION or kb.get('version') != KEY_VERSION:
+        raise SystemExit(f'{a["id"]} or {b["id"]} was kept by an older perfrun, whose settings may not be what ran: not compared')
     if ka['standard'] != kb['standard']:
         raise SystemExit(f'{a["id"]} and {b["id"]} were kept under different ruler standards: their ms are not the same unit')
     if ka['scene'] != kb['scene']:
@@ -601,6 +667,11 @@ def compare(a: dict, b: dict, side_a: str, side_b: str, stop: Stop | None) -> st
            '| standard ms | A | B | B saves | 95 %, launches apart |', '|---|---|---|---|---|']
     line = ''
     for name in ALL_METRICS:
+        if why := a['result']['metrics'][name].get('problem') or b['result']['metrics'][name].get('problem'):
+            out.append(f'| {name} | {why} | | | |')
+            if stop and stop.metric == name:
+                line = f'VERDICT: UNCLEAR {stop.text}: {why}'
+            continue
         x, y = a['result']['metrics'][name][side_a], b['result']['metrics'][name][side_b]
         got = x['ms'] - y['ms']
         apart = CROSS_RUN * max(x['ms'], y['ms'])
@@ -655,10 +726,9 @@ def main(argv: list[str]) -> int:
         sides = [args.side if e['key']['flip'] else '' for e in (a, b)]
         print(compare(a, b, *sides, parse_stop(args.stop, True) if args.stop else None))
     else:
-        std = standard()
-        for name, legs in run_legs(args.out).items():
-            flip = any(v for v, _ in legs)
-            print(text_of(evaluate(legs, std), [parse_stop(s, flip) for s in args.stop], name))
+        for name, result in results(args.out, standard()).items():
+            flip = result['ab']
+            print(text_of(result, [parse_stop(s, flip) for s in args.stop], name))
     return 0
 
 

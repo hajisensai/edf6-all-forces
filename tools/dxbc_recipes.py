@@ -59,7 +59,8 @@ def recipes() -> str:
     for unit, path, array in (('thermal_gpu', 'thermal_gpu.cpp', 'kShaders'),
                               ('gpufx', 'gpufx/gpufx_gpu.cpp', 'kShaders'),
                               ('gpufx_compute', 'gpufx/gpufx_compute.cpp', 'kCompute'),
-                              ('radar_dots', 'radar_dots_shader.cpp', 'kShaders')):
+                              ('radar_dots', 'radar_dots_shader.cpp', 'kShaders'),
+                              ('scene_occlusion', 'scene_draw/occlusion_shader.cpp', 'kShaders')):
         code = (SRC/path).read_text(encoding='utf-8')
         if unit == 'gpufx':
             code = code.replace('#include "gpufx_soot.inc"', (SRC/'gpufx/gpufx_soot.inc').read_text(encoding='utf-8'))

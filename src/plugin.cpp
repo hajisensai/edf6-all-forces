@@ -18,7 +18,9 @@
 #include "crash_dump.h"
 #include "i18n_lang.h"
 #include "frame_pacing.h"
+#include "scene_draw/occlusion.h"
 #include "perf_probe.h"
+#include "perf_body_player.h"
 #include "sync_load_probe.h"
 #include "frame_rate.h"
 #include "frame_rate_logic.h"
@@ -457,7 +459,10 @@ void LoadConfig() noexcept {
         n.tempestTv,n.tempestTvMouseSpeed,n.tempestTvBoost);
     Log("CONFIG supportUnitOnAllies=%d",n.supportUnitOnAllies);
     Config* const fresh=new(std::nothrow) Config(n);
-    if(fresh)published.store(fresh,std::memory_order_release);
+    if(fresh) {
+        published.store(fresh,std::memory_order_release);
+        scenedraw::RefreshOcclusion();
+    }
     SetSupportUnitOnAllies(n.supportUnitOnAllies);   // the code cave's byte (supportunit.cpp): live
     Log("CONFIG bodyQualityUpgrade=%d ragdoll=%d chassis=%d flipBackface=%d",n.bodyQualityUpgrade,n.ragdollQuality,
         n.chassisQuality,n.bodyFlipBackface);
@@ -522,7 +527,7 @@ const wchar_t* ConfigPath() noexcept { return iniPath; }
 // does not take it from the first while the first's is fresh. Kept with its weak-this control block, so a new
 // object at the same address (the next mission) is not taken for it.
 namespace {
-constexpr ULONGLONG kPlayerHumanMs=2000;
+using perfbodies::kPlayerHumanMs;
 unsigned char* playerHuman=nullptr;
 ObjRef playerHumanRef;
 ULONGLONG playerHumanAt=0;
@@ -544,6 +549,10 @@ void SeeCameraPlayer(unsigned char* human) noexcept {
 void ResetPlayer() noexcept {
     player=PlayerFix{};
     playerHuman=nullptr;playerHumanRef=ObjRef{};playerHumanAt=0;
+}
+
+perfbodies::CameraFix perfbodies::CameraForCensus() noexcept {
+    return {playerHumanRef,playerHumanAt};
 }
 
 unsigned char* PlayerHuman() noexcept {
