@@ -40,6 +40,12 @@
 
 - 测前备份、测后逐字节还原：`drive.py` / `run_test.py` / `perfrun.py` 已经逐文件做了（带清单，结束后自动放回）。不要整份复制 `Mods/`（约 10 GB）或游戏目录再逐个算 sha256，那样每次测试要写十几 GB，硬盘会卡死。
 - 游戏排队的细节见 README「实测排队」。
+- 笔记本实机测试（`tools/remote_live.py`，用机主自己的 Windows 账户、Steam 和 EDF6）：
+  - 接入一台：`kit` 打出准备包，机主解压后双击「双击我.cmd」、点「是」，把窗口里的用户名和地址发回来；`connect 名字 用户名@地址` 记下这台并检查缺什么。不在同一局域网时，先设环境变量 `TS_AUTHKEY`（Tailscale 一次性密钥）再打包。插件用正常安装包在那边装一次。
+  - 跑：先在 worktree 编译，再 `run tests/autopilot/drive.py run range 1 60 run.log --shots shots`；输出路径写相对路径，结果回到 `build/remote-live/<job>/`。断线后用 `fetch <job>` 接回。
+  - 机主 5 分钟内动过键鼠、在玩别的游戏、用电池或已有测试在跑时，这台会拒绝并换下一台；`--anyway` 要先问机主。
+  - 性能只比同一台同一局（`--flip`），用 `--on 名字` 固定机器，不和别的机器比数字。
+  - 那是别人的电脑：不放 GitHub、测试站、Sketchfab 的凭据；清硬盘先只读列出占用，机主点头再删，不删游戏原版文件。
 - 开关对照（性能 A/B）一次启动做完：`python tools/perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"`。每个规模先正常进场暖机（A），再在同一局里只改 ini、等插件热重载，按 B / B / A 各采 12 s 再采 8 s 栈（ABBA 让同局里场景的逐渐变化平摊到两边；不重进任务、不重新补满敌人），`summary.md` 末尾给每个阶段的 A/B 均值。只对运行中会重读的开关有效；只在启动时读的键（如 `FrameRateCap`）仍要分两次启动或 `--ab` 两份 DLL。游戏默认以低于正常优先级运行，桌面不卡；check.py 用 IDLE，测量时不抢游戏；整机忙且别的进程占了核的窗口在 summary 里标 `contended`，那一腿的数不能用；要原始优先级加 `--normal-priority`。
 
 ## 打分享包（用户要求时才打，合并后不自动打）

@@ -1,0 +1,236 @@
+"""The laptop's side of tools/remote_live.py (standard library only; it runs there from the uploaded job folder).
+
+  remote_live_agent.py check          what a test needs, one line each (over SSH)
+  remote_live_agent.py start JOB      hand the job to the logged-in desktop, stream its log, exit with its code (over SSH)
+  remote_live_agent.py exec JOB       run the job (the scheduled task start registers; never call it over SSH)
+
+Why a task: a process started by sshd sits in session 0, without a desktop, and the game has no window there. A task
+with an interactive logon runs in the session of the user who is logged in. The job outlives a dropped connection.
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EDF6_APP = 2291060
+IDLE_MIN_S = 300        # the owner touched the mouse or keyboard less than this ago: the laptop is in use
+START_WAIT_S = 60
+KEEP_JOBS = 5
+REFUSED = 76            # not one of ours elsewhere (gamelease's WAIT_EXPIRED is 75)
+JOB_NAME = re.compile(r'\d{8}-\d{6}-[0-9a-f]{4}')
+
+
+def read(path: str) -> str:
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def write(path: str, text: str) -> None:
+    with open(path + '.tmp', 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(path + '.tmp', path)
+
+
+def steam_app() -> int:
+    """The Steam app running now, 0 when none."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam') as k:
+            return int(winreg.QueryValueEx(k, 'RunningAppID')[0])
+    except OSError:
+        return 0
+
+
+def idle_seconds() -> float:
+    class LastInput(ctypes.Structure):
+        _fields_ = [('size', ctypes.c_uint), ('tick', ctypes.c_uint)]
+
+    info = LastInput(ctypes.sizeof(LastInput), 0)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        raise ctypes.WinError()
+    return ((ctypes.windll.kernel32.GetTickCount() - info.tick) & 0xFFFFFFFF) / 1000
+
+
+def on_battery() -> bool:
+    status = (ctypes.c_ubyte * 12)()
+    return bool(ctypes.windll.kernel32.GetSystemPowerStatus(status)) and status[0] == 0
+
+
+def in_use() -> str | None:
+    """Why the laptop is not ours to use right now, None when it is."""
+    app = steam_app()
+    if app not in (0, EDF6_APP):    # EDF6 itself: a test (below), or the owner's own game, which drive.py refuses
+        return f'the owner is playing Steam app {app}'
+    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+    import gamedir
+    import gamelease
+    if gamelease.holder(gamedir.find_or_dev()):
+        return 'another test runs there'
+    idle = idle_seconds()
+    if idle < IDLE_MIN_S:
+        return f'the owner used the laptop {idle:.0f} s ago (wanted: {IDLE_MIN_S} s idle)'
+    return 'the laptop runs on battery' if on_battery() else None
+
+
+def back_up_saves(job: str) -> None:
+    saves = os.path.join(os.environ['LOCALAPPDATA'], 'EarthDefenceForce6', 'SAVE_DATA')
+    if os.path.isdir(saves):
+        shutil.copytree(saves, os.path.join(job, 'saves-before'))
+
+
+def wrong_files(job: str, manifest: dict[str, str]) -> list[str]:
+    bad = []
+    for rel, sha in manifest.items():
+        with open(os.path.join(job, rel), 'rb') as f:
+            if hashlib.file_digest(f, 'sha256').hexdigest() != sha:
+                bad.append(rel)
+    return bad
+
+
+def pack_results(job: str, since: float) -> None:
+    """Every file the run wrote in its folder: logs, pictures, reports."""
+    out = os.path.join(job, 'results.tar.gz')
+    with tarfile.open(out + '.tmp', 'w:gz') as tar:
+        for base, dirs, files in os.walk(job):
+            dirs[:] = [d for d in dirs if d not in ('__pycache__', 'saves-before', 'symbols')]
+            for name in files:
+                path = os.path.join(base, name)
+                if not name.startswith('results.tar.gz') and os.path.getmtime(path) >= since:
+                    tar.add(path, os.path.relpath(path, job))
+    os.replace(out + '.tmp', out)
+
+
+def exec_job(job: str) -> int:
+    spec = json.loads(read(os.path.join(job, 'job.json')))
+    since = time.time()
+    write(os.path.join(job, 'started'), str(os.getpid()))
+    # Awake for the run only (system + display); the state ends with this process, no power setting is changed.
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
+    rc = 1
+    with open(os.path.join(job, 'job.log'), 'w', encoding='utf-8', buffering=1) as log:
+        try:
+            why = None if spec['anyway'] else in_use()
+            bad = wrong_files(job, spec['sha256'])
+            if why:
+                rc = REFUSED
+                log.write(f'remote_live: not started: {why}; --anyway runs all the same (ask the owner first)\n')
+            elif bad:
+                log.write(f'remote_live: not started: these arrived damaged: {bad}\n')
+            else:
+                back_up_saves(job)
+                python = os.path.join(os.path.dirname(sys.executable), 'python.exe')
+                env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+                rc = subprocess.run([python, *spec['args']], cwd=job, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW).returncode
+        except Exception as e:  # noqa: BLE001  no console here: the log is where a failure can be seen
+            log.write(f'remote_live: {type(e).__name__}: {e}\n')
+    try:
+        pack_results(job, since)
+    finally:
+        write(os.path.join(job, 'rc'), str(rc))
+    return rc
+
+
+def prune(jobs: str) -> None:
+    """Finished jobs past the newest KEEP_JOBS go (only folders named as ours are)."""
+    done = sorted(n for n in os.listdir(jobs)
+                  if JOB_NAME.fullmatch(n) and os.path.isfile(os.path.join(jobs, n, 'rc')))
+    for name in done[:-KEEP_JOBS]:
+        shutil.rmtree(os.path.join(jobs, name), ignore_errors=True)
+
+
+def launch_task(job: str) -> None:
+    def q(s: str) -> str:
+        return "'" + s.replace("'", "''") + "'"
+
+    pythonw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+    name = 'EDF6RemoteTest-' + os.path.basename(job)
+    script = f'''$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$a = New-ScheduledTaskAction -Execute {q(pythonw)} -Argument {q(f'"{os.path.abspath(__file__)}" exec "{job}"')}
+$p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 6)
+Register-ScheduledTask -TaskName {q(name)} -Action $a -Principal $p -Settings $s -Force | Out-Null
+Start-ScheduledTask -TaskName {q(name)}'''
+    subprocess.run(['powershell', '-NoProfile', '-Command', script], check=True)
+
+
+def drop_task(job: str) -> None:
+    name = 'EDF6RemoteTest-' + os.path.basename(job)
+    subprocess.run(['schtasks', '/delete', '/f', '/tn', name], capture_output=True)
+
+
+def start(job: str) -> int:
+    """Also joins a job already started (after a dropped connection)."""
+    started, rc, log = (os.path.join(job, n) for n in ('started', 'rc', 'job.log'))
+    if not os.path.exists(started):
+        prune(os.path.dirname(job))
+        launch_task(job)
+        deadline = time.time() + START_WAIT_S
+        while not os.path.exists(started):
+            if time.time() > deadline:
+                drop_task(job)
+                print('remote_live: the task did not start: is the owner logged in to Windows?', flush=True)
+                return 1
+            time.sleep(0.5)
+    at = 0
+    while True:
+        over = os.path.exists(rc)    # looked at before the log, so its last lines are printed
+        if os.path.exists(log):
+            with open(log, 'rb') as f:
+                f.seek(at)
+                new = f.read()
+            at += len(new)
+            sys.stdout.buffer.write(new)
+            sys.stdout.buffer.flush()
+        if over:
+            drop_task(job)
+            return int(read(rc))
+        time.sleep(1)
+
+
+def check() -> int:
+    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+    import gamedir
+    game = gamedir.find()
+    stamp = gamedir.edf_stamp(game) if game else None
+    plugins = os.path.join(game, 'Mods', 'Plugins') if game else ''
+    gpu = subprocess.run(['powershell', '-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController).Name -join ", "'],
+                         capture_output=True, text=True, errors='replace').stdout.strip()
+    tasks = subprocess.run(['tasklist', '/fi', 'imagename eq steam.exe'], capture_output=True, text=True,
+                           errors='replace').stdout
+    rows = [(bool(game), f'game: {game}'),
+            (stamp == gamedir.EDF_STAMP, f'EDF.dll stamp: {stamp:#x}' if stamp else 'EDF.dll stamp: none'),
+            (os.path.isfile(os.path.join(game or '', 'winmm.dll')), 'EDFModLoader (winmm.dll)'),
+            (os.path.isfile(os.path.join(plugins, 'EDF6VehicleCrew.ini')), 'EDF6VehicleCrew installed'),
+            ('steam.exe' in tasks.lower(), 'Steam running'),
+            (not on_battery(), 'on mains power'),
+            (bool(gpu), f'GPU: {gpu}'),
+            (True, f'free on the game drive: {shutil.disk_usage(game or ROOT).free / 2**30:.0f} GB')]
+    for ok, text in rows:
+        print('OK     ' if ok else 'MISSING', text)
+    return 0 if all(ok for ok, _ in rows) else 1
+
+
+def main(argv: list[str]) -> int:
+    if argv == ['check']:
+        return check()
+    if len(argv) == 2 and argv[0] in ('start', 'exec'):
+        return (start if argv[0] == 'start' else exec_job)(os.path.abspath(argv[1]))
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding='utf-8')
+    sys.exit(main(sys.argv[1:]))
