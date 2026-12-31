@@ -55,7 +55,7 @@ int wmain(int argc,wchar_t** argv) {
     }
     if(probe)Check(WritePrivateProfileStringW(L"VehicleCrew",L"SnapshotProbe",L"1",ini.c_str())!=0,"probe ini");
     if(picture) {
-        for(const auto* key:{L"PictureSplit",L"SplitRecord",L"SnapshotPoses",L"SnapshotCamera"})
+        for(const auto* key:{L"PictureSplit",L"SplitRecord",L"SnapshotPoses",L"SnapshotCamera",L"SnapshotRounds"})
             Check(WritePrivateProfileStringW(L"VehicleCrew",key,L"1",ini.c_str())!=0,"picture ini");
     }
     const auto profile=dir/L"profile";
@@ -123,8 +123,9 @@ int wmain(int argc,wchar_t** argv) {
         Has(log,"PICTURE installed capable=");
         unsigned capabilities=0;
         Check(sscanf_s(log.c_str()+log.find("PICTURE installed capable="),
-                       "PICTURE installed capable=%x",&capabilities)==1 && (capabilities&7)==7,
-              "recording, pose and camera owners agree");
+                       "PICTURE installed capable=%x",&capabilities)==1 && (capabilities&15)==15,
+              "recording, pose, camera and projectile owners agree");
+        Has(log,"PICTURE rounds slot ownership classes=13 known=51 thread=0");
         Check(owned(0x7058B7) && owned(0x1198E33),"marker and environment are still owned");
     } else HasNot(log,"PICTURE installed");
     HasNot(log,"PICTURE refused");
