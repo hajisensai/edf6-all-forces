@@ -8,6 +8,7 @@
 // the switch is read. One with state of its own compares that value once a step and drains on a change (sound: its queue)
 // within its settle steps. wheels and seats register separately with UnitDecideMT. The units bit (1024) needs both and
 // switches them together for UnitStats=10. It can share a rotation with the separate wheels and seats turns.
+// The slot5 item (2048) shares Slot5Work across the update paths so their combined saving is measurable.
 //
 // sound also works after the steps, every frame: its hook of 0x705957 opens with `const stepab::FrameWork w(true);` (the
 // volumes' 0x705946 has one in frame_rate.cpp), its waits for the sound thread take a Blocked, and Ready() comes only once

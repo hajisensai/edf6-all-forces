@@ -258,7 +258,7 @@ int Run() {
     Rotation({Item::wheels,Item::seats,Item::units});
     Rotation({Item::crowdPose,Item::teamWake,Item::bulletBlocks,Item::commitFold});
     Rotation({Item::crowdPose,Item::enlist,Item::ball,Item::distant,Item::teamWake,Item::bulletBlocks,Item::commitFold,
-              Item::wheels,Item::seats,Item::sound});
+              Item::wheels,Item::seats,Item::sound,Item::units,Item::slot5});
     const Scale fixed{10,100};
     CHECK(fixed.Wait(70-20,400-100)==2);
     CHECK(fixed.Wait(95-75,900-500)==0);

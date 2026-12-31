@@ -1,4 +1,5 @@
 #include "../src/hull_boxes.h"
+#include "../src/jet_scan.h"
 
 #include <cstdio>
 #include <random>
@@ -61,6 +62,32 @@ constexpr Box invalid{{-1e30f,-1e30f,-1e30f},{1e30f,1e30f,1e30f}};
 
 HullBox Original(const Box& box,const void* owner) {
     return {{box.lo[0],box.lo[1],box.lo[2]},{box.hi[0],box.hi[1],box.hi[2]},owner};
+}
+
+void ScanTurns() {
+    using namespace crew::jetscan;
+    for(bool tracked:{false,true}) {
+        int close=0,reach[2]{},envelope[4]{};
+        unsigned sweep=0;
+        for(int i=0;i<(tracked ? 6 : 12);++i) {
+            const Turn t=TurnAt(sweep,tracked,true);
+            Check(t.close==(tracked || i%2==0),"close cadence",i);
+            Check(t.close+(t.reach>=0)+(t.envelope>=0)==(tracked ? 2 : 1),"segments per turn",i);
+            Check(t.reach>=-1 && t.reach<2 && t.envelope>=-1 && t.envelope<4,"slot range",i);
+            if(t.close)++close;
+            if(t.reach>=0 && t.reach<2)++reach[t.reach];
+            if(t.envelope>=0 && t.envelope<4)++envelope[t.envelope];
+            sweep=Next(sweep,true);
+        }
+        Check(close==6,"six close scans");
+        for(int n:reach)Check(n==1,"reach once");
+        for(int n:envelope)Check(n==1,"envelope once");
+        for(int i=0;i<256;++i) {
+            const Turn t=TurnAt(i,tracked,false);
+            Check(t.close && t.reach==i%2 && t.envelope==i%4,"old cadence",i);
+            Check(Next(i,false)==(i+1)%256 && Next(i,true)==(i+1)%12,"sweep wrap",i);
+        }
+    }
 }
 
 void Threshold() {
@@ -208,6 +235,7 @@ void Random() {
 }  // namespace
 
 int main() {
+    ScanTurns();
     Threshold();
     OwnersAndPadding();
     NonFinite();
