@@ -1,8 +1,8 @@
 #pragma once
 // The plugin UI's words and marks (src/worldmap.cpp, src/armory.cpp: a screen's draw; render thread only, under the
 // screen's draw lock).
-//  - Labels: a string rasterized by GDI (the system's CJK UI font for the game's language: Microsoft YaHei UI, Microsoft
-//    JhengHei UI, Yu Gothic UI, Segoe UI; grey-scale antialiasing) into a white texture whose alpha is the coverage,
+//  - Labels: a string rasterized by GDI with a single stock menu face (FaceFor, LangFor in ui_text.cpp)
+//    into a white texture whose alpha is the grey-scale coverage,
 //    drawn with Painter::Image times a colour. Rasterized at the target's pixel size (Painter::Scale), kept by string
 //    and size while drawn (at most kLabels; the least recently drawn goes), so a line is made once, not every frame.
 //    Why not the game's own text: its renderer (src/glyphs.cpp, docs/re/hud-re.md) queues glyph quads into the HUD's and
