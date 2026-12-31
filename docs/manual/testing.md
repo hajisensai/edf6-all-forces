@@ -261,13 +261,3 @@ python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
 ## 原生渲染记录
 
 使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。
-
-- 启动前为本次驱动进程设置 `EDF6_RENDER_COVERAGE=120`、`EDF6_RENDER_COVERAGE_DELAY_MS=12000` 和 `EDF6_MEASURE_SURFACE=3840x2160x8`。临时配置选用 `NativePresent12=1`、`FrameD3D12=0`。保留画质、视口、采样数和插件版本。只改变要对照的绘制开关。
-- 如果需要临时补齐关联地物，用 `--render-assets` 指定本机清单，配合 `--crew` 指定本次构建。驱动在挂载前、运行中、退出后核对文件。验收时检查场景与哈希、呈现区间首尾的实际渲染尺寸、发布记录及文件恢复结果。
-- 用下面的命令比较同一场景的两次采集。严格模式会拒绝缺失的记录和不匹配的采集配置。它不会单独证明画面正确，也不要求不同实战局产生相同的绘制数量。
-
-```powershell
-python -B tools/native_render_report.py build/candidate --control build/control --strict --json build/comparison.json --markdown build/comparison.md
-```
-
-分别查看原版 D3D11 调用、插件绘制、验证回放、原生发布以及 D3D11 资源搬运与同步。只有已发布且取代原版输入的记录才计入已接管的工作。一条原生提交可能包含多笔原版绘制。调用次数不能直接换算成耗时、帧率或迁移完成度。

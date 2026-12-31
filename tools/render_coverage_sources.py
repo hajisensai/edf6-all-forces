@@ -30,34 +30,6 @@ MARKER = re.compile(r'\bcoverage::(?:Count|geometry::(?:Original|FieldReference|
 OWNERS = {
     'foliage_render.h': ['foliage_native.inc'],
     'foliage_native.inc': ['foliage_native.inc'],
-    'gpufx_ao12.cpp': ['gpufx_ao12_game.cpp'],
-    'gpufx_compute12.cpp': ['gpufx_compute12.cpp'],
-    'gpufx_cluster12.cpp': ['gpufx_cluster12_game.cpp'],
-    'gpufx_decal12.cpp': ['gpufx_decal12_game.cpp'],
-    'gpufx_instance12.cpp': ['gpufx_instance12.cpp', 'gpufx_extra_instances12_game.cpp'],
-    'gpufx_extra_instances12_game.cpp': ['gpufx_instance12.cpp', 'gpufx_extra_instances12_game.cpp'],
-    'gpufx_extra_instances12_effect.inc': ['gpufx_extra_instances12_effect.inc'],
-    'gpufx_atmosphere12.inc': ['gpufx_atmosphere12.inc'],
-    'gpufx_leaf12.cpp': ['gpufx_leaf12_game.cpp'],
-    'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
-    'gpufx_sky12.cpp': ['gpufx_sky12_game.cpp'],
-    'gpufx_lighting12.cpp': ['gpufx_lighting12_game.cpp'],
-    'gpufx_post12.cpp': ['gpufx_post12_game.cpp'],
-    'gpufx_plant12.cpp': ['gpufx_plant12_game.cpp'],
-    'gpufx_marks12_native.inc': ['gpufx_marks12_game.cpp'],
-    'gpufx_ui12.cpp': ['gpufx_ui12_game.cpp', 'gpufx_fxaa12_game.cpp'],
-    'gpufx_ui12_mask_check.inc': ['gpufx_ui12_game.cpp'],
-    'gpufx_ui12_ms.inc': ['gpufx_ui12_ms_game.inc'],
-    'gpufx_ui12_hud.inc': ['gpufx_ui12_hud_game.inc'],
-    'gpufx_ui12_hud_plan.inc': ['gpufx_ui12_hud_game.inc'],
-    'gpufx_ui12_trails.inc': ['gpufx_ui12_trails_game.inc'],
-    'gpufx_ui12_trails_decode.inc': ['gpufx_ui12_trails_game.inc'],
-    'gpufx_ui12_hud_check.inc': ['gpufx_ui12_hud_game.inc'],
-    'gpufx_field_color12_batch.inc': ['gpufx_field_color12_batch.inc'],
-    'gpufx_field_color12_native.cpp': ['gpufx_field_color12_native.cpp'],
-    'gpufx_field12.cpp': ['gpufx_field12.cpp'],
-    'gpufx_mesh12.cpp': ['gpufx_mesh12.cpp'],
-    'gpufx_cloud12.cpp': ['gpufx_cloud12.cpp'],
     'gpufx_rays.cpp': ['gpufx_rays.cpp'],
 }
 
@@ -85,13 +57,6 @@ def inspect(path, source):
         other = path.with_name(owner)
         target = text if other == path else masked(other.read_text(encoding='utf-8-sig')) if other.is_file() else ''
         uses_alias = re.search(r'\busing\s+coverage::Count\s*;', target) and re.search(r'\bCount\s*\(', target)
-        if path.name == 'gpufx_cluster12.cpp' and 'controlOriginal' in text:
-            # The empty-light counterexample submits a second independent
-            # record and dispatches its own reference on a private target.
-            # Require both paths before linking this file in the inventory.
-            if not all(re.search(rf'\b{field}\b[^;]*\b{kind}\b', target)
-                       for field, kind in [('controlOriginal', 'Proof11'), ('controlExecuted', 'Proof12')]):
-                continue
         if MARKER.search(target) or uses_alias:
             markers.append(owner)
     for hit in CALL.finditer(text):
@@ -117,9 +82,7 @@ def inspect(path, source):
             hint = 'forwarder'
         elif op == 'ExecuteCommandLists':
             hint = 'queue'
-        elif receiver == 'list' or (path.name, receiver) in {
-                ('gpufx_instance12.cpp', 'cmd'), ('gpufx_extra_instances12_effect.inc', 'cmd'),
-                ('gpufx_plant12.cpp', 'l')}:
+        elif receiver == 'list':
             hint = 'record'
         else:
             hint = 'candidate'
