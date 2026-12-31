@@ -80,6 +80,61 @@ command_net::Message Dispatch(const command_net::Message& request) {
     Check(!replies.empty() && replies.back().kind==command_net::Kind::result,"native result returned through production reply serializer");
     return replies.back();
 }
+// Keep the native object and both authenticated identities fixed. Exercise
+// the public entry points, so stale goals cannot survive in the map's copy
+// and delayed requests cannot bypass the actual authority's executor.
+void HostChange() {
+    Setup();
+    using command_net::Kind;
+    const ObjRef unit=ObjRef::Of(human);
+    const auto incoming=[](const command_net::Message& message) {
+        unsigned char bytes[command_net::kWireSize]{};
+        Check(command_net::Encode(message,bytes,sizeof(bytes)) &&
+              ReceiveCommandNetwork(1,authClient,bytes,sizeof(bytes),wall),"route host-change command bytes");
+    };
+    const auto role=[](bool hosting,std::uint64_t epoch) {
+        host=hosting;wall+=1000;
+        UpdateCommandNetwork({true,hosting,epoch,hosting ? 0u : 1u,1,authHost,&Send},wall);
+    };
+    const MapCommandGoal initial{unit.obj,unit.ctrl,1,true,{40,0,0},17};
+    SyncMapCommandGoals(&initial,1);
+    Check(!replies.empty() && replies.back().kind==Kind::goal,"initial host publishes a real unit goal");
+    const auto oldGoal=replies.back();
+    const auto oldRequest=Request(Order::guard,8);
+    incoming(oldRequest);
+    Check(executed==1,"host executes the original command once");
+
+    role(false,100);
+    Check(!MapCommandNetworkReady() && replies.back().kind==Kind::hello && replies.back().epoch==100,
+          "former host needs the new authority's capability");
+    incoming(oldRequest);incoming(oldGoal);
+    Check(executed==1 && !ReadMapCommandSquadNumber(unit),"old request and goal cannot reach the new guest");
+    command_net::Message capability;capability.kind=Kind::capability;capability.epoch=100;
+    incoming(capability);
+    auto freshGoal=oldGoal;freshGoal.epoch=100;freshGoal.request.formationTotal=22;
+    incoming(freshGoal);incoming(oldGoal);
+    Check(MapCommandNetworkReady() && ReadMapCommandSquadNumber(unit)==22,"late old goal cannot overwrite a new goal");
+
+    role(true,101);
+    const auto n=replies.size();
+    incoming(freshGoal);incoming(oldRequest);
+    Check(MapCommandNetworkReady() && !ReadMapCommandSquadNumber(unit) && executed==1 && replies.size()==n,
+          "new host cannot be driven by the previous room's order or publish its echoed goal");
+    command_net::Message hello;hello.epoch=101;incoming(hello);
+    Check(replies.size()==n+1 && replies.back().kind==Kind::capability,"new peer has no old map state to inherit");
+    auto freshRequest=Request(Order::guard,1);freshRequest.epoch=101;
+    incoming(freshRequest);incoming(oldRequest);
+    Check(executed==2 && replies.back().kind==Kind::result && replies.back().epoch==101,
+          "sequence one belongs to the new authority and a delayed higher old sequence is ignored");
+
+    ResetCommandNetwork();role(false,102);
+    incoming(capability);incoming(freshGoal);
+    Check(!MapCommandNetworkReady() && !ReadMapCommandSquadNumber(unit),"new room requires its own negotiation and goal");
+    capability.epoch=102;freshGoal.epoch=102;freshGoal.request.formationTotal=7;
+    incoming(capability);incoming(freshGoal);
+    Check(MapCommandNetworkReady() && ReadMapCommandSquadNumber(unit)==7,"the next room can reuse the same object and revision");
+    ResetCommandNetwork();
+}
 }
 namespace crew {
 void SupportNetTick() noexcept {}
@@ -207,5 +262,6 @@ int main() {
           "remote vehicle RPC preserves mission route ownership");
     vreq=vehicleRequest();Put<void*>(SeatAt(vehicle,0),kSeatRider,other);reply=Dispatch(vreq);
     Check(reply.results[0].reason!=0 && !tankCommands,"remote request cannot take over a human driver");
+    HostChange();
     VirtualFree(image,0,MEM_RELEASE);return failures ? 1 : 0;
 }

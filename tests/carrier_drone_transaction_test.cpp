@@ -345,6 +345,43 @@ int main() {
     host=false;preflight->carrier.sorties=0;for(auto& ready:preflight->carrier.dock)ready=10000;slotOk=false;
     Check(!CarrierSupportSlotAvailable(preflightParent,0),"guest cannot perform authority-only preflight");
     Check(jet::PlayerLaunchDrone(parent,anchor,20000) && creates==0,"guest request ignores stale local cooldown magazine and live table capacity");
+    // Preserve the carrier itself across host changes, including the
+    // sortie already spent. A late response must not touch a newer slot.
+    Reset();host=true;parentDrones=jet::Role::drone;
+    const auto handover=ObjRef::Of(parent);
+    Check(ReserveCarrierSupportDrone(handover,0,9050),"original host reserves a carrier slot");
+    auto* const deck=jet::FindJet(parent);
+    Check(deck!=nullptr,"carrier metadata exists at handover");
+    if(!deck)return 1;
+    const auto stock=deck->carrier.sorties;
+    host=false;
+    Check(!CarrierSupportSlotAvailable(handover,1) && !ApplyCarrierSupportRecall(handover),
+          "former host cannot launch locally or order a recall");
+    CancelCarrierSupportTransaction(9050);
+    Check(ReserveCarrierSupportDrone(handover,0,9051),"new host's plan can reuse a released slot on its guest");
+    Check(!ConfirmCarrierSupportDrone(handover,0,9050) && !CancelCarrierSupportDrone(handover,0,9050) &&
+          deck->carrier.transaction[0].token==9051 && deck->carrier.transaction[0].pending && deck->carrier.sorties==stock,
+          "late confirm and cancel from the former host leave the new reservation intact");
+    auto* const staged=PrepareCarrierSupportDrone(matrix,anchor,handover,SupportDroneKind::gun,0,9051,true);
+    Check(staged && ActivateSupportDrone(ObjRef::Of(staged)) && ConfirmCarrierSupportDrone(handover,0,9051),
+          "guest commits the new authority's child");
+    if(!staged)return 1;
+    auto* const flying=jet::FindJet(staged);
+    Check(flying && !flying->supportPending && deck->carrier.sorties==stock-1,"one confirmed sortie while demoted");
+    host=true;
+    CancelCarrierSupportTransaction(9050);
+    Check(ConfirmCarrierSupportDrone(handover,0,9051) && deck->carrier.transaction[0].token==9051 &&
+          deck->carrier.sorties==stock-1 && !CarrierSupportSlotAvailable(handover,0),
+          "promotion neither duplicates a child nor spends its sortie twice");
+    if(!flying)return 1;
+    flying->mode=jet::Mode::patrol;flying->phase=jetphase::Phase::fly;
+    Check(ApplyCarrierSupportRecall(handover)==1 && flying->phase==jetphase::Phase::recover,
+          "new host can recall the same child");
+    Check(DeleteSupportDrone(ObjRef::Of(staged)) && !deck->carrier.transaction[0].token,
+          "child teardown releases the exact inherited token");
+    Reset();
+    Check(!jet::FindJet(parent) && !ConfirmCarrierSupportDrone(ObjRef::Of(parent),0,9051),
+          "clearing the flight table leaves no transaction to confirm in the next room");
     // Failed all-peer preparation never commits a pending player retarget.
     Reset();host=true;
     auto* pending=PrepareCarrierSupportDrone(matrix,anchor,ObjRef::Of(parent),SupportDroneKind::gun,0,9100,true);

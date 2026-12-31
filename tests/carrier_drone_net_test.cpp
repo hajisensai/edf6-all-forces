@@ -229,6 +229,39 @@ void Resend() {
     guest.Update(Context(),0);guest.Joined(2);Check(packets.size()==3,"another epoch or room forgets the last request");
 }
 Backend wrapper;
+void HostChange() {
+    using namespace crew;
+    ResetCarrierDroneNetwork();packets.clear();attempts.clear();wrapper={};
+    const auto update=[](bool hosting,std::uint64_t epoch) {
+        auto c=Context(hosting,epoch,1,1);c.localPuid="pilot-a";
+        UpdateCarrierDroneNetwork(c,1234);
+    };
+    const auto receive=[](const Bytes& data) {
+        Check(ReceiveCarrierDroneNetwork(1,"pilot-b",data.data(),data.size(),1234),
+              "the carrier channel owns delayed requests as well");
+    };
+    update(true,600);
+    const auto original=Encode(Request(41,600));receive(original);
+    Check(wrapper.calls==1,"first host dispatches the authenticated request");
+    update(false,601);receive(original);
+    Check(wrapper.calls==1,"old request cannot dispatch on a demoted machine");
+    const auto r=Request();
+    Check(SubmitCarrierDroneNetworkRequest(r.parentId,1,2,r.anchor) && packets.size()==1,
+          "demoted machine sends a guest request to its new host");
+    const auto guestRequest=packets.back().data;
+    update(true,602);CarrierDroneNetworkJoined(1);
+    receive(guestRequest);receive(original);
+    Check(wrapper.calls==1 && packets.size()==1,"promotion drops pending guest retries and both old epochs");
+    const auto promoted=Encode(Request(1,602));receive(promoted);receive(promoted);
+    Check(wrapper.calls==2 && wrapper.peer==1,"promoted host takes nonce one once");
+    ResetCarrierDroneNetwork();update(false,603);CarrierDroneNetworkJoined(1);
+    Check(packets.size()==1,"a new room cannot retry the previous pilot's order");
+    update(true,604);receive(promoted);
+    Check(wrapper.calls==2,"late old-room packet rejected even for the same peer index");
+    receive(Encode(Request(1,604)));
+    Check(wrapper.calls==3,"replacement room's first nonce can dispatch");
+    ResetCarrierDroneNetwork();
+}
 void ProductionWrapper() {
     crew::ResetCarrierDroneNetwork();packets.clear();attempts.clear();failures=0;const auto r=Request();
     crew::UpdateCarrierDroneNetwork(Context(false,500),0);
@@ -250,6 +283,6 @@ bool HandleCarrierDroneNetworkRequest(std::uint32_t peer,const char* puid,const 
 }
 }
 int main() {
-    Codec();GuestQueue();AuthAndFreshness();Reentry();Recall();ContextLifetime();MultiEndpoint();Resend();ProductionWrapper();
+    Codec();GuestQueue();AuthAndFreshness();Reentry();Recall();ContextLifetime();MultiEndpoint();Resend();ProductionWrapper();HostChange();
     std::printf("carrier_drone_net: %u checks passed (80-byte codec, authenticated guests, dispatcher and context lifecycle)\n",checks);return 0;
 }
