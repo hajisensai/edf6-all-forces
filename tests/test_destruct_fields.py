@@ -1,4 +1,4 @@
-"""Real maps (the game's map files as installed, Mods/MAP over the archives, only read), underlaid and built into a
+"""Real maps (read-only, with MAC/MAD from before streaming), underlaid and built into a
 DESTRUCT here the way an install does: each map digs something, each dug placement finds exactly one height field the
 way the runtime does (src/terrain_destruct.cpp FindField: every placed underlay field whose axes are the placement's,
 its first sample within kFieldAt, its steps / samples the same: terraindig::FieldIs), and each placement's cover is
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import struct
 import unittest
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -25,12 +26,14 @@ import numpy as np
 import gamedir
 import hkfile
 import hkheightfield
+from install_streamworld import pre_stream, receipt_files
 import make_destruct_data as dd  # its _paths puts pylib on the path
 import fmb  # noqa: E402
 import mdb  # noqa: E402
 import make_map_underlay as mmu
 import bigmap
 import map_underlay
+from modfiles import sha256_file
 
 GAME = gamedir.find()
 FIELD_AT, FIELD_STEP = 0.05, 1e-4          # src/terrain_destruct_logic.h kFieldAt / kFieldStep
@@ -187,12 +190,25 @@ class DugFields(unittest.TestCase):
         cls.found = {n: (kind, read, info) for n, kind, read, info in dd.maps_of(GAME)[0]}
 
     def check(self, name: str) -> None:
-        """The map as an install makes it from the game's files now (Mods/MAP over the archives: IG_CAVE01 is a map
-        another installer of ours wrote): the underlay (make_map_underlay._job, cloned when the ledger lets it), then
-        the DESTRUCT on it (make_destruct_data.build_all)."""
+        """Rebuild the underlay and DESTRUCT from the pre-stream MAC/MAD. The installer builds DESTRUCT
+        before streaming adds parked blocks, so those blocks must not enter either build here."""
+        mods = Path(self.maps.mods).parent
+        prior = receipt_files(mods, name)
+        for ext in ('MAC', 'MAD'):
+            rel = f'MAP/{name}.{ext}'
+            if rel in prior and sha256_file(str(mods / rel)) != prior[rel]['after']:
+                self.fail(f'{rel} 安装不一致')
         if name not in self.found:
             self.skipTest(f'{name} is not installed')
+        kind, read, info = self.found[name]
         inputs: dict[str, bytes] = {}
+        for ext in ('MAC', 'MAD'):
+            data, stock = pre_stream(self.maps, mods, name, ext, prior)
+            if data is None:
+                self.fail(f'Missing {name}.{ext}')
+            inputs[f'{name}.{ext}'.upper()] = data
+            if ext == 'MAC' and stock:
+                kind = dd.KIND_STOCK
 
         def underlay_input(n: str) -> bytes | None:
             key = n.upper()
@@ -205,7 +221,6 @@ class DugFields(unittest.TestCase):
 
         mad0, mad, rep = mmu.build_map(self.maps, name, read=underlay_input)
         self.assertIsNotNone(mad0, mad)
-        kind, read, info = self.found[name]
         # Publish the underlay's new files over the inputs it read. The DESTRUCT and
         # ground checks can reuse a map RAB even when the underlay left it untouched.
         inputs[f'{name}.MAD'] = mad
