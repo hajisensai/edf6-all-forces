@@ -493,7 +493,20 @@ int main(int argc,char** argv) {
        !SetImport(kImportLeave,reinterpret_cast<void*>(&LeaveCriticalSection))) {
         std::puts("FAIL: imports");return 1;
     }
+    unsigned char probe[kObjBytes]{};
+    static unsigned filtered=0;
+    const auto filter=+[](void* o,void* arg,ObjectUpdateFn fn)->std::uintptr_t{
+        ++filtered;
+        return fn(o,arg)+42;
+    };
+    const auto direct=+[](void*,void* arg)->std::uintptr_t{return reinterpret_cast<std::uintptr_t>(arg);};
+    if(SetObjectUpdateFilter(filter))return 1;
     if(!InstallTargetGrid()){std::puts("FAIL: target grid hooks not installed");return 1;}
+    const auto expected=reinterpret_cast<std::uintptr_t>(probe);
+    if(!SetObjectUpdateFilter(filter) || UpdateObject(probe,probe,direct)!=expected+42 || filtered!=1 ||
+       !SetObjectUpdateFilter(nullptr) || UpdateObject(probe,probe,direct)!=expected || filtered!=1){
+        std::puts("FAIL: slot-5 filter dispatch");return 1;
+    }
     if(!RandomWorlds()){std::puts("FAIL: target grid picks differ from the stock walk");return 1;}
     for(int asks:{1,3,8,32})if(!FewPickers(160,36,asks) || !FewPickers(36,160,asks) || !FewPickers(660,1500,asks))return 1;
     Timing(750.0f);

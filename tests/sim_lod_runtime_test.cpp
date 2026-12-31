@@ -1,0 +1,451 @@
+#include "../src/sim_lod.cpp"
+#include <cstdlib>
+#include <limits>
+#include <thread>
+
+namespace crew {
+namespace fixture {
+Config config{};
+SceneStep tick{nullptr,1,1};
+bool zoom=false,paused=false,heat=false,network=false,bones=true,hook=false;
+int locals=1;
+unsigned span=1;
+const void* authorityObject=nullptr;
+stepab::Note note=nullptr;
+ObjectUpdateFilter filter=nullptr;
+}
+unsigned char* image=nullptr;
+const Config& Cfg() noexcept {return fixture::config;}
+void Log(const char*,...) noexcept {}
+int LocalPlayers(unsigned char** out,int) noexcept {out[0]=image;return fixture::locals;}
+bool InfantryScopeNow(InfantryScopeCue*) noexcept {return fixture::zoom;}
+bool GamePaused() noexcept {return fixture::paused;}
+SceneStep SceneStepNow() noexcept {return fixture::tick;}
+thermal::Status thermal::GetStatus(const void*) noexcept {
+    Status s{};
+    if(fixture::heat)s.requested=Mode::whiteHot;
+    return s;
+}
+bool edf41net::Online() noexcept {return fixture::network;}
+bool OnlineRunsHere(const void* o) noexcept {return o==fixture::authorityObject;}
+bool ObjectUpdateWorkersReady() noexcept {return fixture::bones;}
+void SetObjectUpdateSpan(unsigned n) noexcept {fixture::span=n;}
+bool SetObjectUpdateFilter(ObjectUpdateFilter f) noexcept {
+    if(!fixture::hook)return false;
+    fixture::filter=f;
+    return true;
+}
+void stepab::AddNote(stepab::Note f) noexcept {fixture::note=f;}
+const char* VehicleClassName(const void* o) noexcept {
+    return simlod::KindOf(At<const unsigned char*>(o,0))==simlod::Kind::ground?"vehicle":nullptr;
+}
+}
+namespace {
+using namespace crew;
+using namespace crew::simlod;
+using namespace crew::fixture;
+unsigned checks=0;
+void Check(bool ok,const char* condition,int line){
+    ++checks;
+    if(!ok){std::printf("FAIL line %d step %u: %s\n",line,tick.count-1,condition);std::exit(1);}
+}
+#define CHECK(c) Check((c),#c,__LINE__)
+constexpr unsigned soldier=0x17CDF28,human=0x17C0BD0,ground=0x17D8B50,air=0x17DB238;
+constexpr unsigned bit=1u<<static_cast<unsigned>(stepab::Item::distant);
+struct Actor {
+    alignas(16) unsigned char o[0x3000]{};
+    alignas(16) int ctrl[4]{0,0,1,1},other[4]{0,0,1,1};
+    explicit Actor(unsigned type=soldier,float x=650.f){
+        Put<void*>(o,0,image+type);
+        Put<void*>(o,kSelf,o);
+        Put<void*>(o,kSelfCtrl,ctrl);
+        Put<float>(o,kHp,200.f);
+        Put<float>(o,kPosition,x);
+        o[0x711]=2;
+    }
+    ~Actor(){Reset();CHECK(ctrl[3]==1 && other[3]==1);}
+};
+unsigned Used(){
+    unsigned count=0;
+    for(unsigned i=0;i<kRows;++i)if(rows[i].owner)++count;
+    return count;
+}
+float camera[16]{};
+StepArg arg{};
+void Start(bool see=true){
+    ++tick.count;
+    arg={.016f,0,1,tick.count-1};
+    if(see)SeeView(camera,1.2f);
+}
+struct Seen {bool original;int flag;unsigned steps;StepArg value;};
+Seen seen{};
+void __fastcall Capture(void* o,void* a){
+    seen={a==&arg,At<int>(o,0x9CC),span,*static_cast<StepArg*>(a)};
+    if(a!=&arg)CHECK((reinterpret_cast<std::uintptr_t>(a)&15)==0);
+}
+std::uintptr_t __fastcall Update(void* o,void* a){Capture(o,a);return 0x12345678;}
+struct Pair {Seen pre,post;};
+Pair Both(Actor& actor){
+    const auto original=arg;
+    Pre(actor.o,&arg,&Capture);
+    Pair p{seen,{}};
+    CHECK(filter(actor.o,&arg,&Update)==0x12345678);
+    p.post=seen;
+    CHECK(!std::memcmp(&original,&arg,sizeof arg) && span==1);
+    for(auto s:{p.pre,p.post}){
+        auto expected=arg;
+        if(!s.original)expected.remaining=1;
+        CHECK(!std::memcmp(&s.value,&expected,sizeof arg));
+    }
+    CHECK(p.pre.steps==1);
+    return p;
+}
+bool Stock(Pair p){return p.pre.original && p.post.original && p.post.steps==1;}
+void Warm(Actor& a,unsigned n=3){
+    for(unsigned i=0;i<12;++i){Start();CHECK(Stock(Both(a)) && Period(a.o)==1);}
+    Start();Both(a);CHECK(Period(a.o)==n);
+}
+void Timing(){
+    Actor a(human,300);
+    for(unsigned i=0;i<32;++i){Start();CHECK(Stock(Both(a)) && Period(a.o)==1);}
+    Put<float>(a.o,kPosition,650);
+    Warm(a);
+    unsigned last=0,expected=0,skips=0;
+    for(unsigned i=1;i<=1000;++i){
+        Start();
+        const auto p=Both(a);
+        CHECK(p.pre.original==p.post.original);
+        CHECK(At<int>(a.o,0x9CC)==0);
+        if(p.pre.original){
+            if(last)CHECK(i-last==expected && i-last<=3);
+            last=i;expected=p.post.steps;
+        }else{
+            ++skips;
+            CHECK(p.pre.flag==2 && p.post.flag==2 && p.post.steps==1);
+        }
+    }
+    CHECK(skips>600 && stats.gap==3);
+    Put<int>(a.o,0x9CC,1);
+    bool observed=false;
+    for(int i=0;i<3;++i){
+        Start();const auto p=Both(a);
+        if(!p.pre.original){observed=true;CHECK(p.pre.flag==1 && p.post.flag==1);}
+        CHECK(At<int>(a.o,0x9CC)==1);
+    }
+    CHECK(observed);
+    Put<int>(a.o,0x9CC,0);
+    bool caught=false,fullThrow=false;
+    for(int i=0;i<4;++i){
+        Start();Pre(a.o,&arg,&Capture);
+        try {
+            filter(a.o,&arg,+[](void* o,void* data)->std::uintptr_t{
+                Capture(o,data);
+                throw 7;
+            });
+            CHECK(false);
+        }catch(int value){
+            CHECK(value==7 && At<int>(a.o,0x9CC)==0 && span==1);
+            if(!seen.original){CHECK(seen.flag==2);caught=true;}
+            if(seen.steps==3)fullThrow=true;
+        }
+    }
+    CHECK(caught && fullThrow);
+    char buffer[256]{};
+    Report(1);
+    CHECK(note(buffer,sizeof buffer)>0 && std::strstr(buffer,"gap=3 faults=0"));
+    CHECK(note(buffer,sizeof buffer)>0 && std::strstr(buffer,"tracked=0 two=0 three=0 skip4=0 skip5=0 gap=0 faults=0"));
+}
+
+void Holds(){
+    Actor playerActor;
+    playerActor.o[kHumanPlayer]=1;
+    for(unsigned reason=0;reason<7;++reason){
+        Actor a;
+        Warm(a);
+        Start();
+        if(reason==0)Put<float>(a.o,kHp,195);
+        if(reason==1)a.o[0x1180]=1;
+        if(reason==2)Put<float>(a.o,kPosition,650.31f);
+        if(reason==3){camera[10]=0;camera[8]=1;SeeView(camera,1.2f);}
+        if(reason==4)NoteDamage(playerActor.o,a.o);
+        if(reason==5)NoteDamage(a.o,playerActor.o);
+        if(reason==6)NoteDamage(nullptr,a.o);
+        const unsigned duration=reason==3?30u:reason==4 || reason==5?300u:12u;
+        for(unsigned i=0;i<duration;++i){
+            if(i)Start();
+            CHECK(Stock(Both(a)) && Period(a.o)==1);
+            camera[8]=0;camera[10]=1;
+            a.o[0x1180]=0;
+        }
+        Start();Both(a);CHECK(Period(a.o)==3);
+    }
+    for(unsigned reason=0;reason<6;++reason){
+        Actor a;
+        Warm(a);
+        if(reason==0)Put<float>(a.o,kPosition,249);
+        if(reason==1)a.o[kDead]=1;
+        if(reason==2)Put<void*>(a.o,kSelf,nullptr);
+        if(reason==3)Put<float>(a.o,kHp,0);
+        if(reason==4)Put<float>(a.o,kHp,std::numeric_limits<float>::quiet_NaN());
+        if(reason==5)Put<float>(a.o,kPosition,std::numeric_limits<float>::infinity());
+        for(int i=0;i<14;++i){Start();CHECK(Stock(Both(a)) && Period(a.o)==1);}
+    }
+}
+
+void Globals(){
+    for(unsigned reason=0;reason<6;++reason){
+        Actor a;
+        Warm(a);
+        locals=reason==0?2:1;zoom=reason==1;heat=reason==2;paused=reason==3;config.simLod=reason!=4;
+        if(reason==5)for(unsigned i=0;i<3;++i){Start(false);Both(a);CHECK(Period(a.o)==3);}
+        Start(reason!=5);
+        CHECK(Stock(Both(a)) && Used()==0 && a.ctrl[3]==1);
+        locals=1;zoom=heat=paused=false;config.simLod=true;
+    }
+    Actor s,h(human),g(ground),f(air);
+    bones=false;
+    bool wheel=false;
+    for(unsigned i=0;i<24;++i){
+        Start();
+        CHECK(Stock(Both(s)) && Stock(Both(h)));
+        auto p=Both(g);
+        CHECK(p.post.original);
+        if(!p.pre.original)wheel=true;
+        CHECK(Stock(Both(f)));
+    }
+    CHECK(wheel && Period(g.o)==2 && Period(f.o)==3);
+    bones=true;
+    Reset();
+    for(unsigned phase=0;phase<2;++phase){
+        for(unsigned i=0;i<18;++i){
+            Start();
+            for(auto* a:{&s,&h,&g,&f}){
+                const auto p=Both(*a);
+                if(i<12)CHECK(Stock(p) && Period(a->o)==1);
+                else CHECK(Period(a->o)>1);
+            }
+        }
+        CHECK(Used()==4);
+        stepab::meter.held.store(bit);
+        Start();
+        for(auto* a:{&s,&h,&g,&f})CHECK(Stock(Both(*a)) && a->ctrl[3]==1);
+        CHECK(Used()==0);
+        stepab::meter.held.store(0);
+    }
+}
+
+void Network(){
+    Actor s,h(human),g(ground),f(air,300);
+    network=true;authorityObject=s.o;
+    bool reduced=false;
+    for(unsigned i=0;i<30;++i){
+        Start();
+        CHECK(Stock(Both(s)) && Period(s.o)==1);
+        CHECK(Stock(Both(g)) && Period(g.o)==1);
+        if(!Both(h).post.original)reduced=true;
+        CHECK(Stock(Both(f)));
+    }
+    CHECK(reduced && Period(f.o)==2);
+    authorityObject=nullptr;
+    reduced=false;
+    for(int i=0;i<6;++i){Start();if(!Both(s).post.original)reduced=true;}
+    CHECK(reduced && Period(s.o)==3);
+    network=false;
+}
+
+void Occupied(){
+    Actor vehicle(ground),rider,target;
+    unsigned char seat[kSeatStride]{};
+    Warm(vehicle,2);
+    rider.o[kHumanPlayer]=1;
+    Put<void*>(rider.o,kHumanPad,rider.o);
+    Put<void*>(seat,kSeatRider,rider.o);
+    Put<void*>(seat,kSeatRiderCtrl,rider.ctrl);
+    Put<void*>(vehicle.o,kSeats,seat);
+    Put<std::uint64_t>(vehicle.o,kSeatCount,1);
+    for(unsigned i=0;i<15;++i){
+        Start();
+        CHECK(Stock(Both(vehicle)) && Period(vehicle.o)==1);
+        Both(target);
+    }
+    CHECK(Period(target.o)==3);
+    Start();
+    NoteDamage(vehicle.o,target.o);
+    CHECK(Stock(Both(target)) && Period(target.o)==1);
+    CHECK(Lookup(vehicle.o)->hold.until==arg.step+300 && Lookup(target.o)->hold.until==arg.step+300);
+}
+void CatchUp(){
+    Actor a;
+    Warm(a);
+    Start();CHECK(Both(a).post.steps==3);
+    Start();CHECK(!Both(a).post.original);
+    Start();
+    arg.count=3;arg.remaining=2;
+    const auto original=arg;
+    auto expected=arg;
+    expected.remaining=0;
+    Pre(a.o,&arg,&Capture);
+    CHECK(!seen.original && !std::memcmp(&seen.value,&expected,sizeof expected));
+    filter(a.o,&arg,&Update);
+    CHECK(!seen.original && !std::memcmp(&seen.value,&expected,sizeof expected));
+    CHECK(!std::memcmp(&arg,&original,sizeof arg) && span==1);
+    for(int i=1;i>=0;--i){
+        Start();arg.count=3;arg.remaining=i;
+        CHECK(Stock(Both(a)));
+    }
+}
+
+void Identity(){
+    Actor a;
+    Warm(a);
+    CHECK(a.ctrl[3]==2);
+    Put<void*>(a.o,kSelfCtrl,a.other);
+    Warm(a);
+    CHECK(a.ctrl[3]==1 && a.other[3]==2);
+    Put<void*>(a.o,0,image+human);
+    Warm(a);
+    CHECK(a.other[3]==2);
+    Put<void*>(a.o,8,image);
+    Warm(a);
+    CHECK(a.other[3]==2);
+    Reset();
+    CHECK(!Used() && a.other[3]==1);
+    unsigned char clone[128]{};
+    std::memcpy(clone,image+human,sizeof clone);
+    for(void* vt:{static_cast<void*>(clone),static_cast<void*>(image+0x17C0BD8)}){
+        Put<void*>(a.o,0,vt);
+        for(unsigned i=0;i<20;++i){Start();CHECK(Stock(Both(a)));}
+        CHECK(!Used() && a.other[3]==1);
+    }
+    Put<void*>(a.o,0,image+human);
+    Warm(a);
+    Actor b;
+    for(unsigned i=0;i<40;++i){
+        Start();Both(b);
+        if(i>=2)CHECK(Period(a.o)==1);
+    }
+    CHECK(a.other[3]==1 && Used()==1);
+    tick.count+=9;Start();CHECK(Stock(Both(b)) && !Used() && !view.valid);
+}
+void Foreign(){
+    Actor a;
+    Warm(a);
+    const auto* e=Lookup(a.o);
+    CHECK(e);
+    const auto until=e->hold.until,last=e->seen;
+    Start();
+    std::thread otherThread([&]{
+        NoteDamage(nullptr,a.o);
+        SeeView(nullptr,0.f);
+        CHECK(Period(a.o)==1);
+        CHECK(Stock(Both(a)));
+    });
+    otherThread.join();
+    CHECK(Used()==1 && view.valid && e->hold.until==until && e->seen==last && foreign.load()==2);
+}
+struct Probe {
+    void* object;
+    void* before;
+    void* expected;
+    void* after;
+    void* bx;
+    void* di;
+    void* r14;
+    StepArg argument;
+};
+static_assert(offsetof(Probe,argument)==56);
+void* calledObject=nullptr;
+void* calledArg=nullptr;
+StepArg calledStep{};
+void __fastcall LoopUpdate(void* object,void* data){
+    calledObject=object;
+    calledArg=data;
+    calledStep=*static_cast<StepArg*>(data);
+}
+
+void Loop(){
+    void* vt[5]{};
+    vt[4]=reinterpret_cast<void*>(&LoopUpdate);
+    Actor actor;
+    Put<void*>(actor.o,0,vt);
+    Probe p{};
+    p.object=actor.o;
+    p.argument={.016f,0,1,123};
+    // The private loop returns at its exit. Its own call site needs a 16-byte aligned stack.
+    auto* const loop=image+kLoop;
+    auto* const end=loop+sizeof(kExpected);
+    const unsigned char saved=*end,ret=0xc3;
+    CHECK(edf::PatchCode(end,&saved,&ret,1));
+    const unsigned char wrapper[]={
+        0x53,0x57,0x41,0x56,0x56,0x48,0x83,0xec,0x60,
+        0x48,0x89,0xce,0x48,0x89,0xcb,0x48,0x8d,0x79,8,0x49,0x89,0xce,
+        0x48,0x89,0x66,8,0x48,0x8d,0x44,0x24,0x30,0x48,0x89,0x46,16,
+        0x0f,0x10,0x46,56,0x0f,0x11,0x44,0x24,0x30,0xff,0xd2,
+        0x48,0x89,0x66,24,0x48,0x89,0x5e,32,0x48,0x89,0x7e,40,0x4c,0x89,0x76,48,
+        0x48,0x83,0xc4,0x60,0x5e,0x41,0x5e,0x5f,0x5b,0xc3};
+    auto* code=edf::AllocateNearCode(loop,wrapper,sizeof wrapper);
+    CHECK(code!=nullptr);
+    using Run=void(__fastcall*)(Probe*,void*);
+    reinterpret_cast<Run>(code)(&p,loop);
+    CHECK(calledObject==actor.o && calledArg==p.expected);
+    CHECK(!std::memcmp(&calledStep,&p.argument,sizeof calledStep));
+    CHECK(p.after==p.before && p.r14==&p && p.bx==&p.before && p.di==&p.before);
+    CHECK(edf::PatchCode(end,&ret,&saved,1));
+    VirtualFree(code,0,MEM_RELEASE);
+}
+
+void Native(){
+    const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
+    CHECK(nt->FileHeader.TimeDateStamp==0x678CCB46);
+    const auto* sections=IMAGE_FIRST_SECTION(nt);
+    for(const auto& c:classes){
+        CHECK(KindOf(image+c.rva)==c.kind);
+        auto address=At<std::uintptr_t>(image,c.rva);
+        const auto offset=address-reinterpret_cast<std::uintptr_t>(image);
+        const auto rva=offset<nt->OptionalHeader.SizeOfImage?offset:address-nt->OptionalHeader.ImageBase;
+        bool executable=false;
+        for(unsigned i=0;i<nt->FileHeader.NumberOfSections;++i){
+            const auto& s=sections[i];
+            if(rva-s.VirtualAddress<s.Misc.VirtualSize && (s.Characteristics&IMAGE_SCN_CNT_CODE))executable=true;
+        }
+        CHECK(executable);
+    }
+    auto* site=image+kSite;
+    const unsigned char original=*site,changed=0x90;
+    CHECK(edf::PatchCode(site,&original,&changed,1));
+    unsigned char saved[sizeof kExpected];
+    std::memcpy(saved,image+kLoop,sizeof saved);
+    CHECK(!Install() && !std::memcmp(saved,image+kLoop,sizeof saved));
+    CHECK(edf::PatchCode(site,&changed,&original,1));
+    CHECK(!Install() && !std::memcmp(kExpected,image+kLoop,sizeof kExpected));
+    CHECK(!filter && !note && !(stepab::ready.load()&bit));
+    hook=true;
+    CHECK(Install() && filter && note && (stepab::ready.load()&bit));
+    CHECK(stepab::switches[static_cast<unsigned>(stepab::Item::distant)].flag==&Config::simLod);
+    CHECK(*site==0xe8 && site[5]==0x90 && site[6]==0x90 && site[7]==0x90 && site[8]==0x48);
+    Loop();
+}
+}
+int main(int argc,char** argv){
+    const bool native=argc>=2 && argv[1][0] && GetFileAttributesA(argv[1])!=INVALID_FILE_ATTRIBUTES;
+    if(native){
+        image=reinterpret_cast<unsigned char*>(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
+        CHECK(image);
+        Native();
+    }else{
+        image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+        CHECK(image);
+        rows=new Entry[kRows]{};
+        installed=true;filter=&Object;note=&Note;
+        gameThread.store(GetCurrentThreadId());
+    }
+    config.enabled=config.simLod=config.objectUpdateMT=true;
+    camera[10]=1.f;
+    Timing();Holds();Globals();Network();Identity();Foreign();Occupied();CatchUp();
+    CHECK(!Used() && !stats.faults);
+    delete[] rows;
+    rows=nullptr;
+    std::printf("sim_lod_runtime checks=%u native=%d\n",checks,native);
+    return native?0:77;
+}

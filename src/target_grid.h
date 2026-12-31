@@ -453,4 +453,8 @@ struct TeamSetListener {
     void (*erased)(void* row,void* object) noexcept;
 };
 void SetTeamSetListener(const TeamSetListener&) noexcept;
+using ObjectUpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
+using ObjectUpdateFilter=std::uintptr_t(*)(void*,void*,ObjectUpdateFn);
+// Only the owner of both update calls can route every slot-5 update.
+bool SetObjectUpdateFilter(ObjectUpdateFilter filter) noexcept;
 }
