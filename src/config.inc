@@ -116,15 +116,6 @@
     bool overloadNoCatchUp=true;    // avoid the 3-tick catch-up spiral under sustained simulation overload: clamp to 1 step/frame while overloaded, keep normal catch-up for isolated spikes (frame_rate_logic.h OverloadPace); live
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
-    bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
-    bool nativeLeaf12=false;        // Validate leaf and billboard vertex generation before using native DX12 offline
-    bool nativeSky12=false;         // Compute the original sky on native D3D12 after validating inputs and outputs offline
-    bool nativeDecal12=false;       // Offline native D3D12 decal preparation with the active view clipping program
-    bool nativeCluster12=false;     // Build light cluster masks on native D3D12 after validating all three output buffers
-    bool nativeLighting12=false;    // Native D3D12 main lighting after verifying each installed shader variant offline
-    bool nativeAO12=false;          // Native D3D12 ambient occlusion, verified at initial use during an offline scene
-    bool nativeLayer12=false;       // Verify the original alpha and history shaders on D3D12 before offline-only submission
-    bool nativePostShared12=false;  // Share compatible HDR and history textures only. Working UAVs stay on the native D3D12 device
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -845,15 +836,6 @@
     n.overloadNoCatchUp=ReadBool(L"OverloadNoCatchUp",n.overloadNoCatchUp);
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
-    n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
-    n.nativeLeaf12=ReadBool(L"NativeLeaf12",n.nativeLeaf12);
-    n.nativeSky12=ReadBool(L"NativeSky12",n.nativeSky12);
-    n.nativeDecal12=ReadBool(L"NativeDecal12",n.nativeDecal12);
-    n.nativeCluster12=ReadBool(L"NativeCluster12",n.nativeCluster12);
-    n.nativeLighting12=ReadBool(L"NativeLighting12",n.nativeLighting12);
-    n.nativeAO12=ReadBool(L"NativeAO12",n.nativeAO12);
-    n.nativeLayer12=ReadBool(L"NativeLayer12",n.nativeLayer12);
-    n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -1797,6 +1779,15 @@
     {L"NativeHud12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"NativeTrails12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"NativeFXAA12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePost12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeLeaf12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeSky12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeDecal12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeCluster12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeLighting12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeAO12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeLayer12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePostShared12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"HeliMoveGain","the flight controller's gains are fixed"},
     {L"HeliBrakeGain","the flight controller's gains are fixed"},
     {L"HeliClimbGain","the flight controller's gains are fixed"},

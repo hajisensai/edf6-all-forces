@@ -1,14 +1,8 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "gpufx.h"
-#include "gpufx_post12.h"
-#include "gpufx_layer12.h"
-#include "gpufx_ao12.h"
 #include "../render_coverage.h"
-#include "gpufx_lighting12.h"
-#include "gpufx_sky12.h"
-#include "gpufx_leaf12.h"
-#include "gpufx_retire12.h"
-#include "gpufx_cluster12.h"
-#include "gpufx_decal12.h"
 #include "../netprobe.h"
 #include "../wind_runtime.h"
 #include "../map_wind_runtime.h"
@@ -2881,20 +2875,6 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
-            Log("RENDER DX12 post disabled: native post entry or shader contract differs");
-        if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
-            Log("RENDER DX12 layers disabled: alpha or history contract differs");
-        if(Cfg().enabled && Cfg().nativeSky12 && !InstallNativeSky12(true))
-            Log("RENDER DX12 sky unavailable: original binding or program mismatch");
-        if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
-            Log("RENDER DX12 AO unavailable: original binding or program mismatch");
-        if(Cfg().enabled && Cfg().nativeDecal12 && !InstallNativeDecal12(true))
-            Log("RENDER DX12 decals unavailable: program or setup mismatch");
-        if(Cfg().enabled && Cfg().nativeCluster12 && !InstallNativeCluster12(true))
-            Log("RENDER DX12 light clusters unavailable: input bindings or program mismatch");
-        if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
-            Log("RENDER DX12 lighting unavailable: dispatch or program mismatch");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -2905,8 +2885,6 @@ bool Install() noexcept {
             InstallAtmosphere();
             const bool efs=InstallEfs();
             nativepool::InstallPool();
-            if(Cfg().nativeLeaf12 && !InstallNativeLeaf12(true))
-                Log("RENDER DX12 foliage unavailable: input bindings or builder changed");
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
@@ -2924,19 +2902,10 @@ bool Install() noexcept {
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
     const bool cpuTrace=sessionConfig.debug && coverage::Requested();
-    const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
-        sessionConfig.nativeLighting12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
-        sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace) && ConfirmedOfflineSession();
+    const bool offline=!sceneReleased && sessionConfig.enabled && cpuTrace && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
     coverage::Tick(debugSession);
-    SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
-    SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
-    SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
-    SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
-    SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
-    SetNativeCluster12Offline(sessionConfig.nativeCluster12 && offline);
-    SetNativeDecal12Offline(sessionConfig.nativeDecal12 && offline);
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
     ticked=frame;
@@ -3160,30 +3129,13 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 }
 
 void RevokeScene() noexcept {
-    // No COM or fence waits on the simulation thread. Render callbacks retire
-    // idle resources after the last accepted work has completed.
     sceneReleased=true;
     coverageOffline.store(false,std::memory_order_release);
     coverage::Tick(false);
-    SetNativeSky12Offline(false);
-    SetNativeLeaf12Offline(false);
-    SetNativeLayer12Offline(false);
-    SetNativeAO12Offline(false);
-    SetNativeLighting12Offline(false);
-    SetNativeCluster12Offline(false);
-    SetNativeDecal12Offline(false);
-    ResetNativePost12();
 }
 
 void Reset() noexcept {
     RevokeScene();
-    ResetNativeLayer12();
-    ResetNativeAO12();
-    ResetNativeSky12();
-    ResetNativeLeaf12();
-    ResetNativeLighting12();
-    ResetNativeCluster12();
-    ResetNativeDecal12();
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
@@ -3247,26 +3199,11 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
-    retire12::Sweep(context);
-    if(retire12::Changed() && Cfg().debug) {
-        retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
-            Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",
-                v.channel,v.id,v.capacity,v.created,v.released,v.deferred,v.collected,v.full,v.failed);
-        });
-    }
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
         worldContext=context;
         renderer.Reset();
-        ResetNativePost12();
-        ResetNativeLayer12();
-        ResetNativeAO12();
-        ResetNativeSky12();
-        ResetNativeLeaf12();
-        ResetNativeLighting12();
-        ResetNativeCluster12();
-        ResetNativeDecal12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;
@@ -3330,7 +3267,6 @@ void PackNative() {
 }
 
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
-    lighting12::EndShadowView();
     EndContinuousLaserView();
     // An early exit (including an exception during shape staging) revokes this
     // viewport's proof. Other particle batches can succeed without the beam.
