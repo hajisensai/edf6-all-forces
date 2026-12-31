@@ -39,7 +39,11 @@ int wmain(int argc,wchar_t** argv) {
     if(argc!=9)return 2;
     const fs::path game=argv[5];
     if(!fs::exists(game))return 77;
-    const bool measuring=std::wstring(argv[6])==L"rotation";
+    const std::wstring mode=argv[6];
+    const bool picture=mode==L"picture" || mode==L"picture_rotation";
+    const bool measuring=mode==L"rotation" || mode==L"picture_rotation";
+    const bool probe=mode==L"snapshot";
+    if(!picture && !measuring && !probe && mode!=L"shipped")return 2;
     const auto dir=fs::absolute(argv[4]);
     plugintest::FreshDir(dir);
     const auto crew=plugintest::CopyInto(argv[1],dir),turret=plugintest::CopyInto(argv[2],dir);
@@ -48,6 +52,11 @@ int wmain(int argc,wchar_t** argv) {
         for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"},{L"PerfGpuTime",L"1"},{L"SceneTerrain",L"1"},{L"SceneOcclusion",L"3"}})
             Check(WritePrivateProfileStringW(L"VehicleCrew",key,value,ini.c_str())!=0,"the test's own ini");
         Check(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",L"1")!=0,"enable terminal probes");
+    }
+    if(probe)Check(WritePrivateProfileStringW(L"VehicleCrew",L"SnapshotProbe",L"1",ini.c_str())!=0,"probe ini");
+    if(picture) {
+        for(const auto* key:{L"PictureSplit",L"SplitRecord",L"SnapshotPoses",L"SnapshotCamera"})
+            Check(WritePrivateProfileStringW(L"VehicleCrew",key,L"1",ini.c_str())!=0,"picture ini");
     }
     const auto profile=dir/L"profile";
     fs::create_directories(profile);
@@ -101,7 +110,25 @@ int wmain(int argc,wchar_t** argv) {
         return image[site]==0xE8 && thunk[0]==0x48 && thunk[1]==0xB8 && plugintest::OwnerOf(target)==module;
     };
     Check(owned(0x11A3066),"the game thread's post-fence publication");
-    Has(log,"HOOK frame seam=1");
+    Has(log,"HOOK frame seam=1 subscribers=2");
+    // These are the real plugins, in their real install order. The
+    // simulation probe and the render window share exactly one step
+    // listener. Neither can occupy the boundary when both are off.
+    Check(owned(0x11996B3)==(picture || probe),"snapshot step listener");
+    Check(image[0x1197914]==(picture?0xE9:0x48) && image[0x1197A3A]==(picture?0xE9:0xC6),
+          "both recording boundaries or neither");
+    if(probe)Has(log,"SNAPSHOT measurement installed:");
+    else HasNot(log,"SNAPSHOT measurement installed:");
+    if(picture) {
+        Has(log,"PICTURE installed capable=");
+        unsigned capabilities=0;
+        Check(sscanf_s(log.c_str()+log.find("PICTURE installed capable="),
+                       "PICTURE installed capable=%x",&capabilities)==1 && (capabilities&7)==7,
+              "recording, pose and camera owners agree");
+        Check(owned(0x7058B7) && owned(0x1198E33),"marker and environment are still owned");
+    } else HasNot(log,"PICTURE installed");
+    HasNot(log,"PICTURE refused");
+    HasNot(log,"SNAPSHOT refused");
     Check(owned(0x1199696),"the step's end");
     Check(owned(0x1104131) && owned(0x1144EDC),"skin and material uploads");
     Check(owned(0x11A309B) && owned(0x11E2589),"frame sync and the opaque pass");

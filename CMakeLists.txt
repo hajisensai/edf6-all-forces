@@ -3914,7 +3914,8 @@ target_compile_options(edf6coop_neighbour PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(edf6coop_neighbour PROPERTIES OUTPUT_NAME EDF6Coop
                       LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_neighbour")
 add_dependencies(plugin_install_order_test edf6coop_neighbour)
-foreach(row "shipped;shipped;tnc" "rotation;rotation;tnc" "turret_last;shipped;nct" "coop_last;shipped;tcn")
+foreach(row "shipped;shipped;tnc" "rotation;rotation;tnc" "turret_last;shipped;nct" "coop_last;shipped;tcn"
+            "picture;picture;tnc" "picture_rotation;picture_rotation;tnc" "snapshot;snapshot;tnc")
   list(GET row 0 name)
   list(GET row 1 mode)
   list(GET row 2 order)
