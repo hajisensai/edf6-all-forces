@@ -931,7 +931,7 @@ def ini_option() -> None:
     check(once and once <= perfrun.FIXED, f'fixed in a launch: {sorted(once - perfrun.FIXED)}')
     names = {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key)}
     check(perfrun.FIXED <= names, f'FIXED names a key that is gone: {sorted(perfrun.FIXED - names)}')
-    for name in ('PerfProbe', 'TexturePool'):
+    for name in ('PerfProbe', 'TexturePool', 'PerfPreferCores', 'StepAb', 'SceneWorkers'):
         try:
             perfrun.options(['stress:1', '--dll', 'installed', '--flip', name + '=1'])
             check(False, f'--flip {name} must be refused')

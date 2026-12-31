@@ -190,6 +190,27 @@ class StepReport(unittest.TestCase):
             self.assertEqual(args.step_stacks, seconds or 0)
             self.assertEqual(args.seconds, 24 + 2*(seconds or 0))
 
+    def test_step_refuses_startup_switches(self):
+        for key in sorted(bench.perfrun.FIXED | bench.perfrun.REENTRY):
+            with self.subTest(key=key):
+                with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as rc:
+                    bench._parse_args(['out', '--step', f'11:{key.upper()}=1'])
+                self.assertEqual(rc.exception.code, 2)
+                self.assertIn(key.lower(), errors.getvalue().splitlines()[-1])
+        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as rc:
+            bench._parse_args(['out', '--step', '11:ScenePool=1', '--step', '12:ScenePool=0,LivePerf=1'])
+        self.assertEqual(rc.exception.code, 2)
+        self.assertIn('liveperf', errors.getvalue().splitlines()[-1])
+        _, args = bench._parse_args(['out', '--ini', 'LivePerf=1', '--step', '11:ScenePool=0,HavokCastCull=0'])
+        self.assertEqual(args.seconds, 11)
+
+    def test_hud_needs_a_start(self):
+        spans = [(0, 10), (14, 20)]
+        for start, end in ((None, 3), (-2, 3), (8, 15), (5, 5), (7, 6)):
+            self.assertFalse(bench._hud_inside(spans, start, end))
+        for start, end in ((1, 6), (0, 10), (14, 20)):
+            self.assertTrue(bench._hud_inside(spans, start, end))
+
     def test_step_sample(self):
         _, args = bench._parse_args(['out', '--step', '22:A=0', '--step-stacks', '6'])
         marks = {}

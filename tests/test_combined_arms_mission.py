@@ -146,7 +146,8 @@ class CombinedArmsMissionTest(unittest.TestCase):
             def hud(t, frames, steps):
                 return (f'[{t}] PERFHUD frames={frames} steps={steps} calls 1/1/1/1/1/1/1 '
                         'ms 1.0/2.0/3.0/4.0/5.0/10.0/20.0\n')
-            log.write_text(hud('23:59:56.000', 100, 100) + row('23:59:57.500') + hud('23:59:58.000', 10, 2) +
+            log.write_text(hud('23:59:56.000', 100, 100) + hud('23:59:57.000', 100, 100) +
+                           row('23:59:57.500') + hud('23:59:58.000', 10, 2) +
                            row('00:00:02.500') + hud('00:00:04.000', 20, 4) + row('00:00:07.500', 5000.001) +
                            row('00:00:12.500'))
             result = summarize170(out)
@@ -220,6 +221,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
                         'PERF LATENCY presents=800 gaps=800 gap_p95=7.2 gap_p99=8.9 paired=800 own_p95=8.6 dropped=0'])
                 source = '\n'.join([f'[23:59:30.000] PERF RENDER swap chain 3840x2160 60/1 Hz, 1 buffer(s), swap effect 0, flags 0x2, windowed 1, samples {samples}',
                                     f'[23:59:31.000] PERF MSAA requested={samples} original=8 actual={samples} quality=4294967295',
+                                    '[23:59:58.000] PERFHUD frames=100 steps=100 calls 1/1/1/1/1/1/1 ms 9/9/9/9/9/9/9',
                                     row('23:59:58.500', 11),
                                     '[00:00:00.000] PERFHUD frames=10 steps=4 calls 1/1/1/1/1/1/1 ms 1/2/3/4/10/10/20',
                                     row('00:00:03.500', 12), row('00:00:08.500', 13), row('00:00:13.500', 14)])
