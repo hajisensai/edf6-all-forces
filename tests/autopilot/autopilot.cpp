@@ -1301,8 +1301,11 @@ void PollCommand() noexcept {
     DWORD got=0;
     const BOOL ok=ReadFile(f,text,sizeof(text)-1,&got,nullptr);
     CloseHandle(f);
-    if(!ok || got==sizeof(text)-1 || std::memchr(text,0,got)){Log("CMD invalid file");return;}
     static autopilot::RejectedLines rejected;
+    if(!ok || got==sizeof(text)-1 || std::memchr(text,0,got)){
+        if(rejected.First({text,got}))Log("CMD invalid file");
+        return;
+    }
     char* next=nullptr;
     for(char* line=strtok_s(text,"\r\n",&next);line;line=strtok_s(nullptr,"\r\n",&next)){
         if(const char* payload=autopilot::Payload(line,runToken))RunCommand(payload);
