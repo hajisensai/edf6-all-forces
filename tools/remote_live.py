@@ -242,7 +242,10 @@ def ensure_python(cfg: dict) -> None:
         return
     if ssh(cfg, f'cmd /c "if not exist {BASE}\\{name}\\python.exe exit 1"'):
         ssh(cfg, f'cmd /c "if exist {BASE}\\{name} rmdir /s /q {BASE}\\{name}"')    # an upload cut short
-        unpack(cfg, archive, f'{BASE}/{name}')
+        half = f'{name}-{secrets.token_hex(2)}'
+        unpack(cfg, archive, f'{BASE}/{half}')
+        if ssh(cfg, f'cmd /c "ren {BASE}\\{half} {name}"'):    # only a whole one has the name
+            raise ConnectionError(f'cannot name {BASE}/{name} there')
     cfg['python'] = name
     for known, its in config().items():
         if its['number'] == cfg['number']:

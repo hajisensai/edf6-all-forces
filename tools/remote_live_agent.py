@@ -269,7 +269,15 @@ def prune(jobs: str) -> None:
         path = os.path.join(jobs, name)
         if not os.path.exists(os.path.join(path, 'started')) and time.time() - os.path.getmtime(path) > 86400:
             shutil.rmtree(path, ignore_errors=True)
-    for name in done[:-KEEP_JOBS]:
+    ran = []
+    for name in done:
+        with open(os.path.join(jobs, name, 'rc'), encoding='utf-8') as f:
+            if f.read().strip() not in (str(BUSY), str(REFUSED)):    # those hold no results
+                ran.append(name)
+                continue
+        if time.time() - os.path.getmtime(os.path.join(jobs, name, 'rc')) > 3600:
+            shutil.rmtree(os.path.join(jobs, name), ignore_errors=True)
+    for name in ran[:-KEEP_JOBS]:
         shutil.rmtree(os.path.join(jobs, name), ignore_errors=True)
 
 

@@ -398,6 +398,25 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(drive.command_main(['restore']), 0)
             self.assertFalse((af / (drive.NAME + '.session.json')).exists())
 
+    def test_restore_unmounts_only_what_a_dead_process_mounted(self):
+        import allforces_launch
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        own = self.plugins / 'owner.dll'
+        own.write_bytes(b'owner')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), redirect_stdout(io.StringIO()):
+            allforces_launch.mount(self.game, for_game=True)
+            drive.install(self.game)
+            self.assertEqual(drive.command_main(['restore']), 0)    # this process has it mounted: it is alive
+            self.assertTrue(allforces_launch.is_mounted(self.game))
+            drive.install(self.game)
+            with patch.object(allforces_launch, 'processes', return_value=[]):
+                self.assertEqual(drive.command_main(['restore']), 0)
+        self.assertFalse(allforces_launch.is_mounted(self.game))
+        self.assertEqual(own.read_bytes(), b'owner')
+        self.assertTrue((af / 'EDF6VehicleCrew.dll').is_file())
+
     def test_restore_conflicting_profiles(self):
         af = Path(self.game, 'Mods-AllForces', 'Plugins')
         af.mkdir(parents=True)

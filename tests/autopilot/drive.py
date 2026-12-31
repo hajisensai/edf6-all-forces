@@ -742,7 +742,13 @@ def restore(game: str) -> bool:
     if other:
         with test_mount(game):
             return anything_left(game) and restore_placed(game)
-    return restore_placed(game)
+    if not restore_placed(game):
+        return False
+    import allforces_launch
+    if allforces_launch.abandoned(game):    # the owner's own Mods comes back too
+        allforces_launch.unmount(game)
+        print('unmounted what a test cut off had left mounted')
+    return True
 
 
 def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
