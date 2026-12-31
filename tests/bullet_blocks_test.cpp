@@ -249,6 +249,12 @@ void Stress() {
                 handoff[id][i]={p,words};
             }
             EnterSynchronizationBarrier(&barrier,0);
+            if(id==0) {
+                BulletBlocksFrame();
+                const Count issued=static_cast<Count>(round+1)*threads*batch;
+                Check(sampled.takes-start.takes==issued,"current batch counted during returns");
+                Check(sampled.gives<=sampled.takes && sampled.takes-sampled.gives<=threads*batch,"live range during handoff");
+            }
             for(unsigned i=0;i<batch;++i) {
                 const auto block=handoff[peer][i];
                 const auto expected=stamp(peer,round,i);

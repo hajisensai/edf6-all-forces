@@ -51,7 +51,7 @@ void Add(std::atomic<Count> Counters::*field) noexcept {
     thread_local Counters* const mine=Register();
     if(mine) {
         auto& n=mine->*field;
-        n.store(n.load(std::memory_order_relaxed)+1,std::memory_order_relaxed);
+        n.store(n.load(std::memory_order_relaxed)+1,std::memory_order_release);
     }
 }
 struct Totals { Count takes,gives,fallbacks; };
@@ -203,9 +203,12 @@ void BulletBlocksFrame() noexcept {
     enabled.store(cfg.bulletBlocks,std::memory_order_relaxed);
     debug.store(cfg.debug,std::memory_order_relaxed);
     Totals t{};
+    // A return can race this sample on a different worker from its take.
+    // Sample returns first, then include even workers registered during that pass.
+    for(auto* c=workers.load(std::memory_order_acquire);c;c=c->next)
+        t.gives+=c->gives.load(std::memory_order_acquire);
     for(auto* c=workers.load(std::memory_order_acquire);c;c=c->next) {
         t.takes+=c->takes.load(std::memory_order_relaxed);
-        t.gives+=c->gives.load(std::memory_order_relaxed);
         t.fallbacks+=c->fallbacks.load(std::memory_order_relaxed);
     }
     sampled=t;
