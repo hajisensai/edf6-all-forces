@@ -2,6 +2,7 @@
 
 import re
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ def check(ok, detail):
         raise ValueError(detail)
 
 
-def audit(path):
+def audit(path, window=None):
     import capstone
     import pefile
 
@@ -54,6 +55,7 @@ def audit(path):
     signatures = (root / 'src/picture_rounds_logic.h').read_text(encoding='utf8')
     records = re.findall(r'\{(0x[0-9A-F]+),(0x[0-9A-F]+),(0x[0-9A-F]+)u\}', signatures)
     checked = set()
+    spans = bytearray()
     for a, b, expected in records:
         start, n = int(a, 16), int(b, 16)
         check(start not in checked and n > 0 and start + n <= len(image), a + ' range')
@@ -62,6 +64,8 @@ def audit(path):
             stamp = ((stamp ^ byte) * 16777619) & 0xffffffff
         check(stamp == int(expected, 16), a + ' native code changed')
         checked.add(start)
+        if window:
+            spans += image[start:start+n]
     check(callable_entries | {0x2F5940, 0x2F5AC0, 0x2F6110, 0x115DA20, 0x115DB10, 0x259C20} == checked,
           'not all private draw inputs checked')
 
@@ -92,10 +96,14 @@ def audit(path):
                   for op in ins(a).operands), hex(a) + ' strip layout')
     print('picture_rounds_sigs: %d classes, %d draw implementations, %d native spans, two strides verified' %
           (len(primary), len(callable_entries), len(checked)))
+    if window:
+        # Feed data over an anonymous pipe only. No stock image is
+        # loaded as code, no game process or installation writes.
+        subprocess.run([str(window.resolve())], input=spans, timeout=45, check=True)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_file():
+    if len(sys.argv) not in (2, 3) or not Path(sys.argv[1]).is_file():
         print('SKIP: EDF6_NATIVE_DLL unavailable')
         raise SystemExit(77)
-    audit(Path(sys.argv[1]))
+    audit(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) == 3 else None)
