@@ -3,6 +3,7 @@ use crate::{re, repo::{Repo, Res}, srcscan::Src};
 
 pub const READS: &[&str] = &[
     "src/streamworld.cpp", "src/heli.cpp", "src/crew.cpp", "src/ant_burrow.cpp", "src/mech_worm.cpp",
+    "src/terrain_destruct.cpp",
 ];
 
 pub fn run(repo: &Repo) -> Res {
@@ -44,5 +45,16 @@ pub fn run(repo: &Repo) -> Res {
     let calls = re!(r"\bTerrainMeltAt\s*\(").find_iter(&worm.mask).count();
     let incremental = re!(r"\bTerrainMeltAt\s*\((?:[^,;]+,){5}[^,;]+\)\s*;");
     repo.need(calls > 0 && incremental.find_iter(&worm.mask).count() == calls,
-              "mech_worm.cpp: every TerrainMeltAt call must omit the seventh argument (incremental depth)")
+              "mech_worm.cpp: every TerrainMeltAt call must omit the seventh argument (incremental depth)")?;
+
+    // The flags are adjacent bools: a swapped pair would still compile and dig a shaft or raise a bank.
+    let dig = repo.src("src/terrain_destruct.cpp")?;
+    repo.expect(re!(r"\bStreamWorldMelt\s*\([^;]*,\s*m\.opening\s*,\s*m\.ridge\s*,\s*m\.reuse\s*\)").is_match(&dig.mask),
+                "terrain_destruct.cpp: StreamWorldMelt takes opening, ridge, reuse in this order");
+    repo.expect(re!(r"m\.opening\s*,\s*m\.ridge\s*,\s*m\.paving\s*,\s*m\.reuse\s*\}").is_match(&dig.mask),
+                "terrain_destruct.cpp: HostMelts fills opening, ridge, paving, reuse in this order");
+    repo.expect(re!(r"\bvoid\s+StreamWorldMelt\s*\([^)]*\bbool\s+opening\s*,\s*bool\s+ridge\s*,\s*bool\s+reuse\s*\)").is_match(code)
+                && re!(r"ridge\s*\?\s*sw::kRidge\s*:[^;]*opening\s*\?\s*sw::kOpening[^;]*reuse\s*\?\s*sw::kReuse").is_match(code),
+                "streamworld.cpp: StreamWorldMelt maps ridge, opening and reuse to their own shape bits");
+    Ok(())
 }
