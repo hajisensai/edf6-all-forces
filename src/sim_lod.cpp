@@ -91,7 +91,7 @@ Entry* rows=nullptr;
 unsigned cursor=0;
 std::uint32_t serial=0;
 OriginShiftHook originShift([](const float* off) noexcept {
-    view.valid=state.valid=false;
+    view.valid=view.hasEye=state.valid=false;
     if(rows)for(unsigned i=0;i<kRows;++i)if(rows[i].owner){
         AddOffset(rows[i].position,off);
         rows[i].period=1;
@@ -117,11 +117,19 @@ bool FilterHere() noexcept {
 }
 // The step argument captures the counter just before System increments it.
 std::uint32_t StepNow() noexcept {return SceneStepNow().count-1;}
+unsigned char* ReadPlayer(View& snapshot) noexcept {
+    unsigned char* p[2]{};
+    snapshot.hasPlayer=LocalPlayers(p,2)==1 && LocalPlayerSoldier(p[0]) &&
+        Finite3(reinterpret_cast<const float*>(p[0]+kPosition));
+    if(!snapshot.hasPlayer)return nullptr;
+    std::memcpy(snapshot.playerPosition,p[0]+kPosition,sizeof snapshot.playerPosition);
+    return p[0];
+}
 
 // The probe walks team members, not LOD slots. Its identity keys are only
 // compared with the current weak-this pair, never dereferenced or retained.
 namespace census {
-constexpr unsigned capacity=16384;
+constexpr unsigned capacity=16384,kProbeLimit=128,kEngagedSteps=300;
 constexpr const char* names[]={"soldier","humanoid","ground","air","jet","other"};
 struct Totals {unsigned n,bins[4],engaged;};
 struct History {
@@ -140,11 +148,13 @@ bool sampled=false;
 History* Find(ObjRef ref,std::uint32_t now) noexcept {
     const auto hash=(reinterpret_cast<std::uintptr_t>(ref.obj)>>4)*0x9E3779B97F4A7C15ull;
     History* freeSlot=nullptr;
-    for(unsigned i=0;i<capacity;++i){
-        auto& h=history[((hash>>50)+i)%capacity];
+    // A long mission can cycle through more identities than the live set.
+    // Keep lookup cost bounded even if no truly empty slots remain.
+    for(unsigned i=0;i<kProbeLimit;++i){
+        auto& h=history[((hash>>32)+i)%capacity];
         if(!h.key){if(!freeSlot)freeSlot=&h;break;}
+        if(now-h.seen>=kEngagedSteps){if(!freeSlot)freeSlot=&h;continue;}
         if(h.key.obj==ref.obj && h.key.ctrl==ref.ctrl){h.seen=now;return &h;}
-        if(!freeSlot && now-h.seen>=kPlayerHold)freeSlot=&h;
     }
     if(freeSlot)*freeSlot={ref,now,0,0,false,false};
     return freeSlot;
@@ -168,18 +178,15 @@ void Sample(std::uint32_t now) noexcept {
     lastSample=now;sampled=true;
     if(!Cfg().perfProbe)return;
     View snapshot=view;
-    unsigned char* players[2]{};
-    snapshot.hasPlayer=LocalPlayers(players,2)==1 && LocalPlayerSoldier(players[0]) &&
-        Finite3(reinterpret_cast<const float*>(players[0]+kPosition));
-    if(snapshot.hasPlayer)std::memcpy(snapshot.playerPosition,players[0]+kPosition,sizeof snapshot.playerPosition);
-    const bool eye=snapshot.Fresh(now);
+    ReadPlayer(snapshot);
+    const bool eye=snapshot.hasEye && now-snapshot.step<=kViewSteps;
     if(!eye && !snapshot.hasPlayer)return;
     ++samples;
     for(int team=0;team<7;++team){
         const unsigned n=perfcensus::CollectTeamObjects(team,members,capacity);
         for(unsigned i=0;i<n;++i){
             const auto* o=members[i];
-            if(o[kDead] || (o[0x18]&4) || At<const void*>(o,kSelf)!=o)continue;
+            if(!stepobj::Reads(o,kHp+4) || o[kDead] || (o[0x18]&4) || At<const void*>(o,kSelf)!=o)continue;
             const auto* pos=reinterpret_cast<const float*>(o+kPosition);
             if(!Finite3(pos))continue;
             const float d=eye?snapshot.Nearest2(pos,Distance2(pos,snapshot.eye)):Distance2(pos,snapshot.playerPosition);
@@ -193,7 +200,7 @@ void Sample(std::uint32_t now) noexcept {
                 h->action=now;h->active=true;
             }
             h->hp=hp;h->measured=true;
-            if(h->active && now-h->action<kPlayerHold)++t.engaged;
+            if(h->active && now-h->action<kEngagedSteps)++t.engaged;
         }
     }
 }
@@ -245,19 +252,13 @@ bool BeginStep(std::uint32_t step) noexcept {
         state={step,true,false,false,false,false};
         return false;
     }
-    unsigned char* p[2]{};
     InfantryScopeCue cue{};
     const auto& cfg=Cfg();
     lockCount=0;
-    view.hasPlayer=LocalPlayers(p,2)==1 && LocalPlayerSoldier(p[0]) &&
-        Finite3(reinterpret_cast<const float*>(p[0]+kPosition));
-    bool complete=false;
-    if(view.hasPlayer){
-        std::memcpy(view.playerPosition,p[0]+kPosition,sizeof view.playerPosition);
-        complete=VisitPlayerLocks(p[0],&RecordLock,kRows);
-    }
+    const auto* human=ReadPlayer(view);
+    const bool complete=human && VisitPlayerLocks(human,&RecordLock,kRows);
     const bool ready=complete && lockCount<kRows && !GamePaused() && view.Fresh(step) && !InfantryScopeNow(&cue) &&
-        thermal::GetStatus(p[0]).requested==thermal::Mode::optical;
+        thermal::GetStatus(human).requested==thermal::Mode::optical;
     state={step,true,true,ready,edf41net::Online(),cfg.objectUpdateMT && ObjectUpdateWorkersReady()};
     for(unsigned i=0;i<64;++i){
         auto& e=rows[cursor];

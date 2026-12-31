@@ -396,6 +396,10 @@ void Census(){
     tick.count+=287;Start();Both(g);
     CHECK(census::samples==1 && census::sums[1].engaged==0 && census::sums[2].engaged==1);
     Report(1);
+    tick.count+=7;Start();
+    camera[12]=1095;SeeView(camera,.4f);Both(g);
+    CHECK(!view.valid && census::sums[0].bins[0]==1);
+    camera[12]=0;Report(1);
     config.simLod=true;
     Warm(g,2);
     Start();NoteRound(g.o,g.ctrl);Both(g);CHECK(Period(g.o)==2);

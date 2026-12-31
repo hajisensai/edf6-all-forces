@@ -30,7 +30,7 @@ constexpr float Distance2(const float* p,const float* q) noexcept {
 }
 struct View {
     float eye[3]{},axis[3]{},playerPosition[3]{};
-    bool hasPlayer=false;
+    bool hasPlayer=false,hasEye=false;
     float Nearest2(const float* pos,float eyeDistance) const noexcept {
         if(!hasPlayer)return eyeDistance;
         const float d=Distance2(pos,playerPosition);
@@ -41,13 +41,16 @@ struct View {
     bool valid=false;
     bool Set(const float* camera,float fov,std::uint32_t now) noexcept {
         valid=false;
-        if(!camera || !(fov>=.64f && fov<3.f) || !Finite3(camera+8) || !Finite3(camera+12))return false;
+        hasEye=camera && Finite3(camera+12);
+        if(!hasEye)return false;
+        step=now;
+        for(unsigned i=0;i<3;++i)eye[i]=camera[12+i];
+        if(!(fov>=.64f && fov<3.f) || !Finite3(camera+8))return false;
         const float length=Square(camera[8])+Square(camera[9])+Square(camera[10]);
         if(!(length>.99f && length<1.01f))return false;
-        for(unsigned i=0;i<3;++i){eye[i]=camera[12+i];axis[i]=camera[8+i];}
+        for(unsigned i=0;i<3;++i)axis[i]=camera[8+i];
         scale=.5463f/std::tan(fov*.5f);
         if(scale<1.f)scale=1.f;
-        step=now;
         valid=true;
         return true;
     }
