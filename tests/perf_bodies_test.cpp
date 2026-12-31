@@ -1,6 +1,7 @@
 #include "perf_bodies.h"
 #include "havok_post_sample.h"
 #include "perf_body_player.h"
+#include "aircraft_class.h"
 #include "perf_wake.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -17,6 +18,10 @@
 namespace crew {
 unsigned char* image=nullptr;
 Config config{};
+const void* flightTable=nullptr;
+#ifdef EDF6_TEST_AIRCRAFT_CLASS
+bool aircraft::OwnTable(const void* table) noexcept {return flightTable && table==flightTable;}
+#endif
 const Config& Cfg() noexcept { return config; }
 int Edf41RoboBody(const void*) noexcept { return -1; }
 std::string logText;
@@ -626,7 +631,7 @@ void CheckCaches() {
 void CheckCacheClasses() {
     using edf::Put;
     static Owners owners{};
-    unsigned char keys[18]{1,2,2,1};
+    unsigned char keys[18+sizeof(void*)]{1,2,2,1};
     unsigned char world[0x634]{},manager[0x40]{},block[0xF00]{},bodies[18][0xB0]{};
     const unsigned char* blocks[]={block};
     Put(world,0x38,&bodies[0][0]);Put(world,0x40,18u);Put(world,0x510,manager);
@@ -809,6 +814,15 @@ void CheckWake() {
     Put(props,8,bits);Put(props,0x18,bodies);Put(props,0x20,owners);
     for(auto& obj:object)Put(obj,0,slots);
     object[0][kDead]=1;
+#ifdef EDF6_TEST_AIRCRAFT_CLASS
+    Name observed{};
+    NameOwner(object[0],observed.cls,observed.sgo);
+    CHECK(std::string(observed.cls)=="Test");
+    const std::string file=observed.sgo;
+    flightTable=slots;
+    NameOwner(object[0],observed.cls,observed.sgo);
+    CHECK(std::string(observed.cls)=="EDF6VC_FixedWing" && file==observed.sgo);
+#endif
     for(unsigned i=0;i<bodies;++i) {
         Put(data[i],0x50,0xB3000000u+i);data[i][0x88]=1;
         Put(data[i],0x54,8u);Put(data[i],0x80,i);
@@ -861,6 +875,9 @@ void CheckWake() {
         Put(world,0x630,100u+i);
         AfterStep({});
     }
+#ifdef EDF6_TEST_AIRCRAFT_CLASS
+    CHECK(WakeLine("B3000000").find("class=EDF6VC_FixedWing")!=std::string::npos);
+#endif
     CHECK(WakeLine("B3000000").find("mates=120")!=std::string::npos);
     CHECK(WakeLine("B3000000").find("fate=island gone=0")!=std::string::npos);
     CHECK(WakeLine("B3000001").find("fate=alive")!=std::string::npos);

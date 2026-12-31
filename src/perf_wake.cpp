@@ -4,7 +4,6 @@
 #include "perf_wake.h"
 #include "perf_wake_logic.h"
 #include "perf_bodies.h"
-#include "perf_census.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "config.h"
@@ -180,10 +179,8 @@ bool Collect(State& s,const Byte* world) noexcept {
         t.id=At<unsigned>(body,0x50);t.round=s.round;t.crowd=chosen.crowd;
         t.layer=At<unsigned>(body,0x8C)&31u;t.quality=body[0x89];
         t.owned=object!=nullptr;t.dead=object && object[kDead];
-        if(object)perfcensus::NameObject(object,t.cls,sizeof t.cls,t.sgo,sizeof t.sgo);
-        else strcpy_s(t.cls,"none");
-        if(!t.cls[0])strcpy_s(t.cls,"?");
-        if(!t.sgo[0])strcpy_s(t.sgo,"-");
+        if(object)perfbodies::NameOwner(object,t.cls,t.sgo);
+        else {strcpy_s(t.cls,"none");strcpy_s(t.sgo,"-");}
         member.slot=counts.Register(t.id);
         if(member.slot==~0u)return false;
     }

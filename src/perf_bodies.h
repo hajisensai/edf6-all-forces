@@ -38,6 +38,7 @@ struct Counts {
 struct Name {
     char cls[96],sgo[128];
 };
+void NameOwner(const unsigned char* object,char (&cls)[96],char (&sgo)[128]) noexcept;
 struct Owner {
     const unsigned char* object;
     Counts counts;
