@@ -50,6 +50,8 @@ struct WorldCost {
     std::atomic<long long> ticks{0};
 };
 WorldCost worldCost[kWorldTaskCount];
+// Period reports drain worldCost independently of physics step boundaries.
+std::atomic<long long> postSolveTicks{0};
 
 template<std::size_t I>
 std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept {
@@ -66,6 +68,7 @@ std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept
         QueryPerformanceCounter(&end);
         auto& cost=worldCost[I];
         cost.ticks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
+        if constexpr(I==2)postSolveTicks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
         if(GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))
             cost.workers.fetch_add(1,std::memory_order_relaxed);
         cost.samples.fetch_add(1,std::memory_order_relaxed);
@@ -472,6 +475,12 @@ void Report(double tickMs) noexcept {
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_LandshipGroundV1(
     const void* system,landship::terrain::Sample* samples,unsigned count) noexcept {
     return terrainbatch::Run(system,samples,count);
+}
+
+bool PostSolveTicks(long long& ticks) noexcept {
+    if(!probeOn || !timeWorldTasks.load(std::memory_order_relaxed))return false;
+    ticks=postSolveTicks.load(std::memory_order_relaxed);
+    return true;
 }
 
 // Report from the game thread outside the native graph. These totals

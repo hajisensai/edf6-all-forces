@@ -26,8 +26,8 @@ struct Sample {
 Owners owners{};
 Body boxes[kBurstBodies]{};
 Sample sample{};
-Trigger trigger{};
-std::uintptr_t worldId=0;
+Watch watch{};
+Seen seen{};
 double lastSample=-5000.;
 bool disabled=false;
 
@@ -86,9 +86,22 @@ void Label(unsigned id,char (&out)[256]) noexcept {
     std::snprintf(out,sizeof out,"%s/%s#%08X",name.cls,name.sgo,Ref(id));
 }
 
-void Burst(const Overlaps& hits,long long begin,double ms,double buildMs,double finishMs) noexcept {
-    Log("PERF BURST begin=%lld ms=%.1f build=%.1f finish=%.1f bodies=%u overlaps=%u cut=%d",
-        begin,ms,buildMs,finishMs,hits.bodies,hits.total,hits.cut ? 1 : 0);
+bool ReadCaches(const unsigned char* world,Caches& out) noexcept {
+    static bool refused=false;
+    int total;
+    if(WalkCaches(world,owners,total,out))return true;
+    if(!refused) {
+        refused=true;
+        Log("PERF BURST CACHES refused total=%d walked=%u strangers=%u",total,out.walked,out.strangers);
+    }
+    return false;
+}
+
+void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const Caches& caches) noexcept {
+    const char* phase=shot==Shot::begin ? "begin" : shot==Shot::hold ? "hold" : "end";
+    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d",
+        phase,cost.begin,seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
+        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut ? 1 : 0);
     unsigned restActive=0;
     for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active)++restActive;
     for(const auto& c:hits.crowds) {
@@ -98,33 +111,45 @@ void Burst(const Overlaps& hits,long long begin,double ms,double buildMs,double 
         float xyz[3]{};
         if(row.object)std::memcpy(xyz,row.object+kPosition,sizeof xyz);
         const int dead=row.object ? row.object[kDead]!=0 : 0;
-        Log("PERF BURST OWNER class=%s sgo=%s ref=%08X dead=%d bodies=%u active=%u quality=%u overlaps=%u self=%u xyz=%.0f,%.0f,%.0f",
-            name.cls,name.sgo,Ref(c.owner),dead,row.counts.bodies,row.counts.active,row.quality,c.overlaps,c.self,xyz[0],xyz[1],xyz[2]);
+        const int form=row.object ? Edf41RoboBody(row.object) : -1;
+        const auto& members=row.members;
+        Log("PERF BURST OWNER class=%s sgo=%s ref=%08X dead=%d bodies=%u active=%u quality=%u kinds=%u/%u/%u layers=%08X seen_steps=%d form=%d overlaps=%u self=%u xyz=%.0f,%.0f,%.0f",
+            name.cls,name.sgo,Ref(c.owner),dead,row.counts.bodies,row.counts.active,row.quality,members.kinds[0],members.kinds[1],members.kinds[2],
+            members.layers,static_cast<int>(members.seen),form,c.overlaps,c.self,xyz[0],xyz[1],xyz[2]);
         for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active && boxes[i].owner==c.owner)--restActive;
     }
     // Keep the denominator and numerator on the same set even when more than twelve owners self-overlap.
     const auto& rest=hits.remaining;
-    if(rest.self)Log("PERF BURST OWNER class=remaining sgo=- ref=00000000 dead=0 bodies=%u active=%u quality=0 overlaps=%u self=%u xyz=0,0,0",
-                     rest.bodies,restActive,rest.overlaps,rest.self);
+    if(rest.self)Log("PERF BURST OWNER class=remaining sgo=- ref=00000000 dead=0 bodies=%u active=%u quality=0 kinds=%u/%u/%u layers=%08X seen_steps=%d form=-1 overlaps=%u self=%u xyz=0,0,0",
+                     rest.bodies,restActive,rest.kinds[0],rest.kinds[1],rest.kinds[2],rest.layers,static_cast<int>(rest.seen),rest.overlaps,rest.self);
     for(const auto& p:hits.pairs) {
         if(!p.overlaps)break;
         char a[256],b[256];
         Label(p.a,a);Label(p.b,b);
-        Log("PERF BURST PAIR a=%s b=%s overlaps=%u",a,b,p.overlaps);
+        Log("PERF BURST PAIR a=%s b=%s layers=%08X/%08X overlaps=%u box_depth=%.2f",a,b,p.layersA,p.layersB,p.overlaps,p.depth);
+    }
+    if(!caches.ok)return;
+    for(const auto& p:caches.pairs) {
+        if(!p.caches)break;
+        char a[256],b[256];
+        Label(p.a,a);Label(p.b,b);
+        Log("PERF BURST CACHE a=%s b=%s layers=%08X/%08X caches=%u",a,b,p.layersA,p.layersB,p.caches);
     }
 }
 
-void Observe(double ms,double buildMs,double finishMs,long long begin) noexcept {
+void Observe(const StepCost& cost) noexcept {
     const auto* scene=At<const unsigned char*>(image,0x20B2958);
     const auto* world=scene ? At<const unsigned char*>(scene,0x68) : nullptr;
-    if(worldId!=reinterpret_cast<std::uintptr_t>(world)) {
-        worldId=reinterpret_cast<std::uintptr_t>(world);
-        trigger.Reset();
+    if(world && At<const void*>(world,0x20)!=image+0x18BC9C0)world=nullptr;
+    if(seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
+        watch.Reset();
         lastSample=-5000.;
     }
-    if(!world || At<const void*>(world,0x20)!=image+0x18BC9C0)return;
+    if(!world)return;
     const double now=static_cast<double>(GetTickCount64());
-    const bool burst=trigger.Take(ms,now);
+    const double base=watch.Baseline();
+    const auto shot=watch.Take(cost.ms,now);
+    const bool burst=shot!=Shot::none;
     if(!burst && now-lastSample<5000.)return;
     lastSample=now;
     // A burst can precede the next period report. Never overwrite an unreported sample.
@@ -135,12 +160,14 @@ void Observe(double ms,double buildMs,double finishMs,long long begin) noexcept 
     const auto* human=PlayerHuman();
     float playerPos[3]{};
     if(human)std::memcpy(playerPos,human+kPosition,sizeof playerPos);
-    sample.tally=ReadWorld(world,human ? playerPos : nullptr,owners,burst ? boxes : nullptr);
+    sample.tally=ReadWorld(world,human ? playerPos : nullptr,owners,burst ? boxes : nullptr,seen);
     Group();
     if(burst) {
         Overlaps hits{};
         Sweep(boxes,sample.tally.broadphase,hits);
-        Burst(hits,begin,ms,buildMs,finishMs);
+        Caches caches{};
+        ReadCaches(world,caches);
+        Burst(shot,base,cost,hits,caches);
     }
     owners.Clear();
     QueryPerformanceCounter(&end);
@@ -150,10 +177,10 @@ void Observe(double ms,double buildMs,double finishMs,long long begin) noexcept 
 }
 }  // namespace
 
-void AfterStep(double ms,double buildMs,double finishMs,long long begin) noexcept {
+void AfterStep(const StepCost& cost) noexcept {
     if(disabled || !Cfg().debug || Cfg().perfProbe<1)return;
     __try {
-        Observe(ms,buildMs,finishMs,begin);
+        Observe(cost);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         disabled=true;
         owners.Clear();

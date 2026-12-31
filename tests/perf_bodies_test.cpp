@@ -271,6 +271,8 @@ void CheckCaches() {
     for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x8C,i<3 ? i+5 : 17u);
     seen.Begin(world,3);
     CHECK(ReadWorld(world,nullptr,owners,boxes,seen).broadphase==count);
+    CHECK(owners.rows[2].members.kinds[0]==count-3);
+    CHECK(owners.rows[2].members.layers==((1u<<17)|1u));
     Put(world,0x510,manager);
     Put(manager,0x28,10);Put(manager,0x30,blocks);Put(manager,0x38,3);
     for(unsigned i=0;i<3;++i) {
@@ -376,6 +378,8 @@ void CheckRead() {
     const auto t=ReadWorld(world,playerPos,owners,boxes,seen);
     CHECK(boxes[1].layer==17 && boxes[1].seen==26);
     CHECK(boxes[2].seen==0);
+    CHECK(owners.rows[1].members.seen==0 && owners.rows[1].members.layers==((1u<<17)|1u));
+    CHECK(owners.rows[0].members.kinds[2]==2);
     CHECK(seen.Begin(slots,130) && seen.Age(0xA5000001u)==0);
     CHECK(!seen.Begin(slots,145) && seen.Age(0xA5000001u)==15);
     CHECK(seen.Begin(slots,144) && seen.Age(0xA5000001u)==0);

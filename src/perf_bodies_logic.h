@@ -45,10 +45,18 @@ struct Tally {
     }
 };
 
-struct Crowd {
-    std::uint32_t owner;
-    unsigned bodies,overlaps,self,layers,kinds[3];
+struct Membership {
+    unsigned layers,kinds[3];
     unsigned seen=~0u;
+    void Add(const Body& b) noexcept {
+        ++kinds[static_cast<unsigned>(b.kind)];
+        layers|=1u<<b.layer;
+        seen=(std::min)(seen,b.seen);
+    }
+};
+struct Crowd : Membership {
+    std::uint32_t owner;
+    unsigned bodies,overlaps,self;
 };
 struct Pair { std::uint32_t a,b; unsigned overlaps,layersA,layersB; float depth; };
 struct CachePair { std::uint32_t a,b; unsigned caches,layersA,layersB; };
@@ -97,10 +105,10 @@ inline bool AddPair(Pair (&table)[1024],const Body& x,const Body& y) noexcept {
         ++p.overlaps;
         p.layersA|=1u<<left.layer;
         p.layersB|=1u<<right.layer;
-        float depth=std::min(x.hi[0],y.hi[0])-std::max(x.lo[0],y.lo[0]);
+        float depth=(std::min)(x.hi[0],y.hi[0])-(std::max)(x.lo[0],y.lo[0]);
         for(unsigned d=1;d<3;++d)
-            depth=std::min(depth,std::min(x.hi[d],y.hi[d])-std::max(x.lo[d],y.lo[d]));
-        p.depth=std::max(p.depth,depth);
+            depth=(std::min)(depth,(std::min)(x.hi[d],y.hi[d])-(std::max)(x.lo[d],y.lo[d]));
+        p.depth=(std::max)(p.depth,depth);
         return true;
     }
     return false;
@@ -114,13 +122,6 @@ inline unsigned Root(Body* bodies,unsigned i) noexcept {
     return i;
 }
 
-inline void Include(Crowd& c,const Body& b) noexcept {
-    ++c.bodies;
-    ++c.kinds[static_cast<unsigned>(b.kind)];
-    c.layers|=1u<<b.layer;
-    c.seen=std::min(c.seen,b.seen);
-}
-
 inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
     out={};
     if(count>kBurstBodies){count=kBurstBodies;out.cut=true;}
@@ -131,7 +132,8 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
         if(!b.boxed)continue;
         auto& c=owners[b.owner];
         c.owner=b.owner;
-        Include(c,b);
+        ++c.bodies;
+        c.Add(b);
         bodies[out.bodies++]=b;
     }
     std::sort(bodies,bodies+out.bodies,[](const Body& x,const Body& y) {
@@ -167,7 +169,7 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
                 if(bodies[x].size<bodies[y].size)std::swap(x,y);
                 bodies[y].parent=x;
                 bodies[x].size+=bodies[y].size;
-                out.cluster=std::max(out.cluster,bodies[x].size);
+                out.cluster=(std::max)(out.cluster,bodies[x].size);
             }
         }
     }
@@ -180,7 +182,7 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
         rest.overlaps+=c.overlaps;
         rest.self+=c.self;
         rest.layers|=c.layers;
-        rest.seen=std::min(rest.seen,c.seen);
+        rest.seen=(std::min)(rest.seen,c.seen);
         for(unsigned k=0;k<3;++k)rest.kinds[k]+=c.kinds[k];
     }
     for(const auto& p:table)if(p.overlaps)Rank(out.pairs,p);

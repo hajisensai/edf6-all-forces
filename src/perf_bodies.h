@@ -3,6 +3,10 @@
 #include "streamworld_shift_logic.h"
 #include "edf/layout.h"
 
+namespace crew {
+int Edf41RoboBody(const void* object) noexcept;
+}
+
 namespace crew::perfbodies {
 using edf::At;
 // BodyToObject property zero, read in the current observation only.
@@ -32,6 +36,7 @@ struct Owner {
     const unsigned char* object;
     Counts counts;
     unsigned quality;
+    Membership members;
 };
 
 struct Owners {
@@ -125,7 +130,6 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
         body.reach=Distance(b,playerPos);
         body.quality=b[0x89];
         body.owner=owners.Find(CollisionOwner(world,i));
-        if(boxes && i<32768)owners.byIndex[i]=body.owner;
         auto& row=owners.rows[body.owner];
         if(!row.counts.bodies || (body.active && !row.counts.active))row.quality=body.quality;
         ++row.counts.bodies;
@@ -133,9 +137,14 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
             ++row.counts.active;
             if(body.still)++row.counts.still;
         }
-        if(boxes && tally.broadphase<kBurstBodies) {
+        if(boxes) {
+            // OWNER counts include unboxed bodies and the tail beyond the sweep limit.
+            if(i<32768)owners.byIndex[i]=body.owner;
             body.seen=age;
             body.layer=static_cast<std::uint8_t>(At<unsigned>(b,0x8C)&31u);
+            row.members.Add(body);
+        }
+        if(boxes && tally.broadphase<kBurstBodies) {
             float raw[6];
             std::memcpy(raw,b+0x60,sizeof raw);
             swshift::AabbOf(raw,body.lo,body.hi);
@@ -214,6 +223,10 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
     return true;
 }
 
-void AfterStep(double ms,double buildMs,double finishMs,long long begin) noexcept;
+struct StepCost {
+    double ms,buildMs,finishMs,postSolveMs;
+    long long begin,commands;
+};
+void AfterStep(const StepCost& cost) noexcept;
 void Report() noexcept;
 }  // namespace crew::perfbodies

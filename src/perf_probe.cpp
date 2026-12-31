@@ -435,6 +435,7 @@ SRWLOCK longLock=SRWLOCK_INIT;
 LONGLONG longThreshold=0;
 unsigned longCount=0;
 std::atomic<unsigned> postedCommands{0},postDispatches{0};
+bool postedCounted=false;
 double cyclesPerMs=0;
 __declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table,const TreeSample* tree=nullptr,
                                        const MotionSeries* motions=nullptr) noexcept {
@@ -774,6 +775,8 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     const auto begin=Qpc();
     const auto cycles=cyclesPerMs>0. ? threadcpu::Cycles() : 0;
     const auto commands=postedCommands.load(std::memory_order_relaxed);
+    long long postBegin=0;
+    const bool postTimed=phase==0 && PostSolveTicks(postBegin);
     const auto dispatches=postDispatches.load(std::memory_order_relaxed);
     const auto build=havokGraphs[phase].build.ticks;
     const auto finish=havokGraphs[phase].finish.ticks;
@@ -799,7 +802,12 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
             postDispatches.load(std::memory_order_relaxed)-dispatches,postedCommands.load(std::memory_order_relaxed)-commands);
     }
     if constexpr(phase==0) {
-        perfbodies::AfterStep(took,buildMs,finishMs,begin);
+        long long postEnd=0;
+        const bool measured=PostSolveTicks(postEnd) && postTimed;
+        const double postMs=measured ? static_cast<double>(postEnd-postBegin)*tickMs : -1.;
+        // Dispatch counts event commands, not unique contacts.
+        const long long events=postedCounted ? static_cast<long long>(postedCommands.load(std::memory_order_relaxed)-commands) : -1LL;
+        perfbodies::AfterStep({took,buildMs,finishMs,postMs,begin,events});
         if(primerwatchdata::count)primerwatchdata::Step(context);
     }
 }
@@ -1710,6 +1718,7 @@ void Install() noexcept {
                 edf::Matches(image,0xEC1D90,firstBody,sizeof firstBody) &&
                 Chain(kMotionCall,kMotionProcess,reinterpret_cast<void*>(&MotionHook),reinterpret_cast<void**>(&nextMotion));
             const bool iterationProbe=moving && InstallMotionExit();
+            postedCounted=contacts && longThreshold!=0;
             Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d iterations=%d",tasks,contacts,moving,iterationProbe);
         }
         Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
