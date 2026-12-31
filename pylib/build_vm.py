@@ -1,18 +1,20 @@
-"""Shared SSH and Git helpers for the leased Windows build VM."""
+"""Shared host lease, snapshot transfer and checkout for the Windows build VM."""
 from __future__ import annotations
 
 from contextlib import contextmanager
 import os
+import posixpath
+import re
 import shlex
 import subprocess
 import sys
-import uuid
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'EDF6AllForces', 'remote-check.json')
 RENEW_S = 240
 SSH_OPTS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30']
-BUSY = 3   # the host's acquire: the build machine may not start now (it does not queue)
+BUSY = 3
 
 
 def _git(*args: str, env: dict | None = None) -> str:
@@ -20,72 +22,88 @@ def _git(*args: str, env: dict | None = None) -> str:
                           env=env).stdout.strip()
 
 
-def _worktrees(vm: str, *args: str) -> None:
-    with open(os.path.join(ROOT, 'pylib', 'vm_prune.py'), 'rb') as f:
-        rc = ssh(vm, shlex.join(['python', '-X', 'utf8', '-', *args]), stdin=f).returncode
-    if rc == BUSY:
-        print(f'{args[0]} 正在被另一次运行使用', file=sys.stderr)
-    if rc:
-        raise SystemExit(rc)
-
-
-@contextmanager
-def prune(vm: str, worktrees: str, keep: str, repo: str):
-    """Validate and clean before checkout. Hold the same lock for either job through its last transfer."""
-    args = vm, keep, worktrees, repo
-    _worktrees(*args)
-    token = uuid.uuid4().hex
-    _worktrees(*args, 'acquire', token)
-    try:
-        yield
-    finally:
-        _worktrees(*args, 'release', token)
-
-
 def ssh(target: str, command: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(['ssh', *SSH_OPTS, target, command], **kw)
 
 
-def checkout_command(repo: str, wt: str, name: str, snap: str) -> str:
-    """Bash on the VM. Publish the backup ref before allowing either destructive git command."""
-    return 'set -e\n' + shlex.join(['set', '--', repo, wt, name, snap]) + r'''
-if [ ! -e "$2" ]; then
-    git -C "$1" worktree add -q --detach "$2" "$4"
-    exit
-fi
-test -f "$2/.git"
-cd "$2"
-status=$(git --no-optional-locks status --porcelain --no-renames --untracked-files=all)
-while IFS= read -r row; do
-    case "$row" in
-        ""|??" tests/test_labels.json"|??" cmake/test_labels.cmake") continue ;;
-    esac
-    (
-        index=$(git rev-parse --git-path index)
-        tmp=$(mktemp -d "$index.save.XXXXXXXX")
-        trap 'rm -f "$tmp/index" "$tmp/index.lock"; rmdir "$tmp"' EXIT
-        cp "$index" "$tmp/index"
-        export GIT_INDEX_FILE="$tmp/index"
-        commit() {
-            git -c user.name=remote-check -c user.email=remote-check@localhost commit-tree "$1" -p "$2" -m "$3"
-        }
-        parent=$(git rev-parse HEAD)
-        base=$(git rev-parse 'HEAD^{tree}')
-        staged=$(git write-tree)
-        # Keep even the index-only version of a file edited again after staging.
-        if [ "$staged" != "$base" ]; then
-            parent=$(commit "$staged" "$parent" 'remote-check saved index')
-        fi
-        git add -A
-        tree=$(git write-tree)
-        saved=$(commit "$tree" "$parent" 'remote-check saved worktree')
-        stamp=$(date -u +%Y%m%dT%H%M%S%NZ)
-        ref="refs/heads/rc-saved/$3-$stamp"
-        git update-ref "$ref" "$saved" ""
-        echo "$ref"
-    )
-    break
-done <<< "$status"
-git checkout -q --force --detach --no-overwrite-ignore "$4"
-git clean -fdq
-'''
+def other_leases(status, own):
+    """The tail of status is ls -l. Our own entry must be present to trust an empty list of peers."""
+    leases = []
+    valid = status.returncode == 0
+    listing = False
+    for line in status.stdout.splitlines():
+        if not line.strip():
+            continue
+        if not listing and re.fullmatch(r'total\s+\d+', line):
+            listing = True
+            continue
+        if not listing and not line.startswith('-'):
+            continue
+        listing = True
+        fields = line.split()
+        if len(fields) == 9 and fields[0].startswith('-') and re.fullmatch(r'[\w.-]+-\d+', fields[-1]):
+            leases.append(fields[-1])
+        else:
+            valid = False
+    peers = [item for item in leases if item != own]
+    if not valid or leases.count(own) != 1:
+        print('Cannot verify host leases, skipping cleanup', file=sys.stderr)
+        peers.append('?')
+    return peers
+
+
+@contextmanager
+def leased(cfg, name):
+    lease = f'{name}-{os.getpid()}'
+    stop = threading.Event()
+
+    def call(action, **kw):
+        cmd = f'{cfg["lease_cmd"]} {action}'
+        return ssh(cfg['host_ssh'], cmd if action == 'status' else f'{cmd} {shlex.quote(lease)}', **kw)
+
+    def renew():
+        while not stop.wait(RENEW_S):
+            if call('renew', capture_output=True).returncode:
+                print('PVE lease renewal failed', file=sys.stderr, flush=True)
+
+    result = call('acquire').returncode
+    if result == BUSY:
+        yield None
+        return
+    try:
+        if result:
+            raise SystemExit('Cannot start PVE build VM')
+        threading.Thread(target=renew, daemon=True).start()
+        peers = other_leases(call('status', capture_output=True, encoding='utf-8', errors='replace'), lease)
+        if any(item.rpartition('-')[0].casefold() == name.casefold() for item in peers):
+            print(f'{name} 正在被另一次运行使用', file=sys.stderr)
+            raise SystemExit(BUSY)
+        yield [lease, *peers]
+    finally:
+        stop.set()
+        call('release', check=True)
+
+
+def prepare(cfg, name, snap, leases, *, include_main=False):
+    vm, repo = cfg['ssh'], cfg['repo']
+    q = shlex.quote(repo)
+    ssh(vm, f'test -d {q} || git init -q --bare {q}', check=True)
+    refs = [f'{snap}:refs/heads/rc/{name}/{snap}']
+    if include_main:
+        refs = [f'+{snap}:refs/heads/rc/{name}', '+refs/remotes/origin/main:refs/remotes/origin/main']
+    _git('push', '-q', f'{vm}:{repo}', *refs)
+    root = posixpath.join(posixpath.dirname(repo.rstrip('/')), 'auto')
+    prepare_cmd = shlex.join(['python', '-X', 'utf8', '-', 'prepare', name, snap, repo, *leases])
+    # Both callers must see the snapshot in the directory Git Bash will actually use.
+    cmd = (f'set -e; tree=$({prepare_cmd}); '
+           f'case "$tree" in {shlex.quote(name)}|{shlex.quote(name)}-[0-9]*) ;; *) exit 2 ;; esac; '
+           f'test "$(git -C {shlex.quote(root)}/"$tree" rev-parse --verify HEAD)" = {shlex.quote(snap)}; '
+           'printf "%s\\n" "$tree"')
+    with open(os.path.join(ROOT, 'pylib', 'vm_trees.py'), 'rb') as f:
+        done = ssh(vm, cmd, stdin=f, stdout=subprocess.PIPE, encoding='utf-8')
+    if done.returncode:
+        raise SystemExit(done.returncode)
+    actual = done.stdout.strip()
+    if not re.fullmatch(r'[\w.-]+(?<!\.)', actual):
+        raise ValueError(f'invalid VM checkout name: {actual!r}')
+    return posixpath.join(root, actual)

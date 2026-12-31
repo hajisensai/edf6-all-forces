@@ -14401,19 +14401,20 @@
    ],
    "scripts": []
   },
-  "vm_prune": {
+  "vm_trees": {
    "labels": [
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
+    "plugin-native",
     "pylib-model",
     "test-data",
     "worldmap"
    ],
    "scripts": [
-    "tests/vm_prune_test.py"
+    "tests/vm_trees_test.py"
    ]
   },
   "voxel_bake": {

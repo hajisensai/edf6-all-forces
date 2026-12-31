@@ -14,8 +14,8 @@ What it does, in order:
      or for --write-labels the configure / test_domains.py --write / configure here. The lease is renewed every
      4 minutes and given back at the end (`release`), also on Ctrl+C; the host turns the VM off when no lease is left
      and reaps a lease not renewed for 15 minutes (a killed run).
-  3. Removes the worktrees no check has used for days (pylib/vm_prune.py), pushes the snapshot and origin/main to the build machine's repository, checks the snapshot out in the worktree
-     named after this one (its build/ stays: incremental builds and the compile cache), and runs check.py there with
+  3. Pushes the snapshot and origin/main. pylib/vm_trees.py prepares a registered checkout under auto/
+     (keeping build/ for incremental builds), collecting old clean trees only when alone. Runs check.py there with
      the configured environment (the game folders). Its output streams here; its exit code is this one's.
   4. Copies the remote build/check-*.log into build/remote/ here.
 
@@ -27,7 +27,7 @@ writes labels without them).
 
 The machine-specific part is kept out of the repository, in %APPDATA%/EDF6AllForces/remote-check.json:
   {"host_ssh": "root@<hypervisor>", "lease_cmd": "/usr/local/sbin/edf6-winvm",
-   "ssh": "Administrator@<build vm>", "repo": "C:/w/edf6.git", "worktrees": "C:/w/wt",
+   "ssh": "Administrator@<build vm>", "repo": "C:/w/edf6.git",
    "env": {"EDF6_DIR": "C:/game/EDF6", "EDF5_DIR": "...", "EDF41_DIR": "..."}}
 The build machine's OpenSSH runs Git Bash as its shell (the commands below are POSIX sh), and has the toolchain
 check.py needs (Visual Studio C++ tools, Python 3.12 and CI's packages, git, sccache).
@@ -41,11 +41,10 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
-from build_vm import BUSY, CONFIG, RENEW_S, ROOT, SSH_OPTS, _git, checkout_command, prune, ssh
+from build_vm import CONFIG, ROOT, SSH_OPTS, _git, leased, prepare, ssh
 
 LABELS = ('tests/test_labels.json', 'cmake/test_labels.cmake')
 
@@ -111,65 +110,42 @@ def main(argv: list[str]) -> int:
     with open(CONFIG, encoding='utf-8') as f:
         cfg = json.load(f)
     name = os.path.basename(ROOT)
-    lease = f'{name}-{os.getpid()}'
     labels = '--write-labels' in argv
     args = check_args([a for a in argv if a != '--write-labels'])
     if labels and args:
         print('remote_check: --write-labels takes no other option', file=sys.stderr)
         return 2
-    host, vm = cfg['host_ssh'], cfg['ssh']
-    got = ssh(host, f'{cfg["lease_cmd"]} acquire {shlex.quote(lease)}').returncode
-    if got == BUSY:
-        print('remote_check: the build machine is not free; running on this machine', flush=True)
-        return run_here(labels, [a for a in argv if a != '--write-labels'])
-    if got != 0:
-        ssh(host, f'{cfg["lease_cmd"]} release {shlex.quote(lease)}')
-        print('remote_check: the build machine did not start', file=sys.stderr)
-        return 2
-    stop = threading.Event()
-
-    def renew() -> None:
-        while not stop.wait(RENEW_S):
-            ssh(host, f'{cfg["lease_cmd"]} renew {shlex.quote(lease)}', capture_output=True)
-
-    threading.Thread(target=renew, daemon=True).start()
-    try:
+    vm = cfg['ssh']
+    q = shlex.quote
+    with leased(cfg, name) as leases:
+        if leases is None:
+            print('remote_check: the build machine is not free; running on this machine', flush=True)
+            return run_here(labels, [a for a in argv if a != '--write-labels'])
         snap = snapshot()
         print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
-        repo, wt = cfg['repo'], f'{cfg["worktrees"]}/{name}'
-        q = shlex.quote
-        if ssh(vm, f'test -d {q(repo)} || git init -q --bare {q(repo)}').returncode:
-            return 2
-        with prune(vm, cfg['worktrees'], name, repo):
-            push = subprocess.run(['git', '-C', ROOT, 'push', '-q', '--force', f'{vm}:{repo}',
-                                   f'{snap}:refs/heads/rc/{name}', 'refs/remotes/origin/main:refs/remotes/origin/main'])
-            if push.returncode:
-                return 2
-            prep = checkout_command(repo, wt, name, snap)
-            if ssh(vm, prep).returncode:
-                return 2
-            env = ' '.join(f'{k}={q(v)}' for k, v in cfg.get('env', {}).items())
-            if labels:
-                configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
-                             '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
-                run = (f'cd {q(wt)} && export {env} PYTHONIOENCODING=utf-8 && mkdir -p build && {configure} && '
-                       f'python tools/test_domains.py --write && {configure}')
+        wt = prepare(cfg, name, snap, leases, include_main=True)
+        env = ' '.join(f'{k}={q(v)}' for k, v in cfg.get('env', {}).items())
+        if labels:
+            configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
+                         '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
+            run = (f'cd {q(wt)} && export {env} PYTHONIOENCODING=utf-8 && mkdir -p build && {configure} && '
+                   f'python tools/test_domains.py --write && {configure}')
+            try:
                 rc = ssh(vm, run).returncode
-                for rel in LABELS if rc == 0 else ():
+                for rel in LABELS:
                     rc = rc or subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/{rel}',
                                                os.path.join(ROOT, *rel.split('/'))]).returncode
-                print(f'remote_check: --write-labels exited {rc}', flush=True)
-                return rc
-            run = f'cd {q(wt)} && {env} PYTHONIOENCODING=utf-8 python tools/check.py {" ".join(q(a) for a in args)}'
-            rc = ssh(vm, run).returncode
-            local = os.path.join(ROOT, 'build', 'remote')
-            os.makedirs(local, exist_ok=True)
-            subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/build/check-*.log', local])
-            print(f'remote_check: check.py exited {rc}; logs in {local}', flush=True)
+            finally:
+                ssh(vm, f'git -C {q(wt)} checkout -- {shlex.join(LABELS)}', check=True)
+            print(f'remote_check: --write-labels exited {rc}', flush=True)
             return rc
-    finally:
-        stop.set()
-        ssh(host, f'{cfg["lease_cmd"]} release {shlex.quote(lease)}')
+        run = f'cd {q(wt)} && {env} PYTHONIOENCODING=utf-8 python tools/check.py {" ".join(q(a) for a in args)}'
+        rc = ssh(vm, run).returncode
+        local = os.path.join(ROOT, 'build', 'remote')
+        os.makedirs(local, exist_ok=True)
+        subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/build/check-*.log', local])
+        print(f'remote_check: check.py exited {rc}; logs in {local}', flush=True)
+        return rc
 
 
 if __name__ == '__main__':
