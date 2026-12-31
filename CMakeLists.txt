@@ -3738,6 +3738,7 @@ target_include_directories(step_ab_test PRIVATE src common third_party/EDFModLoa
 target_link_libraries(step_ab_test PRIVATE edf6common)
 target_compile_options(step_ab_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
 add_test(NAME step_ab COMMAND step_ab_test)
+add_test(NAME picture_report COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/picture_report_test.py")
 add_test(NAME step_ab_report COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/step_ab_report_test.py")
 add_executable(crowd_pose_test EXCLUDE_FROM_ALL tests/crowd_pose_test.cpp src/step_ab.cpp
     src/native_bone_update.cpp src/native_bone_update_avx.cpp src/worker_pool.cpp)
