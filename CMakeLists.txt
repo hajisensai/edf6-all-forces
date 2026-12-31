@@ -1233,11 +1233,15 @@ add_executable(worldmap_test tests/worldmap_test.cpp)
 target_compile_options(worldmap_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME worldmap COMMAND worldmap_test)
 # Draw both map passes off screen, testing the actual clip, margins and launch pixels.
-add_executable(menu_render_test EXCLUDE_FROM_ALL tests/menu_render_test.cpp src/ui_gpu.cpp)
+add_executable(menu_render_test EXCLUDE_FROM_ALL tests/menu_render_test.cpp src/ui_gpu.cpp src/ui_text.cpp src/armory_draw.cpp)
+target_include_directories(menu_render_test PRIVATE src common)
 target_compile_options(menu_render_test PRIVATE /W4 /WX /utf-8 /permissive-)
-target_link_libraries(menu_render_test PRIVATE d3d11 d3dcompiler dxgi)
+target_link_libraries(menu_render_test PRIVATE d3d11 d3dcompiler dxgi gdi32 user32)
 add_test(NAME worldmap_render COMMAND menu_render_test)
-set_tests_properties(worldmap_render PROPERTIES SKIP_RETURN_CODE 77)
+# Check the four UI languages against the original fonts, in memory only.
+add_test(NAME menu_text_fonts COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/menu_text_fonts.py"
+         $<TARGET_FILE:menu_render_test> "${EDF6_GAME_DIR}")
+set_tests_properties(worldmap_render menu_text_fonts PROPERTIES SKIP_RETURN_CODE 77)
 # The base map tiles file's reader and WIC decoder (src/worldmap_tiles.cpp); run as the test worldmap_tiles below.
 add_executable(worldmap_tiles_test tests/worldmap_tiles_test.cpp src/worldmap_tiles.cpp)
 target_compile_options(worldmap_tiles_test PRIVATE /W4 /WX /utf-8 /permissive-)
