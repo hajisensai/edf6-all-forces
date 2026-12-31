@@ -1,0 +1,666 @@
+#include "perf_bodies.h"
+#include "perf_body_player.h"
+#include "edf_layout.h"
+#include "config.h"
+#include "perf_census.h"
+#include <cstdarg>
+#include <string>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <vector>
+
+// Link the production AfterStep and Report. No gameplay clock reader, page
+// cache or step object table is linked into this test.
+namespace crew {
+unsigned char* image=nullptr;
+Config config{};
+const Config& Cfg() noexcept { return config; }
+int Edf41RoboBody(const void*) noexcept { return -1; }
+std::string logText;
+void Log(const char* format,...) noexcept {
+    char text[1000]{};
+    va_list args;
+    va_start(args,format);
+    std::vsnprintf(text,sizeof text,format,args);
+    va_end(args);
+    logText+=text;
+    logText+='\n';
+}
+void perfcensus::NameObject(const unsigned char* object,char* cls,std::size_t clsSize,char* sgo,std::size_t sgoSize) noexcept {
+    strcpy_s(cls,clsSize,"Test");
+    std::snprintf(sgo,sgoSize,"A%u",static_cast<unsigned>(*object));
+}
+namespace perfbodies {
+CameraFix camera{};
+gameclock::Clock shared{};
+ULONGLONG wall=0;
+bool paused=false;
+std::uint32_t missionId=0;
+std::uint32_t MissionForCensus() noexcept { return missionId; }
+CameraFix CameraForCensus() noexcept { return camera; }
+TimeFix TimeForCensus() noexcept { return {shared,wall,paused}; }
+}
+}  // namespace crew
+
+namespace {
+using namespace crew::perfbodies;
+unsigned checks;
+#define CHECK(expr) do { ++checks; if(!(expr)){std::fprintf(stderr,"FAIL %s:%d %s\n",__func__,__LINE__,#expr);std::exit(1);} } while(false)
+
+void CheckClock() {
+    using edf::Put;
+    static unsigned char module[0x20B2960]{};
+    unsigned char scene[0x70]{},world[0x634]{},body[0xB0]{},motion[0x80]{};
+    unsigned char human[crew::kHumanVehicleCtrl+8]{};
+    crew::image=module;
+    crew::config.debug=true;
+    crew::config.perfProbe=1;
+    Put(module,0x20B2958,scene);
+    Put(scene,0x68,world);
+    Put(world,0x20,module+0x18BC9C0);
+    Put(world,0x38,body);Put(world,0x40,1u);
+    Put(world,0x178,motion);Put(world,0x180,1u);
+    Put(body,0x54,8u);body[0x88]=1;
+    Put(body,0x30,1000.f);
+    Put(human,edf::kSelfCtrl,scene);Put(human,edf::kHumanPad,body);
+    human[edf::kHumanPlayer]=1;
+    Put(human,edf::kPosition,999.f);
+    shared={1000,gameclock::kStart};
+    const auto before=shared;
+    wall=1160;
+    camera={crew::ObjRef::Of(human),shared.game};
+    AfterStep({});
+    Report();
+    CHECK(crew::logText.find("reach=1/0/0/0")!=std::string::npos);
+    CHECK(std::memcmp(&shared,&before,sizeof shared)==0);
+    CHECK(crew::logText.find("player=1")!=std::string::npos);
+    CHECK(gameclock::Read(shared,1270,false)==before.game+16);
+    shared=before;
+    float pos[3]{};
+    camera.at=shared.game-1840;
+    CHECK(PlayerPosition(pos) && pos[0]==999.f);
+    --camera.at;
+    CHECK(!PlayerPosition(pos));
+    paused=true;
+    CHECK(PlayerPosition(pos));
+    paused=false;
+    camera.at=shared.game;
+    human[edf::kRiderNet+edf::kNetFlags]=1;
+    CHECK(!PlayerPosition(pos));
+    human[edf::kRiderNet+edf::kNetFlags]=0;
+    human[edf::kHumanPlayer]=0;
+    CHECK(!PlayerPosition(pos));
+    human[edf::kHumanPlayer]=1;
+    Put(human,edf::kHumanPad,std::uintptr_t{});
+    CHECK(!PlayerPosition(pos));
+    Put(human,edf::kHumanPad,body);
+    Put(human,edf::kSelfCtrl,world);
+    CHECK(!PlayerPosition(pos));
+    camera.human.obj=reinterpret_cast<const void*>(1);
+    CHECK(!PlayerPosition(pos));
+    camera={};
+    CHECK(!PlayerPosition(pos));
+    CHECK(std::memcmp(&shared,&before,sizeof shared)==0);
+    Put(scene,0x68,std::uintptr_t{});
+    AfterStep({});
+    Put(scene,0x68,world);
+    AfterStep({});
+    Report();
+    CHECK(crew::logText.find("player=0")!=std::string::npos);
+    const auto burst=[] {
+        crew::logText.clear();
+        for(unsigned i=0;i<3;++i)AfterStep({40.});
+    };
+    burst();
+    CHECK(crew::logText.find("CACHES refused")!=std::string::npos);
+    unsigned char manager[0x40]{};
+    Put(world,0x510,manager);
+    Put(manager,0x30,body); // valid empty stream
+    crew::logText.clear();
+    for(unsigned i=0;i<30;++i)AfterStep({3.});
+    CHECK(crew::logText.find("phase=end")!=std::string::npos);
+    CHECK(crew::logText.find("caches=-1")!=std::string::npos);
+    CHECK(crew::logText.find("refused=1")!=std::string::npos);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("caches=0")!=std::string::npos);
+    CHECK(crew::logText.find("refused=0")!=std::string::npos);
+    unsigned char block[0xF00]{};
+    const unsigned char* blocks[]={block};
+    Put(block,0,std::uint16_t{1});
+    block[0x29]=1;
+    Put(manager,0x28,1);Put(manager,0x30,blocks);Put(manager,0x38,1);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("rest=0")!=std::string::npos);
+    CHECK(crew::logText.find("CACHECLASS a=none/- b=none/- caches=1")!=std::string::npos);
+    CHECK(crew::logText.find("CACHE a=none/-#00000000 b=none/-#00000000")!=std::string::npos);
+    Put(module,0x20B2958,std::uintptr_t{});
+    AfterStep({});
+}
+
+void Sweep(Body* bodies,unsigned count,Overlaps& out) {
+    ProbeBudget budget;
+    Sweep(bodies,count,out,budget);
+}
+
+void CheckTally() {
+    Tally got{};
+    for(unsigned i=0;i<200;++i) {
+        Body b{};
+        b.kind=i<40 ? Kind::fixed : i<80 ? Kind::keyframed : Kind::moving;
+        b.active=i%5!=0;
+        b.still=(i/4)%2==0;
+        b.reach=static_cast<Reach>(i%4);
+        b.quality=static_cast<std::uint8_t>(i%20);
+        got.Add(b);
+    }
+    CHECK(got.total==200);
+    CHECK(got.broadphase==200);
+    for(unsigned i=0;i<3;++i) {
+        CHECK(got.kinds[i]==(i<2 ? 40u : 120u));
+        CHECK(got.active[i]==(i<2 ? 32u : 96u));
+        CHECK(got.stillActive[i]==(i<2 ? 16u : 48u));
+    }
+    for(unsigned i=0;i<4;++i) {
+        CHECK(got.activeReach[i]==24);
+        CHECK(got.stillReach[i]==12);
+    }
+    for(unsigned i=0;i<16;++i)CHECK(got.quality[i]==(i==15 ? 24u : i%5 ? 6u : 0u));
+}
+
+void Compare(std::vector<Body> input) {
+    Crowd owners[16]{};
+    Pair matrix[16][16]{};
+    unsigned boxed=0,total=0,visits=0,cluster=0;
+    std::vector<unsigned> group(input.size());
+    for(const auto& b:input)group[b.index]=b.index;
+    for(const auto& a:input) {
+        if(!a.boxed)continue;
+        ++boxed;
+        owners[a.owner].owner=a.owner;
+        ++owners[a.owner].bodies;
+        ++owners[a.owner].kinds[static_cast<unsigned>(a.kind)];
+        owners[a.owner].layers|=1u<<a.layer;
+        owners[a.owner].seen=std::min(owners[a.owner].seen,a.seen);
+        for(const auto& b:input) {
+            if(!b.boxed || b.index<=a.index)continue;
+            bool hit=true;
+            float depth=1.e9f;
+            for(unsigned axis=0;axis<3;++axis) {
+                depth=std::min(depth,std::min(a.hi[axis],b.hi[axis])-std::max(a.lo[axis],b.lo[axis]));
+                if(std::max(a.lo[axis],b.lo[axis])>std::min(a.hi[axis],b.hi[axis]))hit=false;
+                if(!axis && hit)++visits;
+            }
+            if(!hit || !(a.active || b.active))continue;
+            ++total;
+            if(a.kind==Kind::moving && b.kind==Kind::moving && a.active && b.active) {
+                const unsigned old=group[b.index],merged=group[a.index];
+                unsigned size=0;
+                for(auto& label:group) {
+                    if(label==old)label=merged;
+                    if(label==merged)++size;
+                }
+                cluster=std::max(cluster,size);
+            }
+            ++owners[a.owner].overlaps;
+            if(a.owner==b.owner)++owners[a.owner].self;
+            else {
+                ++owners[b.owner].overlaps;
+                auto& p=matrix[std::min(a.owner,b.owner)][std::max(a.owner,b.owner)];
+                ++p.overlaps;
+                p.depth=std::max(p.depth,depth);
+                (a.owner<b.owner ? p.layersA : p.layersB)|=1u<<a.layer;
+                (a.owner<b.owner ? p.layersB : p.layersA)|=1u<<b.layer;
+            }
+        }
+    }
+    std::vector<Pair> pairs;
+    for(unsigned i=0;i<16;++i)for(unsigned j=i+1;j<16;++j)
+        if(matrix[i][j].overlaps) {
+            matrix[i][j].a=i;
+            matrix[i][j].b=j;
+            pairs.push_back(matrix[i][j]);
+        }
+    std::stable_sort(pairs.begin(),pairs.end(),[](Pair a,Pair b){return a.overlaps>b.overlaps;});
+    std::stable_sort(owners,owners+16,[](Crowd a,Crowd b){return a.overlaps>b.overlaps;});
+    pairs.resize(kBurstPairs);
+    Overlaps got{};
+    Sweep(input.data(),static_cast<unsigned>(input.size()),got);
+    CHECK(!got.cut);
+    CHECK(got.bodies==boxed);
+    CHECK(got.visits==visits);
+    CHECK(got.total==total);
+    CHECK(got.cluster==cluster);
+    for(unsigned i=0;i<kBurstOwners;++i) {
+        const Crowd expected=owners[i].overlaps ? owners[i] : Crowd{};
+        CHECK(got.crowds[i].owner==expected.owner);
+        CHECK(got.crowds[i].bodies==expected.bodies);
+        CHECK(got.crowds[i].overlaps==expected.overlaps);
+        CHECK(got.crowds[i].self==expected.self);
+        CHECK(got.crowds[i].seen==expected.seen);
+        CHECK(got.crowds[i].layers==expected.layers);
+        for(unsigned k=0;k<3;++k)CHECK(got.crowds[i].kinds[k]==expected.kinds[k]);
+    }
+    for(unsigned i=0;i<kBurstPairs;++i) {
+        CHECK(got.pairs[i].a==pairs[i].a);
+        CHECK(got.pairs[i].b==pairs[i].b);
+        CHECK(got.pairs[i].overlaps==pairs[i].overlaps);
+        CHECK(got.pairs[i].depth==pairs[i].depth);
+        CHECK(got.pairs[i].layersA==pairs[i].layersA);
+        CHECK(got.pairs[i].layersB==pairs[i].layersB);
+    }
+    unsigned tail=0;
+    for(unsigned i=kBurstOwners;i<16;++i)tail+=owners[i].self;
+    CHECK(got.remaining.self==tail);
+}
+
+void CheckSweep() {
+    Body a{},b{};
+    a.boxed=b.boxed=a.active=true;
+    a.hi[0]=b.lo[0]=b.hi[0]=1;
+    b.index=1;
+    Compare({a,b});
+    b.owner=1;
+    Compare({b,a});
+    std::mt19937 rand32(1231);
+    for(unsigned trial=0;trial<500;++trial) {
+        std::vector<Body> sample(40+rand32()%361);
+        unsigned index=0;
+        for(auto& box:sample) {
+            box.index=index++;
+            box.owner=rand32()%16;
+            box.active=rand32()%3==0;
+            box.boxed=rand32()%8!=0;
+            box.layer=static_cast<std::uint8_t>(rand32()%32);
+            box.kind=static_cast<Kind>(rand32()%3);
+            box.seen=rand32()%1000;
+            for(unsigned d=0;d<3;++d) {
+                box.lo[d]=static_cast<float>(rand32()%40);
+                box.hi[d]=box.lo[d]+static_cast<float>(rand32()%13);
+            }
+        }
+        Compare(sample);
+    }
+}
+
+void CheckLimits() {
+    std::vector<Body> boxes(kBurstBodies+1);
+    for(unsigned i=0;i<boxes.size();++i) {
+        boxes[i].index=i;
+        boxes[i].active=boxes[i].boxed=true;
+    }
+    Overlaps out{};
+    Sweep(boxes.data(),kBurstBodies+1,out);
+    CHECK(out.cut);
+    CHECK(out.bodies==kBurstBodies);
+    CHECK(out.visits==kBurstVisits);
+    CHECK(out.total==kBurstVisits);
+    CHECK(out.crowds[0].self==out.total);
+    CHECK(boxes.back().index==kBurstBodies);
+    for(unsigned i=0;i<50;++i)boxes[i].owner=i;
+    Sweep(boxes.data(),50,out);
+    CHECK(out.cut);
+    CHECK(out.total==1024);
+    CHECK(out.visits<=kBurstVisits);
+}
+
+void CheckProbes() {
+    // 1024 different pairs with the same home slot, then repeated hits at the
+    // far end of the chain, well below the separate candidate limit.
+    std::vector<Body> boxes;
+    const auto add=[&](unsigned owner,unsigned group) {
+        Body b{};
+        b.index=static_cast<unsigned>(boxes.size());
+        b.boxed=b.active=true;
+        b.lo[0]=b.hi[0]=static_cast<float>(group);
+        b.owner=owner;
+        boxes.push_back(b);
+    };
+    unsigned groups=0;
+    for(unsigned a=1;a<kOwners && groups<1024;++a)
+        for(unsigned b=a+1;b<=kOwners && groups<1024;++b) {
+            if(((a*0x9E3779B1u)^(b*0x85EBCA77u))>>22)continue;
+            add(a,groups);add(b,groups);
+            if(++groups==1024)
+                for(unsigned n=0;n<2000;++n){add(a,groups+n);add(b,groups+n);}
+        }
+    CHECK(groups==1024);
+    static Owners table{};
+    CHECK(table.Find(reinterpret_cast<const unsigned char*>(&table))==1);
+    CHECK(table.probes.left==1999999);
+    Overlaps hits{};
+    Sweep(boxes.data(),static_cast<unsigned>(boxes.size()),hits,table.probes);
+    CHECK(hits.cut && !table.probes.left);
+    CHECK(hits.visits==1024+(1999999-1024*1025/2)/1024+1);
+    CHECK(hits.total+1==hits.visits);
+    CHECK(hits.pairs[0].overlaps==1+(1999999-1024*1025/2)/1024);
+    Caches caches{};
+    int declared=0;
+    CHECK(!WalkCaches(nullptr,table,declared,caches) && caches.cut && !caches.walked);
+    table.Clear();
+    CHECK(table.probes.left==2000000);
+    table.probes.left=1;
+    Sweep(boxes.data(),4,hits,table.probes);
+    CHECK(hits.cut && !table.probes.left && hits.visits==1 && hits.total==1);
+}
+
+void CheckWatch() {
+    Watch t{};
+    double now=0.;
+    const auto take=[&](double ms) {now+=ms;return t.Take(ms,now);};
+    for(unsigned i=0;i<400;++i)CHECK(take(3)==Shot::none);
+    CHECK(t.Baseline()==3);
+    for(unsigned i=0;i<2;++i)CHECK(take(9.5)==Shot::none);
+    for(unsigned i=0;i<5;++i)CHECK(take(8)==Shot::none);
+    for(unsigned i=0;i<3;++i)CHECK(take(9)==Shot::none);
+    CHECK(take(9.5)==Shot::none);
+    CHECK(take(9.5)==Shot::none);
+    CHECK(take(9.5)==Shot::begin);
+    unsigned holds=0;
+    for(unsigned i=1;i<=600;++i) {
+        const auto shot=take(150);
+        if(shot==Shot::hold)++holds;
+        CHECK(shot==(i%34==0 && i<=136 ? Shot::hold : Shot::none));
+        CHECK(t.Baseline()==3);
+    }
+    CHECK(holds==4);
+    for(unsigned i=0;i<29;++i)CHECK(take(3)==Shot::none);
+    CHECK(take(8.5)==Shot::none);
+    for(unsigned i=0;i<29;++i)CHECK(take(3)==Shot::none);
+    CHECK(take(3)==Shot::end);
+    CHECK(t.Baseline()==-1);
+    for(unsigned i=0;i<50;++i)CHECK(take(3)==Shot::none);
+    for(unsigned i=0;i<5;++i)CHECK(take(39.99)==Shot::none);
+    CHECK(t.Baseline()==-1);
+    CHECK(take(40)==Shot::none);
+    CHECK(take(41)==Shot::none);
+    CHECK(take(39.99)==Shot::none);
+    for(unsigned n=1;n<12;++n) {
+        CHECK(take(40)==Shot::none);
+        CHECK(take(40)==Shot::none);
+        CHECK(take(40)==Shot::begin);
+        for(unsigned i=0;i<29;++i)CHECK(take(8)==Shot::none);
+        CHECK(take(8)==Shot::end);
+    }
+    for(unsigned i=0;i<10;++i)CHECK(take(100)==Shot::none);
+    t.Reset();
+    for(unsigned i=0;i<60;++i)CHECK(take(i%2 ? 3 : 1)==Shot::none);
+    CHECK(t.Baseline()==2);
+    for(unsigned i=0;i<4;++i)CHECK(take(8)==Shot::none);
+    now+=5001;
+    for(unsigned i=0;i<26;++i)CHECK(take(3)==Shot::none);
+    CHECK(t.Baseline()==-1);
+    CHECK(take(40)==Shot::none);
+    CHECK(take(40)==Shot::none);
+    CHECK(take(40)==Shot::begin);
+}
+
+void CheckWatchGaps() {
+    Watch watch{};
+    double now=0.;
+    const auto step=[&](double ms,double elapsed=10.) { now+=elapsed;return watch.Take(ms,now); };
+    for(unsigned i=0;i<400;++i)CHECK(step(3)==Shot::none);
+    CHECK(step(9.5,5001)==Shot::none && watch.Baseline()==-1.);
+    CHECK(step(9.5)==Shot::none && step(9.5)==Shot::none);
+    for(unsigned i=3;i<59;++i)CHECK(step(3)==Shot::none);
+    CHECK(watch.Baseline()==-1.);
+    CHECK(step(3)==Shot::none && watch.Baseline()==3.);
+    CHECK(step(9.5,5000)==Shot::none && watch.Baseline()==3.);
+    CHECK(step(40,5001)==Shot::none && watch.Baseline()==-1.);
+    CHECK(step(40)==Shot::none);
+    CHECK(step(40,5001)==Shot::none); // no ring, two stale absolute highs
+    CHECK(step(40)==Shot::none && step(40)==Shot::begin);
+    for(unsigned n=1;n<=12;++n) {
+        CHECK(step(40,5001)==Shot::hold);
+        for(unsigned i=0;i<29;++i)CHECK(step(3)==Shot::none);
+        CHECK(step(3)==Shot::end);
+        for(unsigned i=0;i<60;++i)CHECK(step(3)==Shot::none);
+        CHECK(step(40,5001)==Shot::none && step(40)==Shot::none);
+        CHECK(step(40)==(n==12 ? Shot::none : Shot::begin));
+    }
+}
+
+void CheckGroups() {
+    Body boxes[65]{};
+    for(unsigned i=0;i<65;++i) {
+        auto& b=boxes[i];
+        b.index=i;
+        b.boxed=b.active=true;
+        b.kind=i<45 ? Kind::keyframed : Kind::moving;
+        b.layer=static_cast<std::uint8_t>(i<45 ? 17 : 6+i%3);
+        b.owner=i<45 ? 2 : 1;
+        b.hi[0]=b.hi[1]=b.hi[2]=2;
+    }
+    Overlaps out{};
+    Sweep(boxes,65,out);
+    CHECK(out.total==65*64/2);
+    CHECK(out.cluster==20);
+    CHECK(out.pairs[0].a==1 && out.pairs[0].b==2);
+    CHECK(out.pairs[0].overlaps==45*20 && !out.pairs[1].overlaps);
+    CHECK(out.pairs[0].layersA==0x1C0 && out.pairs[0].layersB==(1u<<17));
+    CHECK(out.pairs[0].depth==2);
+    CHECK(out.crowds[0].kinds[1]==45 && out.crowds[1].kinds[2]==20);
+    boxes[44].hi[0]=12;
+    for(unsigned i=57;i<65;++i){boxes[i].lo[0]=10;boxes[i].hi[0]=12;}
+    Sweep(boxes+44,21,out);
+    CHECK(out.cluster==12);
+}
+
+void CheckCaches() {
+    using edf::Put;
+    constexpr unsigned count=32769;
+    static unsigned char bodies[count][0xB0]{};
+    static unsigned bits[(count+31)/32]{};
+    static const unsigned char* objects[count]{};
+    static Owners owners{};
+    static Seen seen{};
+    static Body boxes[kBurstBodies]{};
+    unsigned char world[0x634]{},manager[0x40]{},storage[3][0xF00]{},slots[32]{},prop[0x28]{};
+    const unsigned char* blocks[]={storage[0],storage[1],storage[2]};
+    Put(world,0x38,&bodies[0][0]);Put(world,0x40,count);
+    Put(world,0xD8,slots);Put(world,0xE4,1u);
+    Put(slots,8,prop);Put(prop,8,bits);Put(prop,0x18,count);Put(prop,0x20,objects);
+    for(unsigned i=0;i<count;++i) {
+        Put(bodies[i],0x50,0xA5000000u+i);
+        Put(bodies[i],0x54,1u);
+        bodies[i][0x88]=1;
+        bits[i>>5]|=1u<<(i&31);
+        objects[i]=i<3 ? world : manager;
+    }
+    for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x8C,i<3 ? i+5 : 17u);
+    seen.Begin(world,3);
+    CHECK(ReadWorld(world,nullptr,owners,boxes,seen).broadphase==count);
+    CHECK(owners.rows[2].members.kinds[0]==count-3);
+    CHECK(owners.rows[2].members.layers==((1u<<17)|1u));
+    Put(world,0x510,manager);
+    Put(manager,0x28,10);Put(manager,0x30,blocks);Put(manager,0x38,3);
+    for(unsigned i=0;i<3;++i) {
+        const auto n=static_cast<std::uint16_t>(i==2 ? 4 : 3);
+        Put(storage[i],0,n);
+        auto* entry=storage[i]+0x20;
+        for(unsigned j=0;j<n;++j) {
+            const unsigned a=j==2 ? 2 : 1,b=j==3 ? 2 : j==1 ? 32768 : 8192;
+            Put(entry,0,0xA5000000u+(i ? a : b));
+            Put(entry,4,0xA5000000u+(i ? b : a));
+            entry[9]=static_cast<unsigned char>(i+j+1);
+            entry+=entry[9]*16;
+        }
+    }
+    Caches out{};
+    int declared=0;
+    const auto walk=[&]() {
+        const bool ok=WalkCaches(world,owners,declared,out);
+        CHECK(ok==out.ok);
+        return ok;
+    };
+    CHECK(walk() && out.total==10 && !out.cut && !out.strangers);
+    CHECK(out.pairs[0].a==1 && out.pairs[0].b==2 && out.pairs[0].caches==9);
+    CHECK(out.pairs[0].layersA==0xC0 && out.pairs[0].layersB==(1u<<17));
+    CHECK(out.pairs[1].a==1 && out.pairs[1].b==1 && out.pairs[1].caches==1);
+    CHECK(out.pairs[1].layersA==64 && out.pairs[1].layersB==128);
+    Put(manager,0x28,11);
+    CHECK(!walk() && declared==11 && out.walked==10);
+    Put(manager,0x28,-1);
+    CHECK(!walk());
+    Put(manager,0x28,10);
+    storage[0][0x29]=0;
+    CHECK(!walk() && !out.walked);
+    storage[0][0x29]=239;
+    CHECK(!walk() && !out.walked);
+    storage[0][0x29]=238;
+    CHECK(!walk() && out.walked==1);
+    storage[0][0x29]=1;
+    blocks[1]=nullptr;
+    CHECK(!walk());
+    blocks[1]=storage[1];
+    Put(storage[0],0x20,0xA6002000u);
+    CHECK(walk() && out.strangers==1 && out.pairs[0].caches==8);
+    Put(storage[1],0x24,count);
+    CHECK(!walk() && out.strangers==2);
+    Put(manager,0x38,4097);
+    CHECK(!walk() && !out.walked);
+    Put(manager,0x38,-1);
+    CHECK(!walk());
+    Put(manager,0x38,3);
+    Put(manager,0x30,std::uintptr_t{0});
+    CHECK(!walk());
+    Put(world,0x510,std::uintptr_t{0});
+    CHECK(!walk() && declared==-1);
+    owners.Clear();
+}
+
+void CheckCacheClasses() {
+    using edf::Put;
+    static Owners owners{};
+    unsigned char keys[18]{1,2,2,1};
+    unsigned char world[0x634]{},manager[0x40]{},block[0xF00]{},bodies[18][0xB0]{};
+    const unsigned char* blocks[]={block};
+    Put(world,0x38,&bodies[0][0]);Put(world,0x40,18u);Put(world,0x510,manager);
+    Put(manager,0x30,blocks);Put(manager,0x38,1);
+    for(unsigned i=0;i<18;++i) {
+        if(i>=4)keys[i]=static_cast<unsigned char>(i);
+        Put(bodies[i],0x50,i);
+        owners.byIndex[i]=owners.Find(keys+i);
+    }
+    unsigned n=0;
+    const auto add=[&](unsigned a,unsigned b,unsigned count) {
+        for(unsigned i=0;i<count;++i) {
+            auto* entry=block+0x20+16*n++;
+            Put(entry,0,a);Put(entry,4,b);entry[9]=1;
+        }
+    };
+    add(0,1,6);add(2,3,5); // the second pair falls off the object list
+    for(unsigned i=4;i<17;++i)add(i,17,i<11 ? 7 : 1);
+    Put(block,0,static_cast<std::uint16_t>(n));
+    Put(manager,0x28,static_cast<int>(n));
+    Caches result{};
+    int declared;
+    CHECK(WalkCaches(world,owners,declared,result));
+    CHECK(result.total==66 && result.rest==2);
+    CHECK(result.pairs[7].caches==6);
+    CHECK(result.classes[0].a==1 && result.classes[0].b==2 && result.classes[0].caches==11);
+    static_assert(std::size(result.classes)==12 && std::size(result.pairs)==8);
+    for(unsigned i=1;i<12;++i)CHECK(result.classes[i].caches==(i<=7 ? 7u : 1u));
+    owners.Clear();
+}
+
+void CheckRead() {
+    using edf::Put;
+    unsigned char world[0x188]{},bodies[8][0xB0]{},motions[4][0x80]{},slots[32]{},prop[0x28]{};
+    unsigned bits=0b110;
+    const unsigned char* objects[8]{nullptr,world,world};
+    Put(world,0x38,&bodies[0][0]);Put(world,0x40,8u);
+    Put(world,0x178,&motions[0][0]);Put(world,0x180,4u);
+    for(unsigned i=0;i<8;++i) {
+        Put(bodies[i],0x50,i|0xA5000000u);
+        Put(bodies[i],0x54,10u);
+        bodies[i][0x88]=1;
+        Put(bodies[i],0x80,1u);
+        Put(bodies[i],0x30,100.f);
+    }
+    Put(bodies[0],0x54,9u);
+    Put(bodies[1],0x54,12u);
+    Put(bodies[2],0x30,900.f);
+    Put(bodies[2],0x60,5.f);
+    Put(bodies[2],0x6C,-3.f);
+    Put(bodies[2],0x70,-4.f);
+    Put(bodies[3],0x80,2u);
+    Put(motions[2],0x60,0.08f);Put(motions[2],0x64,0.08f);
+    Put(bodies[4],0x80,3u);
+    Put(motions[3],0x70,0.1f);
+    Put(bodies[4],0x70,1.f);
+    bodies[5][0x88]=0;
+    Put(bodies[6],0x50,7u);
+    Put(bodies[7],0x80,4u);
+    static Owners owners{};
+    Body boxes[8]{};
+    CHECK(CollisionOwner(world,2)==nullptr);
+    static Seen seen{};
+    CHECK(seen.Begin(world,100));
+    const auto empty=ReadWorld(world,nullptr,owners,boxes,seen);
+    CHECK(empty.total==6);
+    CHECK(empty.broadphase==5);
+    CHECK(empty.activeReach[3]==3);
+    CHECK(owners.rows[0].counts.bodies==5);
+    owners.Clear();
+    Put(world,0xD8,slots);Put(world,0xE4,1u);
+    Put(slots,8,prop);Put(prop,8,&bits);Put(prop,0x18,8u);Put(prop,0x20,objects);
+    const float playerPos[3]{};
+    Put(bodies[1],0x8C,0xA5000031u);
+    Put(bodies[2],0x50,0xA6000002u);
+    CHECK(!seen.Begin(world,126));
+    const auto t=ReadWorld(world,playerPos,owners,boxes,seen);
+    CHECK(boxes[1].layer==17 && boxes[1].seen==26);
+    CHECK(boxes[2].seen==0);
+    CHECK(owners.rows[1].members.seen==0 && owners.rows[1].members.layers==((1u<<17)|1u));
+    CHECK(owners.rows[0].members.kinds[2]==2);
+    CHECK(seen.Begin(slots,130) && seen.Age(0xA5000001u)==0);
+    CHECK(!seen.Begin(slots,145) && seen.Age(0xA5000001u)==15);
+    CHECK(seen.Begin(slots,144) && seen.Age(0xA5000001u)==0);
+    CHECK(seen.Age(32768)==~0u);
+    CHECK(t.active[0]==1 && t.stillActive[0]==1);
+    CHECK(t.active[1]==1 && t.stillActive[1]==1);
+    CHECK(t.active[2]==3 && t.stillActive[2]==1);
+    CHECK(t.activeReach[0]==2 && t.stillReach[3]==1);
+    CHECK(boxes[2].boxed && boxes[2].hi[0]==5 && boxes[2].lo[0]==-4 && boxes[2].lo[2]==-3);
+    CHECK(!boxes[4].boxed);
+    CHECK(owners.used==1 && owners.rows[1].object==world);
+    CHECK(owners.rows[1].counts.bodies==2);
+    CHECK(owners.rows[0].counts.bodies==3);
+    owners.Clear();
+    CHECK(!owners.used && !owners.rows[1].object);
+    static unsigned char keys[kOwners+2];
+    for(unsigned i=0;i<kOwners;++i)CHECK(owners.Find(keys+i)==i+1);
+    CHECK(!owners.overflow);
+    for(unsigned i=0;i<2;++i) {
+        boxes[i]={};
+        boxes[i].owner=owners.Find(keys+kOwners+i);
+        CHECK(boxes[i].owner==kOther);
+        boxes[i].boxed=boxes[i].active=true;
+    }
+    CHECK(owners.overflow && owners.Find(keys)==1);
+    Overlaps hits{};
+    Sweep(boxes,2,hits);
+    CHECK(hits.cut && hits.total==1 && hits.unknownSelf==1);
+    CHECK(!hits.crowds[0].self && !hits.remaining.self);
+    owners.Clear();
+    CHECK(!owners.overflow);
+}
+}  // namespace
+
+int main() {
+    CheckClock();
+    CheckTally();
+    CheckSweep();
+    CheckLimits();
+    CheckProbes();
+    CheckWatch();
+    CheckWatchGaps();
+    CheckGroups();
+    CheckCaches();
+    CheckCacheClasses();
+    CheckRead();
+    std::printf("perf_bodies: %u checks passed\n",checks);
+}

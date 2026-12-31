@@ -11,4 +11,5 @@ bool InstallHavokMultithread() noexcept;
 bool RunHavokRows(void(*fn)(void* context,unsigned row) noexcept,void* context,unsigned rows,unsigned* workerRows=nullptr) noexcept;
 unsigned HavokRowWorkers() noexcept;
 void ReportWorldTasks(double tickMs) noexcept;
+bool PostSolveTicks(long long& ticks) noexcept;
 }  // namespace crew
