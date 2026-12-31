@@ -13,6 +13,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "d3d_calls_report.py"
 WRAP = 0x113B100
+INNER = 0x113B300
+MIDDLE = 0x113B500
 SESSION = "0123456789abcdef"
 LOSSES = ("vptrLost", "lostThreads", "lostRows", "unresolvedFrames", "missedSegments",
           "droppedRows", "droppedCalls")
@@ -28,7 +30,8 @@ def check(condition, message):
 
 def make_index(root):
     ranges = [(0x100, 0x200, 0x100), (0x200, 0x300, 0x200), (0x300, 0x400, 0x100),
-              (0x400, 0x500, 0x400), (0x500, 0x600, 0x500), (WRAP, WRAP + 0x100, WRAP)]
+              (0x400, 0x500, 0x400), (0x500, 0x600, 0x500), (0x600, 0x700, 0x600), (0x900, 0xA00, 0x900),
+              (WRAP, WRAP + 0x100, WRAP), (INNER, INNER + 0x100, INNER), (MIDDLE, MIDDLE + 0x100, MIDDLE)]
     folder = root / "function-index"
     folder.mkdir()
     with (folder / "unwind-ranges.tsv").open("w", encoding="utf-8") as f:
@@ -44,11 +47,18 @@ def make_index(root):
              0x140: "rax", 0x150: "qword ptr [rip + 0x68]", 0x160: "qword ptr [rax + 0x60]",
              0x170: "qword ptr [r11 + 8]", 0x180: "qword ptr [rcx]", 0x200: "qword ptr [rax + 0x68]",
              0x210: "qword ptr [rax + 0x68]", 0x310: "qword ptr [rax + 0x68]",
-             0x410: "qword ptr [rax + 0x68]", WRAP + 16: "qword ptr [rax + 0x68]"}
+             0x410: "qword ptr [rax + 0x68]", WRAP + 16: "qword ptr [rax + 0x68]",
+             0x1A0: "0x600", 0x1B0: "0x900", INNER + 16: "qword ptr [rax + 0x68]",
+             WRAP + 32: hex(INNER), WRAP + 48: hex(MIDDLE), MIDDLE + 16: hex(INNER)}
+    # 0x500 and WRAP tail jump to D3D, 0x600 does so through 0x500, 0x900 never does.
+    jumps = {0x540: "qword ptr [rax + 0x68]", 0x550: hex(WRAP), 0x640: "0x500",
+             WRAP + 0x40: "qword ptr [r10 + 0x68]"}
     with closing(sqlite3.connect(root / "vanilla.sqlite")) as db:
         db.execute("CREATE TABLE instruction(module TEXT,rva INTEGER,bytes BLOB,mnemonic TEXT,operands TEXT)")
         db.executemany("INSERT INTO instruction VALUES ('EDF.dll', ?, ?, 'call', ?)",
                        [(ret - 4, bytes(4), op) for ret, op in calls.items()])
+        db.executemany("INSERT INTO instruction VALUES ('EDF.dll', ?, ?, 'jmp', ?)",
+                       [(rva, bytes(4), op) for rva, op in jumps.items()])
         db.commit()
 
 
@@ -105,6 +115,9 @@ def attribution(root):
         (row(WRAP + 16, parent=0, caller=0x120), "0x500", [enclosure, "via=0x100"]),
         (row(WRAP + 16, parent=0, caller=0x140), "0x100", [enclosure, "indirect"]),
         (row(WRAP + 16, parent=-3), f"0x{WRAP:X}", [enclosure, "unresolved"]),
+        (row(WRAP + 16, parent=0, caller=WRAP + 32), f"0x{WRAP:X}", [enclosure, "unresolved"]),
+        (row(INNER + 16, parent=0, caller=0x130), "0x100", [f"封装=0x{INNER:X}", f"外层封装=0x{WRAP:X}"]),
+        (row(0x1A0), "0x600", ["via=0x100"]), (row(0x1B0), "0x900", ["via=0x100", "indirect"]),
     ]:
         rows, out = table(item)
         check(rows[0]["RVA"] == function, out)
@@ -174,20 +187,42 @@ def comparison(root):
 
     tail = row(WRAP + 16, parent=0, caller=0x120)
     source = record(tail)
-    bad = record()
+    other = row(0x210)
+    nested = row(INNER + 16, parent=0, caller=0x130)
+    lossy = record(tail)
+    lossy["health"]["droppedRows"] = 1
+    bad = record(row(0x210))
     bad["health"]["lostThreads"] = 1
     for before, after, target, code, expected in [
-        (record(row()), record(), "0x100", 0, "ZERO 0x100"),
+        (record(row()), record(other), "0x100", 0, "ZERO 0x100"),
         (source, record(row(0x210)), "0x100,0x500,0x113B100", 0, "ZERO 0x113B100"),
         (source, record(tail), "0x100", 1, "context.Draw 600"),
         (source, record(tail), "0x113B100", 1, "context.Draw 600"),
         (record(), record(row()), "0x100", 1, "context.Draw 600"),
-        (record(), record(), "0x100", 2, "A 中次数为 0"),
-        (source, record(mission=13), "0x100", 2, "任务不重合"),
-        (source, record(content=1), "0x100", 2, "任务不重合"),
-        (source, record(frames=599), "0x100", 2, "不足 600"),
+        (record(), record(), "0x100", 2, "次数为 0"),
+        (source, record(), "0x100", 2, "B 没有任何调用"),
+        (lossy, record(other), "0x100", 2, "A 不完整 droppedRows=1"),
+        (record(tail, final=False), record(other), "0x100", 2, "A 不完整 final=false"),
+        (record(tail, mission=-1), record(other, mission=-1), "0x100", 2, "任务不重合"),
+        (source, record(other, presentThread=-1), "0x100", 0, "ZERO 0x100"),
+        (source, record(other, segment=2), "0x100", 2, "B 不完整 缺少段 1"),
+        (source, record(other, row(0x210, method="CreateDeferredContext", kind="device")), "0x100", 2, "延迟上下文"),
+        (source, record(row(module=-1)), "0x100", 2, "未知模块"),
+        (source, record(row(WRAP + 16, parent=-1)), "0x100", 2, "未知模块"),
+        (source, record(row(WRAP + 16, parent=0, caller=WRAP + 32)), "0x100", 2, "unresolved"),
+        # A wrapper entered through another one is still called.
+        (source, record(nested), "0x113B100", 1, "context.Draw 600"),
+        (record(row(MIDDLE + 16, parent=0, caller=0x130), row(INNER + 16, parent=0, caller=0x130)),
+         record(nested), "0x113B500", 2, "无法判断"),
+        # Tail jumps leave only their caller's address: 0x1A0 calls 0x600, which jumps to 0x500.
+        (source, record(row(0x1A0)), "0x500", 2, "没留下地址"),
+        (source, record(row(0x1010, module=1)), "0x500", 2, "没留下地址"),
+        (record(row()), record(row(0x1010, module=1)), "0x100", 0, "ZERO 0x100"),
+        (source, record(other, mission=13), "0x100", 2, "任务不重合"),
+        (source, record(other, content=1), "0x100", 2, "任务不重合"),
+        (source, record(other, frames=599), "0x100", 2, "不足 600"),
         (source, bad, "0x100", 2, "lostThreads"),
-        (source, record(final=False), "0x100", 2, "final=false"),
+        (source, record(other, final=False), "0x100", 2, "final=false"),
         (source, record(row(WRAP + 16, parent=-3)), "0x100", 2, "unresolved"),
         (source, record(row(0x140)), "0x500", 2, "indirect"),
     ]:
@@ -195,12 +230,30 @@ def comparison(root):
                   "--function", target, status=code)
         check(expected in out, out)
         check(sum(line.startswith("ZERO ") for line in out.splitlines()) == (len(target.split(",")) if not code else 0), out)
-    write(root / "b", record(frames=300))
-    write(root / "b", record(frames=300, segment=2, mission=14))
+    write(root / "a", source)
+    write(root / "b", record(other, frames=300))
+    write(root / "b", record(other, frames=300, segment=2, mission=14))
     args = ("zero", "--a", root / "a", "--b", root / "b", "--function", "0x100")
     check("不足 600" in cli(root, *args, status=2), "different missions")
-    write(root / "b", record(frames=300, segment=2))
+    write(root / "b", record(other, frames=300, segment=2))
     check("ZERO 0x100" in cli(root, *args), "same mission")
+    for folder in ("a2", "b2"):
+        write(root / folder, record(other, phase="boot", content=-1, mission=-1, presentThread=-1))
+        write(root / folder, record(other, segment=2))
+    args = ("zero", "--a", root / "a2", "--b", root / "b2", "--function", "0x100")
+    # Calls in A outside the shared mission are no evidence.
+    write(root / "a2", record(row(), segment=3, mission=13))
+    check("次数为 0" in cli(root, *args, status=2), "other mission")
+    write(root / "a2", record(row(), phase="boot", content=-1, mission=-1))
+    check("次数为 0" in cli(root, *args, "--phase", "all", status=2), "boot")
+    write(root / "a2", record(row(), segment=2))
+    check("ZERO 0x100" in cli(root, *args), "complete session")
+    write(root / "b2", record(row(0x210, method="CreateDeferredContext", kind="device"), phase="boot",
+                              content=-1, mission=-1))
+    check("延迟上下文" in cli(root, *args, status=2), "deferred context at boot")
+    write(root / "b2", record(other, phase="boot", content=-1, mission=-1))
+    write(root / "b2", record(other, segment=4))
+    check("缺少段 3" in cli(root, *args, status=2), "lost file")
 
 
 def invalid(root):
@@ -230,7 +283,7 @@ def invalid(root):
     missing = root / "missing"
     cli(root, "selfcheck", "--index", missing, status=2)
     check(not missing.exists(), "index must be read-only")
-    check("1 / 119" in cli(root, "selfcheck", status=1), "synthetic selfcheck")
+    check("2 / 119" in cli(root, "selfcheck", status=1), "synthetic selfcheck")
 
 
 def main():

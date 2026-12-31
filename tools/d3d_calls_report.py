@@ -96,14 +96,16 @@ def validate(data, match):
     require(data["phase"] in ("mission", "boot", "menu"), "phase")
     for key in ("mission", "content"):
         if data["phase"] == "mission":
-            number(data[key], key)
+            number(data[key], key, -1)
         else:
             number(data[key], key, -1, -1)
     require(type(data["final"]) is bool, "final")
     seconds = data["seconds"]
     require(type(seconds) in (int, float) and 0 <= seconds and math.isfinite(seconds), "seconds")
-    for key in ("frames", "sampleInterval", "tscHz", "emptyTicks", "presentThread"):
+    for key in ("frames", "sampleInterval", "tscHz", "emptyTicks"):
         number(data[key], key)
+    # No present was seen yet, or its thread found no free table.
+    number(data["presentThread"], "presentThread", -1)
     number(data["mode"], "mode", 1, 2)
     timing = data["mode"] == 2
     require(data["tscHz"] > 0 if timing else data["tscHz"] == data["emptyTicks"] == 0, "tscHz/emptyTicks")
@@ -181,7 +183,7 @@ def files(path):
             yield read_segment(stream, path.name, path.name)
 
 
-def segments(paths, args):
+def segments(paths):
     selected = {}
     for path in paths:
         try:
@@ -194,9 +196,28 @@ def segments(paths, args):
             raise ValueError(f"{path}：{exc}") from exc
     if not selected:
         raise ValueError("未找到记录文件")
-    return [data for data in selected.values()
-            if (args.phase == "all" or args.phase == data["phase"])
-            and (args.mission is None or args.mission == data["mission"])]
+    return list(selected.values())
+
+
+def chosen(data, args):
+    return [d for d in data if (args.phase == "all" or args.phase == d["phase"])
+            and (args.mission is None or args.mission == d["mission"])]
+
+
+def session_gaps(data):
+    """What the session's files leave open, whatever the filters keep."""
+    reasons = set()
+    present = defaultdict(set)
+    for segment in data:
+        present[segment["session"]].add(segment["segment"])
+        # The context is usually created at boot, but hides calls in every later segment.
+        if any(row[2].startswith("CreateDeferredContext") and row[7] for row in segment["rows"]):
+            reasons.add("创建过延迟上下文，其调用没有记录")
+    for numbers in present.values():
+        missing = sorted(set(range(1, max(numbers) + 1)) - numbers)
+        if missing:
+            reasons.add("缺少段 " + ", ".join(map(str, missing)))
+    return reasons
 
 
 MEMORY_CALL = re.compile(r"qword ptr \[(?:r(?:[abcd]x|[sb]p|[sd]i|[89]|1[0-5]))(?: \+ (0x[\da-f]+|\d+))?\]")
@@ -233,9 +254,11 @@ class Origin:
     wrapper: int | str | None = None
     via: int | str | None = None
     flag: str = ""
+    outer: int | None = None  # the wrapper the caller entered, when another one made the call
+    hidden: frozenset = frozenset()  # functions that may lie between them and left no address
 
     def roles(self):
-        return self.function, self.wrapper, self.via
+        return self.function, self.wrapper, self.via, self.outer
 
 
 class Index:
@@ -249,7 +272,12 @@ class Index:
         self.labels = {int(row["rva"], 16): row["label"]
                        for row in table(root, "functions.tsv", {"rva", "label"})}
         require(self.ranges and self.labels, "EDF.dll 索引为空")
+        self.owned = defaultdict(list)
+        for begin, end, owner in self.ranges:
+            self.owned[owner].append((begin, end))
         self.before = lru_cache(maxsize=65536)(self.before)
+        self.exits = lru_cache(maxsize=65536)(self.exits)
+        self.chain = lru_cache(maxsize=65536)(self.chain)
 
     def owner(self, ret):
         pos = bisect_right(self.begins, ret - 1) - 1
@@ -264,6 +292,48 @@ class Index:
         """, (EDF, ret - 8, ret, ret)).fetchone()
         return row[1].lower() if row and row[0].lower() == "call" else ""
 
+    def exits(self, function):
+        """Functions entered without leaving a recorded address, and displacements of indirect tail jumps."""
+        parts = self.owned.get(function)
+        if not parts:
+            # Frameless thunks have no unwind range.
+            pos = bisect_right(self.begins, function)
+            parts = [(function, self.begins[pos] if pos < len(self.begins) else function + 0x1000)]
+        direct, indirect = set(), set()
+        for begin, end in parts:
+            for mnemonic, operands in self.db.execute("""
+                SELECT mnemonic, operands FROM instruction WHERE module=? AND rva>=? AND rva<? ORDER BY rva
+            """, (EDF, begin, end)):
+                operands = operands.lower()
+                jump = mnemonic.startswith("j")
+                # The recorder skips return addresses inside the wrappers, so their calls count too.
+                if (jump or mnemonic == "call" and wrapper(function)) and DIRECT_CALL.fullmatch(operands):
+                    target = int(operands, 16)
+                    if not any(low <= target < high for low, high in parts):
+                        direct.add(target)
+                elif mnemonic == "jmp" and displacement(operands) is not None:
+                    indirect.add(displacement(operands))
+                if function not in self.owned and mnemonic in ("jmp", "ret", "int3"):
+                    break
+        return direct, indirect
+
+    def chain(self, first, last, slot):
+        """Other functions on the ways from first to the wrapper last, or to a D3D tail jump. None: no way."""
+        edges, pending = {}, [first]
+        while pending:
+            function = pending.pop()
+            if function not in edges:
+                edges[function] = self.exits(function)[0]
+                pending.extend(edges[function])
+        found = {f for f in edges if (f == last if last is not None else 8 * slot in self.exits(f)[1])}
+        if not found:
+            return None
+        while True:
+            more = {f for f in edges if f not in found and edges[f] & found}
+            if not more:
+                return frozenset(found - {first, last})
+            found |= more
+
     def attribute(self, site, caller_module, caller, slot):
         enclosure = None
         ret = site
@@ -273,14 +343,22 @@ class Index:
                 return Origin(EDF, enclosure, enclosure, flag="unresolved")
             if caller_module != EDF:
                 return Origin(caller_module, caller, enclosure)
+            if wrapper(caller):
+                # The recorder gave up inside the wrappers: the real caller is unknown.
+                return Origin(EDF, enclosure, enclosure, flag="unresolved")
             ret = caller
         owner = self.owner(ret)
         operand = self.before(ret)
         if DIRECT_CALL.fullmatch(operand):
             target = int(operand, 16)
-            if wrapper(target):
-                return Origin(EDF, owner, enclosure if enclosure is not None else target)
-            return Origin(EDF, target, enclosure, owner)
+            hidden = self.chain(target, enclosure, slot)
+            flag = "indirect" if hidden is None else ""
+            hidden = hidden or frozenset()
+            if not wrapper(target):
+                return Origin(EDF, target, enclosure, owner, flag, hidden=hidden)
+            if enclosure is None or enclosure == target:
+                return Origin(EDF, owner, target, flag=flag, hidden=hidden)
+            return Origin(EDF, owner, enclosure, flag=flag, outer=target, hidden=hidden)
         if enclosure is None and displacement(operand) == 8 * slot:
             return Origin(EDF, owner)
         return Origin(EDF, owner, enclosure, flag="indirect")
@@ -396,13 +474,18 @@ class Summary:
         self.modules = defaultdict(Stats)
         self.functions = defaultdict(Stats)
         self.roles = defaultdict(Counter)
+        self.task_roles = defaultdict(Counter)
+        self.hidden = set()
+        self.foreign = set()
         self.outside = defaultdict(set)
         self.deferred = 0
         surface = surface_methods()
         for segment in data:
             self.health(segment)
+            task = None
             if segment["phase"] == "mission":
-                self.tasks[segment["content"], segment["mission"]] += segment["frames"]
+                task = segment["content"], segment["mission"]
+                self.tasks[task] += segment["frames"]
             for row in segment["rows"]:
                 if not row[7]:
                     continue
@@ -411,10 +494,16 @@ class Summary:
                 for role in set(who.roles()):
                     if isinstance(role, int):
                         self.roles[role][method] += row[7]
+                        self.task_roles[task][role] += row[7]
                     elif who.module == EDF and isinstance(role, str) and role.startswith("?"):
                         self.uncertain.add("未知 owner")
                 if who.flag:
                     self.uncertain.add(who.flag)
+                self.hidden |= who.hidden
+                if who.module != EDF:
+                    self.foreign.add((who.wrapper, SLOTS[row[1], row[2]]))
+                if who.module == "anonymous":
+                    self.uncertain.add("未知模块")
                 key = who.module, who.function
                 stats = self.functions[key]
                 stats.add(row, segment["tscHz"])
@@ -423,6 +512,8 @@ class Summary:
                     stats.marks.add(who.flag)
                 if who.wrapper is not None:
                     stats.marks.add(f"封装={addr(who.wrapper)}")
+                if who.outer is not None:
+                    stats.marks.add(f"外层封装={addr(who.outer)}")
                 if who.via is not None:
                     stats.marks.add(f"via={addr(who.via)}")
                 if who.module in (EDF, PLUGIN) and (row[1], row[2]) not in surface:
@@ -575,27 +666,38 @@ def compare(args, index, a, b, comparable):
         print(f"**{side}** {escape(', '.join(names)) or '无'}\n")
 
 
-def zero(targets, a, b):
+def zero(targets, index, a, b, gaps):
     reasons = []
-    if b.problems:
-        reasons.append("B 不完整 " + ", ".join(sorted(b.problems)))
+    for name, group, gap in zip("AB", (a, b), gaps):
+        problems = sorted(group.problems | gap)
+        if problems:
+            reasons.append(f"{name} 不完整 " + ", ".join(problems))
     if b.uncertain:
         reasons.append("B 有 " + ", ".join(sorted(b.uncertain)) + " 行可能掩盖调用")
-    common = a.tasks.keys() & b.tasks.keys()
+    if b.frames and not b.functions:
+        reasons.append("B 没有任何调用")
+    common = {task for task in a.tasks.keys() & b.tasks.keys() if min(task) >= 0}
+    # A function that only ran in A's other missions proves nothing about B.
+    enough = {task for task in common if b.tasks[task] >= 600}
     if not common:
         reasons.append("任务不重合")
-    elif max(b.tasks[key] for key in common) < 600:
+    elif not enough:
         reasons.append("B 同一重合任务不足 600 帧")
     status = 0
     for target in targets:
-        before = sum(a.roles[target].values())
+        before = sum(a.task_roles[task][target] for task in enough)
         after = b.roles[target]
         if after:
             methods = ", ".join(f"{method} {n}" for method, n in after.most_common())
-            print(f"仍有调用 {addr(target)} A={before} B={sum(after.values())} {methods}")
+            print(f"仍有调用 {addr(target)} A={sum(a.roles[target].values())} B={sum(after.values())} {methods}")
             status = max(status, 1)
-        elif reasons or not before:
-            why = reasons + ([] if before else ["A 中次数为 0"])
+            continue
+        why = list(reasons)
+        if not before:
+            why.append("A 的同一任务中次数为 0")
+        if target in b.hidden or any(index.chain(target, *call) is not None for call in b.foreign):
+            why.append("B 有调用可能经过该函数而没留下地址")
+        if why:
             print(f"无法判断 {addr(target)} " + "；".join(why))
             status = 2
         else:
@@ -608,12 +710,13 @@ def run(args, index):
     if args.command == "zero":
         values = args.function.split(",")
         require(all(re.fullmatch(r"0[xX][0-9a-fA-F]{1,8}", v) for v in values), "--function")
-        a, b = (Summary(segments(paths, args), index, symbols) for paths in (args.a, args.b))
-        return zero([int(v, 16) for v in values], a, b)
+        data = [segments(paths) for paths in (args.a, args.b)]
+        a, b = (Summary(chosen(d, args), index, symbols) for d in data)
+        return zero([int(v, 16) for v in values], index, a, b, [session_gaps(d) for d in data])
 
     require(args.top > 0, "--top")
     inputs = [("", args.files)] if args.command == "report" else [("A ", args.a), ("B ", args.b)]
-    groups = [(prefix, Summary(segments(paths, args), index, symbols)) for prefix, paths in inputs]
+    groups = [(prefix, Summary(chosen(segments(paths), args), index, symbols)) for prefix, paths in inputs]
     comparable = len(groups) == 1 or (groups[0][1].modes == groups[1][1].modes and len(groups[0][1].modes) == 1)
     problems = [prefix + problem for prefix, group in groups for problem in sorted(group.problems)]
     if problems:
