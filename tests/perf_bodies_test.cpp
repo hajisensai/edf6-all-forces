@@ -322,6 +322,31 @@ void CheckWatch() {
     CHECK(take(40)==Shot::begin);
 }
 
+void CheckWatchGaps() {
+    Watch watch{};
+    double now=0.;
+    const auto step=[&](double ms,double elapsed=10.) { now+=elapsed;return watch.Take(ms,now); };
+    for(unsigned i=0;i<400;++i)CHECK(step(3)==Shot::none);
+    CHECK(step(9.5,5001)==Shot::none && watch.Baseline()==-1.);
+    CHECK(step(9.5)==Shot::none && step(9.5)==Shot::none);
+    for(unsigned i=3;i<59;++i)CHECK(step(3)==Shot::none);
+    CHECK(watch.Baseline()==-1.);
+    CHECK(step(3)==Shot::none && watch.Baseline()==3.);
+    CHECK(step(9.5,5000)==Shot::none && watch.Baseline()==3.);
+    CHECK(step(40,5001)==Shot::none && watch.Baseline()==-1.);
+    CHECK(step(40)==Shot::none);
+    CHECK(step(40,5001)==Shot::none); // no ring, two stale absolute highs
+    CHECK(step(40)==Shot::none && step(40)==Shot::begin);
+    for(unsigned n=1;n<=12;++n) {
+        CHECK(step(40,5001)==Shot::hold);
+        for(unsigned i=0;i<29;++i)CHECK(step(3)==Shot::none);
+        CHECK(step(3)==Shot::end);
+        for(unsigned i=0;i<60;++i)CHECK(step(3)==Shot::none);
+        CHECK(step(40,5001)==Shot::none && step(40)==Shot::none);
+        CHECK(step(40)==(n==12 ? Shot::none : Shot::begin));
+    }
+}
+
 void CheckGroups() {
     Body boxes[65]{};
     for(unsigned i=0;i<65;++i) {
@@ -510,6 +535,7 @@ int main() {
     CheckSweep();
     CheckLimits();
     CheckWatch();
+    CheckWatchGaps();
     CheckGroups();
     CheckCaches();
     CheckRead();

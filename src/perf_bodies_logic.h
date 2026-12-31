@@ -195,8 +195,7 @@ struct Watch {
             const bool quiet=ms<40. && (ms<=8. || (base>=0. && ms<=2.*base));
             low=quiet ? low+1 : 0;
             if(low==30) {
-                high=low=used=next=pending=0;
-                base=-1.;
+                ClearWindow();
                 return Shot::end;
             }
             if(holds<4 && nowMs-last>=5000.) {
@@ -207,12 +206,16 @@ struct Watch {
             return Shot::none;
         }
         if(taken==12)return Shot::none;
+        // Candidates never enter the ring. Check its newest timestamp before
+        // testing the threshold, and expire isolated absolute highs even if empty.
+        if((used && nowMs-samples[(next+511)%512].time>5000.) || (high && nowMs-last>5000.))
+            ClearWindow();
         // Exclude even the candidate steps so a long event cannot raise its own threshold.
         if(ms>=40. || (base>=0. && ms>8. && ms>3.*base)) {
+            last=nowMs;
             if(++high<3)return Shot::none;
             ++taken;
             holds=0;
-            last=nowMs;
             return Shot::begin;
         }
         high=0;
@@ -228,6 +231,10 @@ private:
     unsigned high=0,low=0,holds=0,taken=0,used=0,next=0,pending=0;
     double base=-1.,last=0.;
 
+    void ClearWindow() noexcept {
+        high=low=used=next=pending=0;
+        base=-1.;
+    }
     void Record(double ms,double nowMs) noexcept {
         samples[next]={ms,nowMs};
         next=(next+1)%512;
