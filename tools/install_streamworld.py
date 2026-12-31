@@ -47,6 +47,28 @@ def _backup(name: str, rel: str) -> str:
     return f'{ROOT}/ORIGINAL/{name}/{rel}'
 
 
+def receipt_files(mods: Path, name: str) -> dict:
+    receipt = mods / _record(name)
+    return json.loads(receipt.read_bytes())['files'] if receipt.is_file() else {}
+
+
+def pre_stream(maps, mods: Path, name: str, ext: str, prior: dict) -> tuple[bytes | None, bool]:
+    """(the map file as it was before this step wrote over it, whether that is the game's own file)."""
+    rel = f'MAP/{name}.{ext}'
+    row = prior.get(rel)
+    if not row:
+        return maps.read(f'{name}.{ext}'), False
+    if row['owner'] == OWNER:
+        return maps.read_stock(f'{name}.{ext}'), True
+    # A lost journal write can leave only the receipt after an undo attempt.
+    # In this state no target was replaced.
+    old = mods / _backup(name, rel)
+    data = (old if old.is_file() else mods / rel).read_bytes()
+    if sha256(data) != row['before']:
+        raise ValueError(f'{name}: original {ext} checksum mismatch')
+    return data, False
+
+
 def _encode(data: dict) -> bytes:
     return (json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode('utf8')
 
@@ -301,29 +323,12 @@ class Context:
     def _source(self, name: str) -> dict[str, bytes | None]:
         if name not in self._names:
             raise ValueError(f'Not an extendable map: {name}')
-        receipt = self.mods / _record(name)
-        prior = json.loads(receipt.read_bytes())['files'] if receipt.is_file() else {}
+        prior = receipt_files(self.mods, name)
         source = {}
         for ext in ('MAC', 'MAD', 'DESTRUCT'):
-            leaf = f'{name}.{ext}'
-            rel = 'MAP/' + leaf
-            row = prior.get(rel)
-            if row:
-                # A repeated prepare always starts from the same base, even
-                # when the installed MAC/MAD already contain streaming slots.
-                if row['owner'] == OWNER:
-                    data = self.maps.read_stock(leaf)
-                else:
-                    # A lost journal write can leave only the receipt after
-                    # an undo attempt. In this state no target was replaced.
-                    old = self.mods / _backup(name, rel)
-                    data = (old if old.is_file() else self.mods / rel).read_bytes()
-                    if sha256(data) != row['before']:
-                        raise ValueError(f'{name}: original {ext} checksum mismatch')
-            else:
-                data = self.maps.read(leaf)
+            data, _ = pre_stream(self.maps, self.mods, name, ext, prior)
             if ext != 'DESTRUCT' and not data:
-                raise ValueError(f'Missing {leaf}')
+                raise ValueError(f'Missing {name}.{ext}')
             source[ext] = data
         if name == STEEL:
             # Invalidate both staged and already installed overlays whenever
