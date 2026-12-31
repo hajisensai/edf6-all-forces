@@ -4,29 +4,101 @@ import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import sys
 
 
 @dataclass
-class Burst:
+class Snapshot:
     time: str
     data: dict
     owners: list = field(default_factory=list)
     pairs: list = field(default_factory=list)
+    caches: list = field(default_factory=list)
 
     def show(self):
         d = self.data
         total = int(d['overlaps'])
         same = sum(int(o['self']) for o in self.owners)
-        print(f"{self.time} begin={d['begin']} ms={d['ms']} build={d['build']} finish={d['finish']} "
+        print(f"{d['phase']} 步 {d['step']} {self.time} begin={d['begin']} ms={measured(d['ms'])} "
+              f"build={measured(d['build'])} finish={measured(d['finish'])} base={measured(d['base'])} "
+              f"postsolve={measured(d['postsolve'])} commands={measured(d['commands'])} "
+              f"caches={measured(d['caches'])} cluster={measured(d['cluster'])} "
               f"bodies={d['bodies']} overlaps={total} cut={d['cut']} self={same}/{total} ({ratio(same, total)})"
               + (" 已截断，比例仅计已扫描部分" if d['cut'] == '1' else ""))
         objects = [o for o in self.owners if o['class'] != 'remaining']
         for o in sorted(objects, key=lambda x: -int(x['overlaps']))[:3]:
             print(f"  对象 {o['class']}/{o['sgo']}#{o['ref']} dead={o['dead']} bodies={o['bodies']} "
-                  f"active={o['active']} quality={o['quality']} overlaps={o['overlaps']} self={o['self']} xyz={o['xyz']}")
+                  f"active={o['active']} quality={o['quality']} kinds={o['kinds']} layers={o['layers']} "
+                  f"seen_steps={measured(o['seen_steps'])} form={measured(o['form'])} "
+                  f"overlaps={o['overlaps']} self={o['self']} xyz={o['xyz']}")
         for p in sorted(self.pairs, key=lambda x: -int(x['overlaps']))[:3]:
-            print(f"  配对 {p['a']} + {p['b']} overlaps={p['overlaps']}")
+            print(f"  配对 {p['a']} + {p['b']} overlaps={p['overlaps']} layers={p['layers']} "
+                  f"box_depth={measured(p['box_depth'])}")
+        if int(d['caches']) >= 0:
+            owners = {f"{o['class']}/{o['sgo']}#{o['ref']}": o for o in objects}
+            depths = {pair_key(p): p['box_depth'] for p in self.pairs}
+            for p in self.caches[:8]:
+                sides = [owners.get(p[key], {}) for key in ('a', 'b')]
+                ages = '/'.join(measured(o.get('seen_steps', '-1')) for o in sides)
+                forms = '/'.join(measured(o.get('form', '-1')) for o in sides)
+                print(f"  缓存 {p['a']} + {p['b']} caches={measured(p['caches'])} layers={p['layers']} "
+                      f"box_depth={measured(depths.get(pair_key(p), '-1'))} seen_steps={ages} form={forms}")
+
+    def totals(self):
+        counts = Counter()
+        for row in self.caches:
+            if int(row['caches']) >= 0:
+                counts[pair_key(row, merge=True)] += int(row['caches'])
+        return counts
+
+
+def measured(value):
+    return '未测' if float(value) == -1 else value
+
+
+def pair_key(row, merge=False):
+    labels = (row['a'], row['b'])
+    if merge:
+        labels = (label.rsplit('#', 1)[0] for label in labels)
+    return tuple(sorted(labels))
+
+
+def clock_ms(prefix):
+    stamp = re.search(r'\[(\d\d):(\d\d):(\d\d)\.(\d{3})\]', prefix)
+    if stamp:
+        h, m, s, ms = map(int, stamp.groups())
+        return ((h * 60 + m) * 60 + s) * 1000 + ms
+    return None
+
+
+def show_burst(number, shots):
+    first, last = shots[0], shots[-1]
+    complete = first.data['phase'] == 'begin' and last.data['phase'] == 'end'
+    if complete:
+        start, end = clock_ms(first.time), clock_ms(last.time)
+        duration = '未测' if None in (start, end) else f'{(end - start) % 86400000 / 1000:.3f} 秒'
+        steps = int(last.data['step']) - int(first.data['step'])
+        summary = f'时长 {duration}，相隔 {steps} 步'
+    else:
+        summary = '没拍到结束' if last.data['phase'] != 'end' else '没拍到开始'
+    print(f'暴涨 {number}（{summary}）')
+    for shot in shots:
+        shot.show()
+    if not complete:
+        return
+    candidates = [s for s in (shots[1:-1] or [first]) if int(s.data['caches']) >= 0]
+    if not candidates or int(last.data['caches']) < 0:
+        print('缓存差未测')
+        return
+    peak = max(candidates, key=lambda s: int(s.data['caches']))
+    delta = peak.totals()
+    delta.subtract(last.totals())
+    change = int(peak.data['caches']) - int(last.data['caches'])
+    print(f"缓存总差 {change:+d}（{peak.data['phase']} 步 {peak.data['step']} 减 end 步 {last.data['step']}）")
+    print('  类和 SGO 合并后按差值取前 8 对，仅比较已列出的缓存数，未上榜部分未知。')
+    for (a, b), count in delta.most_common(8):
+        print(f'  {a} + {b} 缓存差 {count:+d}')
 
 
 def ratio(n, d):
@@ -47,6 +119,8 @@ def report(lines):
     sums, peaks = Counter(), Counter()
     classes = defaultdict(Counter)
     bursts = []
+    refused = False
+    shot = None
     samples = 0
     for line in lines:
         prefix, marker, text = line.partition('PERF ')
@@ -56,12 +130,19 @@ def report(lines):
         tag = words.pop(0) if words and '=' not in words[0] else ''
         row = dict(word.split('=', 1) for word in words if '=' in word)
         if kind == 'BURST':
-            if not tag:
-                bursts.append(Burst(prefix.strip(), row))
-            elif tag == 'OWNER' and bursts:
-                bursts[-1].owners.append(row)
-            elif tag == 'PAIR' and bursts:
-                bursts[-1].pairs.append(row)
+            if tag == 'CACHES' and 'refused' in words:
+                refused = True
+            elif not tag:
+                shot = Snapshot(prefix.strip(), row)
+                if row['phase'] == 'begin' or not bursts or bursts[-1][-1].data['phase'] == 'end':
+                    bursts.append([])
+                bursts[-1].append(shot)
+            elif tag == 'OWNER' and shot:
+                shot.owners.append(row)
+            elif tag == 'PAIR' and shot:
+                shot.pairs.append(row)
+            elif tag == 'CACHE' and shot:
+                shot.caches.append(row)
         elif tag == 'FAULT':
             print('PERF BODIES FAULT，进程已停用刚体普查。', file=sys.stderr)
         elif tag == 'OWNER' and samples:
@@ -93,9 +174,17 @@ def report(lines):
     for (cls, sgo), stats in sorted(classes.items(), key=lambda item: (-item[1]['active'], item[0]))[:12]:
         print(f"  {cls}/{sgo} active={stats['active']} peak={stats['peak']} "
               f"bodies={stats['bodies']} still={stats['still']}")
-    print(f'暴涨快照（{len(bursts)} 次，包围盒重叠）')
-    for burst in bursts:
-        burst.show()
+    print(f'暴涨快照（{sum(map(len, bursts))} 次，共 {len(bursts)} 组）')
+    print('caches 是包围盒相交并进入窄相的活跃刚体对，不能证明实际接触。commands 是事件命令条数，未按接触去重。')
+    print('box_depth 仅表示包围盒重叠深度，cluster 是活跃动态盒的最大重叠连通块，截断时为下限。')
+    print('seen_steps 从普查首次看见刚体起算，可能晚一个普查间隔。form=4 表示变形中。')
+    if refused:
+        print('PERF BURST CACHES refused，缓存自检失败，本局缓存字段作废。')
+    for number, shots in enumerate(bursts, 1):
+        if refused:
+            for snapshot in shots:
+                snapshot.data['caches'] = '-1'
+        show_burst(number, shots)
     return 0
 
 

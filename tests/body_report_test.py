@@ -9,21 +9,28 @@ LOG = """[16:55:14.000] PERF BODIES total=20 broad=18 fixed=3 key=3 moving=12 ac
 PERF BODIES QUALITY q0=2 q15=8
 PERF BODIES OWNER class=Tank sgo=A bodies=7 active=4 still=3
 PERF BODIES OWNER class=Soldier sgo=B bodies=9 active=6 still=4
-[16:55:19.123] PERF BURST begin=12345 ms=150.0 build=30.0 finish=107.0 bodies=18 overlaps=20 cut=1
-PERF BURST OWNER class=Map sgo=- ref=00000000 dead=0 bodies=2 active=0 quality=0 overlaps=1 self=0 xyz=0,0,0
-PERF BURST OWNER class=Tank sgo=A ref=12345678 dead=0 bodies=5 active=4 quality=1 overlaps=10 self=3 xyz=1,2,3
-PERF BURST OWNER class=Soldier sgo=B ref=12345679 dead=1 bodies=4 active=2 quality=2 overlaps=5 self=0 xyz=4,5,6
-PERF BURST OWNER class=Tank sgo=C ref=1234567A dead=0 bodies=3 active=2 quality=0 overlaps=3 self=1 xyz=4,0,3
-PERF BURST OWNER class=remaining sgo=- ref=00000000 dead=0 bodies=4 active=1 quality=0 overlaps=15 self=2 xyz=0,0,0
-PERF BURST PAIR a=Map b=A overlaps=1
-PERF BURST PAIR a=A b=B overlaps=4
-PERF BURST PAIR a=A b=C overlaps=2
-PERF BURST PAIR a=B b=D overlaps=3
+[16:55:19.123] PERF BURST phase=begin begin=12345 step=30 ms=150.0 base=3.0 build=30.0 finish=107.0 postsolve=34.12 commands=12 caches=10 bodies=18 overlaps=20 cluster=9 cut=1
+PERF BURST OWNER class=Map sgo=- ref=00000000 dead=0 bodies=2 active=0 quality=0 kinds=2/0/0 layers=00000001 seen_steps=10 form=-1 overlaps=1 self=0 xyz=0,0,0
+PERF BURST OWNER class=Tank sgo=A ref=12345678 dead=0 bodies=5 active=4 quality=1 kinds=0/5/0 layers=00020000 seen_steps=0 form=4 overlaps=10 self=3 xyz=1,2,3
+PERF BURST OWNER class=Soldier sgo=B ref=12345679 dead=1 bodies=4 active=2 quality=2 kinds=0/0/4 layers=000001C0 seen_steps=-1 form=-1 overlaps=5 self=0 xyz=4,5,6
+PERF BURST OWNER class=Tank sgo=C ref=1234567A dead=0 bodies=3 active=2 quality=0 kinds=0/0/3 layers=00000001 seen_steps=3 form=-1 overlaps=3 self=1 xyz=4,0,3
+PERF BURST OWNER class=remaining sgo=- ref=00000000 dead=0 bodies=4 active=1 quality=0 kinds=0/0/4 layers=00000001 seen_steps=11 form=-1 overlaps=15 self=2 xyz=0,0,0
+PERF BURST PAIR a=Map b=A layers=00000001/00020000 overlaps=1 box_depth=0.50
+PERF BURST PAIR a=A b=B layers=00020000/000001C0 overlaps=4 box_depth=2.50
+PERF BURST PAIR a=A b=C layers=00020000/00000001 overlaps=2 box_depth=1.50
+PERF BURST PAIR a=B b=D layers=00000001/00000080 overlaps=3 box_depth=1.25
+PERF BURST CACHE a=Tank/A#12345678 b=Soldier/B#12345679 layers=00020000/000001C0 caches=10
 PERF BODIES total=30 broad=24 fixed=4 key=4 moving=16 active=0/1/15 still=0/0/2 reach=2/8/4/1 stillreach=0/1/1/0 census_ms=1.250
 PERF BODIES QUALITY q15=15
 PERF BODIES OWNER class=Tank sgo=A bodies=10 active=8 still=2
 PERF BODIES OWNER class=Tank sgo=C bodies=8 active=7 still=0
-[16:55:25.000] PERF BURST begin=456 ms=45.0 build=10.0 finish=35.0 bodies=24 overlaps=0 cut=0
+[16:55:25.000] PERF BURST phase=end begin=456 step=80 ms=3.0 base=3.0 build=1.0 finish=2.0 postsolve=0.15 commands=0 caches=5 bodies=24 overlaps=0 cluster=0 cut=0
+PERF BURST CACHE a=Soldier/B#00000001 b=Tank/A#00000002 layers=00000040/00020000 caches=5
+"""
+HOLD = """[16:55:24.125] PERF BURST phase=hold begin=337 step=60 ms=151.0 base=3.0 build=32.0 finish=104.0 postsolve=40.22 commands=15 caches=24 bodies=24 overlaps=15 cluster=11 cut=0
+PERF BURST CACHE a=Tank/A#12345678 b=Soldier/B#12345679 layers=00020000/000001C0 caches=12
+PERF BURST CACHE a=Soldier/B#12345677 b=Tank/A#12345676 layers=00000080/00020000 caches=8
+PERF BURST CACHE a=Tank/C#12345675 b=Tank/C#12345675 layers=00000040/00000080 caches=4
 """
 
 checks = 0
@@ -62,6 +69,46 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     check(output.count('  对象 ') == 3 and 'remaining' not in output, output)
     check(output.count('  配对 ') == 3 and '配对 Map' not in output, output)
     check(output.index('配对 A + B') < output.index('配对 B + D') < output.index('配对 A + C'), output)
+    check('暴涨 1（时长 5.877 秒，相隔 50 步）' in output, output)
+    check('缓存总差 +5（begin 步 30 减 end 步 80）' in output, output)
+    check('postsolve=34.12 commands=12 caches=10 cluster=9' in output, output)
+    check('layers=00020000/000001C0 box_depth=2.50' in output, output)
+    check('seen_steps=0/未测 form=4/未测' in output, output)
+    check('commands=0' in output and 'form=-1' not in output, output)
+    before, after = LOG.split('[16:55:25.000]')
+    full = before + HOLD + '[16:55:25.000]' + after
+    result = run(log, full)
+    check(result.returncode == 0, result.stderr)
+    output = result.stdout
+    check('暴涨快照（3 次，共 1 组）' in output, output)
+    check('缓存总差 +19（hold 步 60 减 end 步 80）' in output, output)
+    check(output.index('Soldier/B + Tank/A 缓存差 +15') < output.index('Tank/C + Tank/C 缓存差 +4'), output)
+    check('postsolve=40.22 commands=15 caches=24 cluster=11' in output, output)
+    later = HOLD.replace('16:55:24.125', '16:55:29.125').replace('step=60', 'step=70').replace('caches=24', 'caches=22').replace('caches=12', 'caches=10')
+    result = run(log, before + HOLD + later + '[16:55:30.000]' + after)
+    check(result.returncode == 0 and '缓存总差 +19（hold 步 60 减 end 步 80）' in result.stdout, result)
+    linked = LOG.replace('a=A b=B', 'a=Soldier/B#12345679 b=Tank/A#12345678')
+    result = run(log, linked)
+    check('box_depth=2.50 seen_steps=0/未测 form=4/未测' in result.stdout, result.stdout)
+    result = run(log, LOG.replace('caches=5', 'caches=15'))
+    check('Soldier/B + Tank/A 缓存差 -5' in result.stdout, result.stdout)
+    result = run(log, before + HOLD + LOG)
+    check(result.returncode == 0, result.stderr)
+    check('暴涨 1（没拍到结束）' in result.stdout and '暴涨 2（时长' in result.stdout, result.stdout)
+    check(result.stdout.count('缓存总差') == 1, result.stdout)
+    result = run(log, before + HOLD)
+    check(result.returncode == 0 and '没拍到结束' in result.stdout and '缓存总差' not in result.stdout, result)
+    result = run(log, LOG.replace('commands=12', 'commands=-1').replace('postsolve=34.12', 'postsolve=-1.00')
+                 .replace('base=3.0', 'base=-1.0').replace('caches=5', 'caches=-1'))
+    check(result.returncode == 0, result.stderr)
+    check('base=未测 postsolve=未测 commands=未测' in result.stdout, result.stdout)
+    check('caches=未测' in result.stdout and '缓存差未测' in result.stdout and '缓存总差' not in result.stdout, result.stdout)
+    result = run(log, full + 'PERF BURST CACHES refused total=43 walked=20 strangers=0\n')
+    check(result.returncode == 0 and '缓存字段作废' in result.stdout, result)
+    check(result.stdout.count('caches=未测') == 3 and '缓存总差' not in result.stdout, result.stdout)
+    check('postsolve=40.22 commands=15' in result.stdout, result.stdout)
+    result = run(log, LOG.replace('16:55:19.123', '23:59:59.800').replace('16:55:25.000', '00:00:01.300'))
+    check('时长 1.500 秒' in result.stdout, result.stdout)
     empty = run(log, '')
     check(empty.returncode == 2, empty)
     check('没有 PERF BODIES' in empty.stderr, empty)
