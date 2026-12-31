@@ -201,6 +201,34 @@ int main() {
         }
     }
 
+    // The worm can pick up an already falling player or their vehicle. Time
+    // under its control must not count toward a recovery on release.
+    for(float lift:{0.5f,2.5f}) {
+        ug::Reset(st);
+        auto s=BaseSample(lift==0.5f?&objA:&objB,30000);
+        s.grounded=s.hasGroundBelow=true;s.pos[1]=3.0f;
+        ug::Step(st,s,lift);
+        s.grounded=s.hasGroundBelow=false;s.pos[1]=-8.0f;
+        s.hasSurfaceAbove=true;s.surfaceAboveY=2.0f;
+        s.ms+=100;
+        ug::Step(st,s,lift);
+        s.ms+=500;
+        Check(ug::Step(st,s,lift).action==ug::Action::none && st.underSince==30100,
+              "a half-second fall is pending before intake");
+        st.underSince=0; // UnderPlayer and UnderVehicle relinquish control.
+        s.ms+=8000;
+        Check(ug::Step(st,s,lift).action==ug::Action::none && st.underSince==s.ms &&
+              st.hasSafe && Near(st.safePos[1],3.0f),"release starts a new fall with the original safe point");
+        s.ms+=500;
+        Check(ug::Step(st,s,lift).action==ug::Action::none,"no recovery at 500 ms after release");
+        s.ms+=100;
+        const auto d=ug::Step(st,s,lift);
+        Check(d.action==ug::Action::toSurface && Near(d.target[1],s.surfaceAboveY+lift),
+              "a real fall still recovers at 600 ms after release");
+        s.ms+=100;
+        Check(ug::Step(st,s,lift).action==ug::Action::none,"only one recovery after release");
+    }
+
     std::printf("underground_recover_test: %d checks passed\n",checks);
     return 0;
 }
