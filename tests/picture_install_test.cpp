@@ -45,6 +45,9 @@ bool InstallSplit(Halves parts) noexcept {slots=parts;return true;}
 namespace picture {
 unsigned poseInstalls=0,poseResets=0;
 unsigned cameraInstalls=0,cameraResets=0;
+unsigned roundInstalls=0,roundResets=0;
+bool InstallRounds() noexcept {++roundInstalls;return cameraInstalls==1 && poseInstalls==1;}
+void ResetRounds() noexcept {++roundResets;}
 bool InstallCameras() noexcept {++cameraInstalls;return poseInstalls==1;}
 void ResetCameras() noexcept {++cameraResets;}
 bool InstallPoses() noexcept {++poseInstalls;return true;}
@@ -158,8 +161,14 @@ int main(int argc,char** argv) {
         Latch();
         Check(cameraInstalls==1 && Now().camera && slots.privateProjection && slots.privateProjection(),
               "private camera selected only after the pose listener");
+        config.snapshotRounds=1;
+        Latch();
+        Check(roundInstalls==1 && Now().rounds && Now().camera && Now().poses && Now().record,
+              "rounds are downstream of camera and pose publication");
         config.snapshotProbe=1;
         Latch();
+        Check(!Now().rounds && roundResets,"probe withdraws the private draw stage");
+        config.snapshotRounds=0;
         Check(!Now().poses && !PosesLatched() && poseResets && Now().record,"probe owns the only reader");
         Check(!Now().camera && !slots.privateProjection() && cameraResets,"probe closes the camera window");
         config.snapshotCamera=0;
