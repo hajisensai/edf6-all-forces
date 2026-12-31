@@ -79,6 +79,42 @@ int main() {
         Put<float>(seats[0],0x2C0,0);Put<float>(seats[0],0x2C4,0);
         ResetNpcPosts();
     };
+    // A map order is accepted before or after a crewed tank touches
+    // down. The original entry is north and the player's order south.
+    // Exercise both producers on subsequent frames, including a stock
+    // turret turn, with real path finding and driver input.
+    for(int phase=0;phase<3;++phase) {
+        const bool empty=phase==2;
+        restartRoute(450,0);d.started=false;d.born=fixtureMs;
+        d.plan.catalogId=static_cast<unsigned>(GroundStart()+(empty?1:0));
+        fallingHull=v;step();
+        check(!d.started && !d.delivered && !posts[0].active,"the paradrop owns the airborne tank");
+        if(phase) {
+            fallingHull=nullptr;Put<float>(v,kPosition+4,0);
+            for(int i=0;i<200 && At<float>(seats[0],0x2C4)==0;++i)step();
+            check(d.started && !d.delivered && posts[0].routeArrival>0 && At<float>(seats[0],0x2C4)<0,
+                  "without a map order the driver follows the original entry");
+        }
+        check(TankCommand(v,Command{Order::guard,{0,0,-24}}),"tank accepts the map's move");
+        if(!phase) {
+            step();check(!d.started && !posts[0].active,"the command waits for touchdown");
+            fallingHull=nullptr;Put<float>(v,kPosition+4,0);
+        }
+        for(int i=0;i<24;++i) {
+            fixtureMs+=16;Put<float>(seats[0],0x2C0,empty ? 0.0f : 0.7f);Put<float>(seats[0],0x2C4,0);
+            SupportDispatchTick();NpcPostInput(v);
+        }
+        if(empty)check(!d.delivered && posts[0].routeArrival>0 && At<float>(seats[0],0x2C4)<0,
+                       "empty delivery still has to bring the driver to the point");
+        else {
+            check(d.delivered && d.started && posts[0].at[2]==-24 && At<float>(seats[0],0x2C4)>0 &&
+                  !posts[0].routeArrival && !releases && NpcDriver(v),
+                  "the held map route supersedes entry without ejecting the crew");
+            check(TankCommand(v,Command{}),"release the ordered crewed tank");
+            step();check(!posts[0].commanded && posts[0].home[1]==0 && !posts[0].active,
+                         "release cannot restart the abandoned entry or seek the sky");
+        }
+    }
     restartRoute(0.65f,0);for(int i=0;i<50;++i)step();
     check(At<float>(seats[0],0x2C4)==0 && !d.navigation.length && !releases,
           "root outside the supported floor-step interval waits rather than inventing a COM offset");
