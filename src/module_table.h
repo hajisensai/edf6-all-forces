@@ -291,7 +291,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kRouteGuide,"route guide",kLoadOnly) \
     M(kGuidance,"guidance",kLoadOnly) \
     M(kSoldierMass,"soldier mass","the stock mass of each human's body by the body's id, written when the game makes the body: never another's") \
-    M(kStores,"stores",nullptr) \
+    M(kStores,"stores","weapon files by their resource nodes: a row counts only while its node says the same name, compared on every asking") \
     M(kEdf41Bike,"edf41 bike",kLoadOnly) \
     M(kVulcanRotor,"vulcan rotor",nullptr) \
     M(kSeatTurrets,"seat turrets",nullptr) \
@@ -711,7 +711,6 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kStockGauges,&Call<&ResetStockGauges>},
     {RP::kMissionState,Id::kRoomUi,&Call<&ResetRoomUi>},   // the room / HQ screen is gone: its menu and room sync go on the next screen frame
     {RP::kMissionState,Id::kPayload,&Call<&ResetPayload>},
-    {RP::kMissionState,Id::kStores,&Call<&ResetStores>},
     {RP::kMissionState,Id::kSeatSwitch,&Call<&ResetSeatSwitch>},
     {RP::kMissionState,Id::kVehiclerStart,&Call<&ResetVehiclerStart>},
     {RP::kMissionState,Id::kZwVehicleGear,&Call<&ResetZwVehicleGear>},
