@@ -15,7 +15,7 @@ inline std::uint16_t BodyMode(std::uint16_t authored,bool enabled) noexcept {
 // rest. 0x158D40 files each record's mesh in the group its descriptor's byte 0 names while 0x156E40 builds the records
 // (the record keeps only an index into that group, rec+0x118), and every later lookup, 0x1594E0 (the body hit 0x142E70,
 // the release 0x1432E0, the wreck pieces 0x1422C0, CrashModel 0x141AB0), picks the group from the byte as it reads
-// then. docs/building-collapse-re.md §1.1.
+// then. docs/re/building-collapse-re.md §1.1.
 // What the shared MAPO descriptor holds while one placement's Preload_Structure is built, and after:
 //  kRecords  0x157686..0x15797A: the records are partitioned (and their draw slots filed) in the body mode;
 //  kLayers   0x15797A..0x158797: 0x157B70 picks each body's collision layer from the byte (type 2/3: layer 20,

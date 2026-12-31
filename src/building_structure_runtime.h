@@ -1,6 +1,6 @@
 #pragma once
 // The hooks on the game's placed buildings (Structure): the parts of one with voxels given bodies of their own, its hits the voxels', and
-// one the stock fells going as the one body it was (docs/building-collapse-re.md, docs/plan-2026-12-22-voxel-buildings.md §14).
+// one the stock fells going as the one body it was (docs/re/building-collapse-re.md, docs/plan-2026-12-22-voxel-buildings.md §14).
 
 namespace crew {
 bool InstallBuildingStructure() noexcept;

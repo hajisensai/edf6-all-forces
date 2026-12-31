@@ -829,7 +829,7 @@ template<class Drawn,class Entry> std::uint64_t BrokenMask(std::uint32_t parts,s
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
 // left standing), or the template with the parts in `omit` left out (destroyed: every part, the `_gr` ground alone --
-// the stock end state, docs/streamworld-props.md §3), and the hp to write after the object is made (< 0: the def's).
+// the stock end state, docs/notes/streamworld-props.md §3), and the hp to write after the object is made (< 0: the def's).
 struct Build { bool none=false; std::uint64_t omit=0; float hp=-1.0f; bool destroyed=false; };
 inline Build BuildFor(const TemplateView& t,const State& s) noexcept {
     Build b;

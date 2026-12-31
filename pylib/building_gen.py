@@ -880,7 +880,7 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
     if far is None:
         for s, stem in stems.items():
             # one template part. No LOD: far away the far group stands in (the props runtime,
-            # docs/streamworld-buildings.md "部件")
+            # docs/notes/streamworld-buildings.md "部件")
             ps = building_hk.part_stem(stem)
             parts = model_parts(s)
             tris += sum(len(pt.tris) for pt in parts)
