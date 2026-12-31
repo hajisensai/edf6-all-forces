@@ -398,6 +398,14 @@ FirePeek WastedFirePeekFor(const void* self,const void* target,float speed,float
 int WastedFirePeek(const void* self,const void* target) noexcept { return WastedFirePeekFor(self,target,0.0f,0.0f).wasted; }
 void WastedFirePrime(const void* const*,int) noexcept {}
 std::uint64_t WastedFireVersion() noexcept { return wastedVersion; }
+// The parallel seat picks (unit_step.cpp), the fight's statistics and the distant units' rate: none on these fixtures.
+bool WastedFirePrimed() noexcept { return false; }
+bool SeatGuns(const unsigned char*,unsigned,seatpick::Guns&) noexcept { return false; }
+bool unitstep::Add(const unitstep::Batch&) noexcept { return false; }
+bool unitstep::Split() noexcept { return false; }
+bool unitstats::active=false;
+unitstats::Execution unitstats::execution{};
+void simlod::NoteFire(const void*) noexcept {}
 MiniDumpWriteDumpFn MiniDumpWriter() noexcept { return nullptr; }   // crash_dump.cpp: no dump from the fixtures
 int coaxCalls=0;   // payload.cpp NpcOwnWeaponsFire: called beside every crew aim (no coax or keyed weapons on these fixtures)
 bool NpcOwnWeaponsFire(unsigned char*,unsigned,const void*,LineBlocked) noexcept { ++coaxCalls;return false; }

@@ -14,6 +14,7 @@ namespace crew {
 bool HelicopterWebbed(const void*) noexcept { return false; }
 bool StreamWorldParkedBody(std::uint32_t) noexcept { return false; }   // streamworld.cpp: no parked ground block here
 void ClearHelicopterWebs() noexcept {}
+void stepab::AddNote(stepab::Note) noexcept {}   // step_ab.cpp: no optimisations in turn here
 void SupportAircraftFrame(unsigned char*) noexcept {}   // jet_spawn.cpp: no support aircraft here
 // support_arrival.cpp: a departing heli's reap distance (the player's draw distance; none here: never gone but late).
 bool ArrivalAircraftGone(const float*,const float*,bool late) noexcept { return late; }
