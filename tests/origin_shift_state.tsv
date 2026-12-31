@@ -1211,14 +1211,12 @@ src/streamworld_impact.h	Identity.Flight	at	world	上一次原生弹体采样已
 src/wind_spatial.h	FootprintIndex.Bounds	ax,az,x0,x1,z0,z1	world	房间投影的坐标轴和边界在固定任务坐标中建立索引
 src/gpufx/gpufx_post12.h	Settings	tone	vector	后处理着色器的色调常量，不含视图位置
 src/streamworld_shift.cpp	ShiftSample	expected	scratch	在同一次原点位移前读取高低位，相加后立即与原生执行结果对照
-src/gpufx/gpufx_field12.h	Draw	world	frame	按本次绘制的当前模型矩阵转置，深度批次提交后即丢弃，绝不沿用到下一视口
 src/havok_primer_watch.h	History	com	local	记录采样时刻相对原点的质心，仅打印历史诊断，不用于当前碰撞、约束或下一步的位置推算
 src/streamworld.cpp	Probe	backX,backZ,backLength,backSpeed	vector	返程方向单位向量、里程与速度均与原点无关，放置位置按世界起点重新求得
 src/streamworld_earth_props.inc	EarthRead	x,z	world	加载线程持有触发时的全局测区平面坐标，存入前已经加回当前原点
 src/streamworld_earth_travel.h	SurveySpot	x,z	world	测区中心的全局米制平面坐标，与玩家绝对位置计算切换距离
 src/streamworld_logic.h	ProbeRequest	dirX,dirZ	vector	探针使用的水平单位方向，前后两端始终从绝对坐标换算
 src/wind_vents.cpp	ThroughField.Route	start,nx,nz,depth,halfWidth,halfHeight,kelvin	world	贯通带起点与窗轴固定在任务坐标，采样前统一扣减累计原点平移，长度、半尺寸和绝对温度不变
-src/gpufx/gpufx_field12.cpp	Recorded	world	local	仅作已录制命令的逐字节匹配键，原点平移改变矩阵即重新录制，当前相机、顶点、索引与深度每批重新取值
 src/streamworld.cpp	Probe.RoundSync	x,z	world	飞行弹体在计划时和搬移后都加回当时的原点，保留完整弱引用及绝对轨迹核对后一步
 src/streamworld_shift.h	ShiftRound	damage,speed,x,z	frame	只在本次游戏线程调用中读取弹体局部位置，跨步保存前换算成绝对坐标。伤害与速度不随原点平移
 src/building_airflow.h	Enclosure	ax,az,x0,x1,z0,z1,bottom,top	world	密闭空间的局部水平轴与投影边界在固定任务坐标中建立，采样前扣减累计平移
@@ -1228,8 +1226,6 @@ src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	mid,axes	frame	本次骨�
 src/gpufx/gpufx_world_detail.h	DetailPlan	observer	elsewhere	本次建筑调查的局部眼位，换原点时 local_atmosphere.inc 丢弃补面票据，旧观测版本同时作废
 src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根半轴的长度平方及到观察点的距离平方，无绝对位置，随本次骨节选择释放
 src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
-src/gpufx/gpufx_ui12.cpp	Key	factors	vector	光栅混合常量，用于校验同一目标的颜色处理状态，与地形原点无关
-src/gpufx/gpufx_ui12.h	FullVertex	x,y,z,u,v	local	全屏顶点与纹理坐标，仅描述当前屏幕视口，不持有世界位置
 src/streamworld_shift_dormant.inc	Sample	centre,pose	scratch	单人地理探针在同一次原点变动前后核对未加入物理世界的刚体中心和姿态，随本次调用结束释放
 src/havok_cast_contact.h	Contacts	hit,normal	local	连续碰撞当步的接触点和法线，只写进对应采样日志，不参与后续碰撞或空间查询
 src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生粒子 64 字节绘制记录，直接读写原版环和快照，插件没有另存位置
@@ -1246,12 +1242,8 @@ src/gpufx/gpufx_ao12.h	Difference	first,peak	local	遮蔽回读首差和峰值�
 src/streamworld_island_probe.inc	Flight	from,to	world	真实弹体原版扫掠两端，以同一原点转为双精度世界位置，仅留本弹步
 src/streamworld_island_probe.inc	Input	from,to	scratch	单次原生射线输入，以当前原点转回局部，仅栈内调用
 src/map_wind.cpp	JetMix.Sum	dx,dz,total,heat,xx,xz,zz	scratch	单次开口流速查询的法向速度增量、面积权重、温差与方向矩阵，不保留空间位置
-src/gpufx/gpufx_ui12_ms.h	SampleGeometry	world	frame	原版界面四顶点绘制时截获的当前屏幕变换，仅用于本次多重采样合成校验
-src/gpufx/gpufx_ui12_trails.inc	Draw	factors	frame	当次绘制的混色因子，来自原版 OMGetBlendState，无世界位置
 src/gpufx/gpufx_lighting12.cpp	Comparison	linearPower,displayPower,signedError	local	逐像素计算的线性光强误差、显示误差及颜色通道偏差，均不使用世界坐标
 src/streamworld_island_probe.inc	Flight	impactX,impactY,impactZ	world	同一真实原生命中在清空前记录其双精度世界坐标，仅保存到本次弹步结束
-src/gpufx/gpufx_lit12.h	Vertex	position,normal,parameters	frame	原版光照粒子顶点仅借用至本次索引绘制返回。gpufx_lit12_game.cpp 的 Indexed 在退出时还原上层引用。
-src/gpufx/gpufx_ui12_trails.h	BillboardVertex	centre,frame,angle,radius	frame	当前粒子流的顶点布局。每次绘制从原版读取中心、纹理帧、旋转角和半径，跨原点不保留上次输入。
 src/voxel_collision.h	Pose	position	type	数学类型（位置 + 转动）；跨帧存着它的各成员另行登记（Collider.pose_、Falling.pose_ / stillAt_、Yard 的 start / target / at、Placement.pose）
 src/voxel_collision.h	Pose	rotation	vector	只是转动
 src/voxel_collision.h	Motion	linear	vector	线速度

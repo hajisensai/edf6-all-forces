@@ -601,20 +601,14 @@ def lifecycle(result: dict, text: str) -> bool:
         from ui_sample_check import review as review_ms
         result['ui12_samples']=review_ms(text,result.get('ui12',{}).get('mode') or result.get('ui12_mode',''))
         problems.extend(result['ui12_samples']['problems'])
-    hud=opts.get('nativehud12')=='1'
-    trails=opts.get('nativetrails12')=='1'
-    if (hud or trails) and not interface:
-        terminal=re.findall(r'\bUI12 terminal=(\d+) verified=(\d+) hud=(\d+) trails=(\d+)\b',text)
-        if terminal!=[('1','1',str(int(hud)),str(int(trails)))]:
-            problems.append('missing or invalid UI12 terminal for native HUD or trails')
     mode=result.get('ui12',{}).get('mode') or result.get('ui12_mode') or 'native'
-    if hud or result.get('ui12_hud_requested') or 'UI12 hud installed=' in text:
+    if result.get('ui12_hud_requested') or 'UI12 hud installed=' in text:
         from hud_pass_check import review as review_hud
-        result['ui12_hud']=review_hud(text,'native' if hud else mode,official=hud)
+        result['ui12_hud']=review_hud(text,mode)
         problems.extend(result['ui12_hud']['problems'])
-    if trails or result.get('ui12_trails_requested') or 'UI12 trails installed=' in text:
+    if result.get('ui12_trails_requested') or 'UI12 trails installed=' in text:
         from trail_pass_check import review as review_trails
-        result['ui12_trails']=review_trails(text,'native' if trails else mode)
+        result['ui12_trails']=review_trails(text,mode)
         problems.extend('UI12 trails '+problem for problem in result['ui12_trails']['problems'])
     if 'NativeFieldColor12=1' in result.get('ini',[]) or 'FIELDCOLOR12 batchSubmit ' in text:
         check = field_batch_evidence(text)

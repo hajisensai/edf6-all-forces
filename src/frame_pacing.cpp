@@ -44,8 +44,6 @@
 #include "thread_cpu.h"
 #include "memory.h"
 #include "edf/patch.h"
-#include "frame_material_redirect.h"
-#include <iterator>
 #include "edf/step_prefetch.h"
 #include <dxgi.h>
 #include <d3d11.h>
@@ -145,15 +143,12 @@ void ApplyMaterial(unsigned char* ctx,unsigned char* effect,std::uint64_t techni
     else reinterpret_cast<material::MaterialFn>(image+material::kMaterials)(ctx,effect,technique,pass);
 }
 constexpr unsigned materialSites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
-std::atomic<const unsigned char*> materialTargets[std::size(materialSites)]{};
 unsigned InstallMaterials() noexcept {
     if(!material::Matches(image))return 0;
     unsigned n=0;
-    for(unsigned i=0;i<std::size(materialSites);++i) {
-        const auto site=materialSites[i];
+    for(const auto site:materialSites) {
         bool changed=false;
         if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed) {
-            materialTargets[i].store(pacing::MaterialThunk(image+site),std::memory_order_release);
             ++n;
         }
     }
@@ -394,20 +389,6 @@ bool WaitRenderFence() noexcept {
     return true;
 }
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
-
-bool FrameMaterialRedirect(unsigned rva) noexcept {
-    if(!image)return false;
-    for(unsigned i=0;i<std::size(materialSites);++i)if(rva==materialSites[i]) {
-        const auto* installed=materialTargets[i].load(std::memory_order_acquire);
-        return pacing::IsMaterialRedirect(image+rva,installed,reinterpret_cast<std::uintptr_t>(&ApplyMaterial),
-            edf::CodeOwner,[](const void* p,unsigned size) noexcept {return edf::Readable(p,size);},
-            [](const void* p) noexcept {
-                MEMORY_BASIC_INFORMATION info{};
-                return VirtualQuery(p,&info,sizeof(info)) && info.State==MEM_COMMIT && info.Protect==PAGE_EXECUTE_READ;
-            });
-    }
-    return false;
-}
 
 WorldFlushStats TakeWorldFlushStats() noexcept {
     return {flushViews.exchange(0),flushRequests.exchange(0),flushSubmits.exchange(0),flushQueries.exchange(0)};

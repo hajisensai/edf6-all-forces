@@ -4,7 +4,6 @@
 // pre-existing GS or any unknown layout keeps its original draw.
 #include "gpufx_foliage.h"
 #include "gpufx_wind_texture.h"
-#include "gpufx_plant12_game.h"
 #include "foliage_shader.h"
 #include <Windows.h>
 #include <d3d11_1.h>
@@ -51,7 +50,6 @@ class Renderer {
     ComPtr<ID3D11GeometryShader> active_[3];
     ComPtr<ID3D11Buffer> constants_;
     std::uint64_t loaded_=0,gridSerial_=0,gridEpoch_=0;
-    windtexture::Parameters uploaded_{};
     bool attempted_=false;
     bool Open(ID3D11DeviceContext* c,const Shaders& s) noexcept {
         if(!s.code[0] || !s.code[1] || !s.code[2] || !c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
@@ -90,8 +88,7 @@ class Renderer {
 public:
     // 'false' means no draw was issued and stock must draw once instead.
     bool Draw(ID3D11DeviceContext* c,UINT indices,UINT start,INT base,unsigned pass,
-              const Shaders& shaders,const Frame& frame,std::uint64_t generation,bool canopy=false,
-              plant12::Receiver* receiver=nullptr) noexcept {
+              const Shaders& shaders,const Frame& frame,std::uint64_t generation,bool canopy=false) noexcept {
         if(!c || !indices || pass>2 || (canopy && pass==1) || !generation || !frame.active ||
            !GridMatches(c) || !Open(c,shaders))return false;
         ComPtr<ID3D11Buffer> system;
@@ -110,7 +107,6 @@ public:
             const auto parameters=grid ? grid->parameters : windtexture::Parameters{};
             std::memcpy(static_cast<unsigned char*>(mapped.pData)+sizeof(Frame),&parameters,sizeof(parameters));
             c->Unmap(constants_.Get(),0);
-            uploaded_=parameters;
             loaded_=generation;gridSerial_=serial;gridEpoch_=epoch;
         }
         ComPtr<ID3D11ShaderResourceView> previousView;
@@ -126,13 +122,7 @@ public:
         c->GSSetConstantBuffers(13,1,constants_.GetAddressOf());
         const auto variant=canopy ? 2 : pass==1 ? 1 : 0;
         c->GSSetShader(active_[variant].Get(),nullptr,0);
-        // This is the only point with the exact geometry, parameter slice
-        // and same-context volume bound, before restoration for the caller.
-        const bool handled=receiver && receiver->take && receiver->take(receiver->kind,
-            {c,indices,start,base,pass,active_[variant].Get(),shaders.code[variant].Get(),
-             constants_.Get(),uploaded_,grid.get(),frame.time,generation});
-        if(receiver)receiver->handled=handled;
-        if(!handled)c->DrawIndexed(indices,start,base);
+        c->DrawIndexed(indices,start,base);
         c->GSSetShader(nullptr,nullptr,0);
         if(grid) {
             c->GSSetShaderResources(7,1,previousView.GetAddressOf());
