@@ -614,6 +614,98 @@ class NavMesh3DBakeTest(unittest.TestCase):
         self.assertEqual(import_navmesh.verify(merged), nav.total_faces)
         self.assertEqual(nvmd.verify_pair(merged, nvmd.sections(1)), nav.total_faces)
 
+    def test_crew_world_uses_tutorial_route_after_install(self) -> None:
+        """Check the files read by the live human world, not just Recast's in-memory output."""
+        import gamedir
+        import hkfile
+        import mapcache
+        import nav_geometry
+        import rebuild_navigation
+        import rmpa_legacy
+        import rootcpk
+        import sgo
+        from pathlib import Path
+        from shapely.geometry import Point, Polygon
+
+        root = gamedir.find()
+        if not root:
+            self.skipTest('EDF6 game directory not present')
+        stock = rootcpk.Game(root)
+        tree, _ = rmpa_legacy.decode6(stock.read('MISSION/EDF6/M000B', 'MISSION.RMPA'))
+        radius = sgo.load(data=stock.read('OBJECT', 'N602_PROFESSOR_NOWEAPON.SGO'))['game_object_ai_route_update_distance']
+
+        def path(suffix):
+            for section in tree['routes']['list']:
+                points = section['wps']
+                for i, wp in enumerate(points):
+                    if wp['name'] != 'プロフェッサー移動' + suffix:
+                        continue
+                    route, seen = [], set()
+                    while i not in seen:
+                        seen.add(i)
+                        route.append(tuple(struct.unpack('>f', v)[0] for v in points[i]['pos'][:3]))
+                        if not points[i]['links']:
+                            break
+                        i = points[i]['links'][0]
+                    return route
+            self.fail('tutorial route not found')
+
+        # Last point on arrival, the two stops before opening the door, then the first beyond it.
+        goals = [path('0')[-1], *path('0_2'), path('0_4')[0]]
+        self.assertEqual(len(goals), 4)
+
+        def connected(blob):
+            variants = hkfile.read(blob).root.value['namedVariants'].target
+            for k in range(0, variants.count, 3):
+                nav = variants[k]['variant'].target.value
+                vertices = np.frombuffer(nav['vertices'].target.data, '<f4').reshape(-1, 4)
+                # This short indoor walk stays in one section and on one floor.
+                lower, upper = vertices[:, :3].min(0) - radius, vertices[:, :3].max(0) + radius
+                if not all(np.all((lower <= p) & (upper >= p)) for p in goals):
+                    continue
+                faces = np.frombuffer(nav['faces'].target.data, '<i4').reshape(-1, 4)
+                edges = np.frombuffer(nav['edges'].target.data, '<i4').reshape(-1, 5)
+                candidates = [set() for p in goals]
+                graph = {}
+                for i, (start, _, count, _) in enumerate(faces):
+                    loop = edges[start:start + (count & 0xffff)]
+                    graph[i] = [int(n) for n in loop[:, 3] if n >= 0]
+                    xyz = vertices[loop[:, 0], :3]
+                    for j, p in enumerate(goals):
+                        if np.any(xyz.min(0) - radius >= p) or np.any(xyz.max(0) + radius <= p):
+                            continue
+                        # Same floor, not a path on the level above or below.
+                        if np.max(np.abs(xyz[:, 1] - p[1])) < radius and Polygon(xyz[:, (0, 2)]).covers(Point(p[0], p[2])):
+                            candidates[j].add(i)
+                if not all(candidates):
+                    continue
+                for first in candidates[0]:
+                    if all(any(_reachable(graph, first, n) for n in layer) for layer in candidates[1:]):
+                        return True
+            return False
+
+        name = 'IG_EDFBASEMENT01'
+        # Keep the user's selected profile out of both the bake and the receipt.
+        with tempfile.TemporaryDirectory() as folder:
+            mods = Path(folder, 'Mods')
+            mods.mkdir()
+            maps = nav_geometry.Maps(root, mods=str(mods))
+            self.assertTrue(connected(maps.e6.read(name + '.NAVMESH_H.HKT')))
+            self.assertFalse(connected(maps.e6.read(name + '.NAVMESH.HKT')))
+            with patch.object(maps, 'names', return_value=[name]), \
+                 patch.object(nav_geometry, 'Maps', return_value=maps), \
+                 patch.dict(os.environ, {mapcache.ENV: str(Path(folder, 'cache'))}):
+                try:
+                    rebuild_navigation.install(folder)
+                    self.assertEqual(rebuild_navigation.check(folder), [])
+                finally:
+                    rebuild_navigation._worker_maps.cache_clear()
+            for stem, human in (('NAVMESH_H', True), ('NAVMESH', False)):
+                hkt = (mods / 'MAP' / f'{name}.{stem}.HKT').read_bytes()
+                meta = (mods / 'MAP' / f'{name}.{stem}.NVMD').read_bytes()
+                self.assertEqual(nvmd.verify_pair(hkt, meta), import_navmesh.verify(hkt))
+                self.assertEqual(connected(hkt), human, stem)
+
     def test_narrow_indoor_doorway_passable_by_default_human(self) -> None:
         """Default human BakeConfig must keep EDF6's 1.68 m indoor doorways (e.g. IG_EDFBASEMENT01 hdoor5) connected."""
         # Two rooms on y=0 connected through a wall at x=10 with a 1.68 m opening in Z (z in [9.16, 10.84], height 2.43 m).

@@ -1554,7 +1554,11 @@ def verify(blob: bytes) -> int:
     return total_faces
 
 
-NAVMESH = ('NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD')
+# (file stem, BakeConfig.large). EDF.dll+0x122A76 registers NAVMESH as
+# world 1, +0x122ABE registers NAVMESH_H as world 0. SoldierBase and
+# RouteGuide request 0. Preserve the filename and metadata pairing.
+AGENT_MESHES = (('NAVMESH', True), ('NAVMESH_H', False))
+NAVMESH = tuple(f'{stem}.{ext}' for stem, _ in AGENT_MESHES for ext in ('HKT', 'NVMD'))
 
 
 def bake_map_navigation(mac: bytes, mad: bytes, donor: str, e6, *, max_threads: int = 3) -> dict[str, bytes]:
@@ -1581,7 +1585,7 @@ def bake_map_navigation(mac: bytes, mad: bytes, donor: str, e6, *, max_threads: 
                 t['face_data'] = np.array([states.get(int(v), 1) for v in records], dtype='<i4')
 
     files = {}
-    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+    for suffix, large in AGENT_MESHES:
         # Map conversions are themselves parallel. Bound each worker's concurrent Recast tiles.
         cfg = BakeConfig(large=large, max_threads=max_threads, max_verts_per_poly=3 if dense else 6)
         mesh = bake_triangles(vertices, triangles, large=large, config=cfg, partition=partition)
