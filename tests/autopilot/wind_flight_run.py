@@ -14,6 +14,7 @@ import gamedir
 import gamelease
 import gen
 import perfrun
+import live_place
 
 
 @contextmanager
@@ -353,4 +354,4 @@ def main() -> int:
 
 
 if __name__=='__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__))

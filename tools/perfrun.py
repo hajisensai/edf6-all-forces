@@ -144,6 +144,7 @@ import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
+import live_place  # noqa: E402
 # a leg's clean window CONTENDED_BUSY busy with others on more than CONTENDED_OTHERS cores is flagged (contention)
 from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
 import busy_gate  # noqa: E402
@@ -1688,4 +1689,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

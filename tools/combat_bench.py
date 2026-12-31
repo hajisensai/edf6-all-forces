@@ -21,6 +21,7 @@ import time
 import _paths  # noqa: F401
 import busy_gate
 import perfrun
+import live_place
 
 ROOT = Path(perfrun.ROOT)
 # Stock shootable targets at short range on the level test apron. Names are fixed, never script input.
@@ -906,4 +907,4 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__, lambda a: '--pve' not in a))

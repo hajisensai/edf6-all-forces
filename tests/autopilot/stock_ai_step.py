@@ -34,6 +34,7 @@ import drive
 import edf41_maps
 import gamedir
 import gamelease
+import live_place
 import launch_log
 import make_bigmap
 import streamworld
@@ -263,4 +264,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

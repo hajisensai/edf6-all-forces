@@ -130,6 +130,7 @@ import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
+import live_place  # noqa: E402
 import modfiles  # noqa: E402
 TOOLS = os.path.join(ROOT, 'tools')   # tools/support_config.py (the ini's own editor)
 
@@ -828,6 +829,9 @@ def launch(game: str) -> gamelaunch.Game:
     token = run_token(game)
     if modfiles.read(os.path.join(plugins(game), NAME + '.run')) != token.encode('ascii'):
         raise RuntimeError('autopilot run token does not match the installed session')
+    why = live_place.refusal()
+    if why:
+        raise gamelaunch.LaunchFailed(why)
     started = gamelaunch.launch(game, on_window=off_screen, env_extra={'EDF6_AUTOPILOT_RUN': token})
     global priority
     priority = set_priority(started)
@@ -1681,4 +1685,4 @@ def command_main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__, lambda a: a[:1] == ['run']))

@@ -14,6 +14,7 @@ from contextlib import contextmanager, redirect_stdout
 from unittest.mock import Mock, patch
 
 
+os.environ['EDF6_LIVE_HERE'] = '1'   # its launches are fakes: nothing to hand to a laptop (pylib/live_place.py)
 spec = importlib.util.spec_from_file_location('autopilot_drive', Path(__file__).with_name('drive.py'))
 drive = importlib.util.module_from_spec(spec)
 with patch.object(ctypes, 'WinDLL', side_effect=lambda *a, **k: Mock()):
@@ -1711,7 +1712,7 @@ class DriverTest(unittest.TestCase):
             on_window(123)
             return self.child(9, 123, 8)
         with patch.object(drive, 'user32', u), patch.object(drive, 'set_priority'), \
-                patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide,              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
+                patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide, patch.object(drive, 'where', return_value='off screen'),              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
             self.assertEqual(drive.launch(self.game).pid, 9)
         self.assertEqual(seen, [self.game])
         hide.assert_called_once_with(123)

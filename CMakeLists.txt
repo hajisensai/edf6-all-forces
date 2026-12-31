@@ -2940,6 +2940,8 @@ add_test(NAME origin_shift COMMAND origin_shift_test)
 add_test(NAME origin_shift_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/origin_shift_guard.py")
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 set_tests_properties(autopilot_driver PROPERTIES TIMEOUT 170)
+# Real-game tests go to the test laptops while there are any (pylib/live_place.py, tools/remote_live.py).
+add_test(NAME live_place COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/live_place_test.py")
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.
 add_executable(streamworld_shift_check EXCLUDE_FROM_ALL tools/streamworld_shift_check.cpp)

@@ -7151,6 +7151,12 @@
     "tools/terrain_check.py"
    ]
   },
+  "live_place": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "loadout_generate": {
    "labels": [
     "autoturret-tools",

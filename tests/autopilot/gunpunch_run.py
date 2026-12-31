@@ -39,6 +39,7 @@ import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+import live_place  # noqa: E402
 import gunpunch_analyze as analyze  # noqa: E402
 import launch_log  # noqa: E402
 import streamworld_props_analyze as launch  # noqa: E402
@@ -329,4 +330,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

@@ -17,9 +17,14 @@ on the laptop's 127.0.0.1 only), adds this machine's test key, and a startup tas
 holds a reverse tunnel there (2026-12-31: 「你直接让他连我公网啊」). The window then shows the user name and a NUMBER
 (the tunnel's port at the entry) for `connect`; from here the laptop is reached through the entry (ProxyJump).
 
-run: the laptops are tried in the order they were connected until one is free (--on: that one alone). This worktree's
+The entry scripts themselves (drive.py run, perfrun.py, the *_run.py ...) come here on their own while a laptop is
+connected (pylib/live_place.py), so `run` is rarely typed.
+
+run: a laptop no test runs on goes first, then in the order they were connected (--on: that one alone); one whose
+owner does not use it (`open`) queues the test after the one it is running. Exit code 76: none could take it. This worktree's
 Python folders and built DLLs (build them first) go into a new folder there, and the script runs in the logged-in
-desktop through tools/remote_live_agent.py; paths in ARGS are relative to that folder. For
+desktop through tools/remote_live_agent.py. A local file or folder named in ARGS goes along; an output path outside the
+worktree becomes out/<name> in the results. For
 `drive.py run` this build's plugins are placed for the run, unless ARGS place a VehicleCrew themselves. Whatever the
 run wrote comes back into build/remote-live/<job>/. It refuses while the owner uses the laptop, plays, or is on battery
 (--anyway: ask them first). The full mod must be installed there once with the normal installer.
@@ -50,15 +55,17 @@ import urllib.request
 import zipfile
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import live_place  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'EDF6AllForces', 'remote-live.json')
+CONFIG = live_place.CONFIG
 KEY = os.path.join(os.path.expanduser('~'), '.ssh', 'edf6_remote_live')
 TUNNEL = os.path.join(os.path.dirname(CONFIG), 'remote-live-tunnel.json')
 TUNNEL_KEY = os.path.join(os.path.dirname(KEY), 'edf6_remote_tunnel')
 OUT = os.path.join(ROOT, 'build', 'remote-live')
 LAPTOP = '127.0.0.1'         # at the entry
-REFUSED = 76                # remote_live_agent.py's: the laptop is in use
+REFUSED = live_place.NOT_RUN    # remote_live_agent.py's too: the laptop is in use
+FOLDER_LIMIT = 300e6        # a folder named in ARGS larger than this is not a test's input
 BASE = 'EDF6RemoteTest'     # the folder in the owner's profile everything of ours is in
 OPENSSH = ('https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi',
            'ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9')
@@ -70,6 +77,9 @@ CREW = 'build/Mods/Plugins/EDF6VehicleCrew.dll'
 TURRET = 'build/Mods/Plugins/EDF6AutoTurret.dll'
 BUILT = (CREW, TURRET, 'build/tools/EDF6Autopilot.dll')
 PERF_BUILT = ('build/rip_sampler.exe', 'build/Mods/Plugins/EDF6VehicleCrew.pdb')
+BESIDE = ('EDF6AutoTurret.dll', 'EDF6VehicleCrew.pdb')    # what a script looks for next to a VehicleCrew it is given
+# These need the plugins alone; every other script gets the symbols and the sampler too, when they are built.
+PLAIN = ('tests/autopilot/drive.py', 'tests/autopilot/live.py', 'tests/autopilot/smokecap_run.py')
 # ASCII only: cmd.exe reads it in the machine's own code page.
 STARTER = r'''@echo off
 cd /d "%~dp0"
@@ -208,10 +218,72 @@ def portable_python() -> tuple[str, str]:
     return out, name
 
 
-def job_files(perf: bool) -> list[str]:
+def probe(cfg: dict) -> int:
+    """0: no test runs there, 1: one does, anything else: it cannot be reached."""
+    script = (f"import msvcrt, os, sys\np = os.path.join({BASE!r}, 'jobs', 'running')\n"
+              "if os.path.exists(p):\n    f = open(p, 'a+b'); f.seek(0)\n    try: msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\n"
+              "    except OSError: sys.exit(1)\n")
+    return subprocess.run(['ssh', *options(cfg), LAPTOP, f'.\\{BASE}\\{cfg["python"]}\\python.exe -'],
+                          input=script.encode()).returncode
+
+
+def under(path: str, folder: str) -> str | None:
+    """`path` relative to `folder` with forward slashes, None outside it."""
+    try:
+        rel = os.path.relpath(path, folder)
+    except ValueError:    # another drive
+        return None
+    return None if rel == '.' or rel.split(os.sep)[0] == '..' else rel.replace(os.sep, '/')
+
+
+def localize(args: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The script's arguments as they are there, and the local files they name: {path in the job: local path}. What is in
+    the worktree keeps its place, an input from outside goes to inputs/<n>/, an output outside to out/. PATH=REST and
+    PATH,PATH are looked into as well."""
+    files: dict[str, str] = {}
+
+    def there(word: str) -> str:
+        path = os.path.abspath(word)
+        rel = under(path, ROOT)
+        folder = os.path.isdir(path) and bool(re.search(r'[\\/]', word))
+        if os.path.isfile(path) or folder:
+            rel = rel or f'inputs/{len(files)}/{os.path.basename(path)}'
+            found = [path]
+            if folder:
+                found = [os.path.join(base, n) for base, _, names in os.walk(path) for n in names]
+                if sum(map(os.path.getsize, found)) > FOLDER_LIMIT:
+                    raise SystemExit(f'remote_live: {word} is too large to send to a laptop')
+            elif os.path.basename(path) == 'EDF6VehicleCrew.dll':
+                found += [p for p in (os.path.join(os.path.dirname(path), n) for n in BESIDE) if os.path.isfile(p)]
+            top = path if folder else os.path.dirname(path)
+            for f in found:
+                at = f'{rel}/{under(f, top)}' if folder else f'{rel.rpartition("/")[0]}/{os.path.basename(f)}'.lstrip('/')
+                files[at] = f
+            return rel
+        if os.path.isabs(word):
+            return rel or f'out/{os.path.basename(path)}'
+        return word
+
+    def each(arg: str) -> str:
+        head, eq, tail = arg.partition('=')
+        if eq and not head.startswith('-') and (os.path.isfile(head) or os.path.isabs(head)):
+            return there(head) + eq + tail
+        if eq and head.startswith('--'):
+            return head + eq + there(tail)
+        parts = arg.split(',')
+        if len(parts) > 1 and all(os.path.isfile(p) for p in parts):
+            return ','.join(map(there, parts))
+        return there(arg)
+
+    return [args[0], *map(each, args[1:])], files
+
+
+def job_files(script: str) -> list[str]:
     listed = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z', '-co', '--exclude-standard', '--', *SOURCES],
                             check=True, capture_output=True).stdout.decode('utf-8').split('\0')
-    built = BUILT + (PERF_BUILT if perf else ())
+    built = BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
+    if script not in PLAIN:
+        built += tuple(f for f in PERF_BUILT if f not in built and os.path.isfile(os.path.join(ROOT, f)))
     missing = [f for f in built if not os.path.isfile(os.path.join(ROOT, f))]
     if missing:
         raise SystemExit(f'remote_live: build first, missing: {missing}')
@@ -230,14 +302,21 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     job = time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(2)
     os.makedirs(OUT, exist_ok=True)
     archive, spec = (os.path.join(OUT, job + ext) for ext in ('.tar.gz', '.json'))
-    files = job_files('perfrun' in args[0]) if built else ['tools/remote_live_agent.py', 'pylib/gamedir.py']
+    files = {'tools/remote_live_agent.py': '', 'pylib/gamedir.py': ''}
+    if built:
+        args, named = localize(args)
+        files = dict.fromkeys(job_files(args[0]), '') | named
+        case = os.path.join(ROOT, 'tmp', 'live.json')
+        if args[0] == 'tests/autopilot/live.py' and os.path.isfile(case):    # its default, not named
+            files['tmp/live.json'] = case
+    files = {f: at or os.path.join(ROOT, f) for f, at in files.items()}
     try:
         with open(spec, 'w', encoding='utf-8') as f:
             json.dump({'args': args, 'anyway': anyway or cfg.get('open', False), 'visible': cfg.get('open', False),
-                       'sha256': {f: digest(os.path.join(ROOT, f)) for f in files if f.startswith('build/')}}, f)
+                       'sha256': {f: digest(at) for f, at in files.items() if f.startswith(('build/', 'inputs/'))}}, f)
         with tarfile.open(archive, 'w:gz', compresslevel=6) as tar:
-            for f in files:
-                tar.add(os.path.join(ROOT, f), f)
+            for f, at in files.items():
+                tar.add(at, f)
             tar.add(spec, 'job.json')
         print(f'remote_live: job {job}, {os.path.getsize(archive) / 1e6:.0f} MB', flush=True)
         unpack(cfg, archive, f'{BASE}/jobs/{job}')
@@ -275,9 +354,10 @@ def fetch(cfg: dict, job: str) -> int:
 def run(names: list[str], args: list[str], anyway: bool) -> int:
     if not names:
         raise SystemExit('remote_live: no laptop yet: `kit`, then `connect NAME USER@NUMBER`')
-    for name in names:
+    state = {name: probe(laptop(name)) for name in names}
+    for name in sorted(names, key=lambda n: state[n] == 1):
         cfg = laptop(name)
-        if ssh(cfg, 'cmd /c "exit 0"'):
+        if state[name] not in (0, 1):
             print(f'remote_live: {name} cannot be reached', flush=True)
             continue
         print(f'remote_live: on {name}', flush=True)
@@ -288,7 +368,8 @@ def run(names: list[str], args: list[str], anyway: bool) -> int:
         rc = fetch(cfg, job)
         if rc != REFUSED:
             return rc
-    print('remote_live: no laptop is free', flush=True)
+    print('remote_live: NOT RUN: no laptop could take the test. Leave it for later; it does not run on this machine instead',
+          flush=True)
     return REFUSED
 
 
@@ -350,6 +431,7 @@ def main(argv: list[str]) -> int:
             else:
                 anyway, rest = True, rest[1:]
         if rest and os.path.isfile(os.path.join(ROOT, rest[0])):
+            rest[0] = rest[0].replace('\\', '/')
             return run(names, with_plugins(rest), anyway)
     print(__doc__)
     return 0 if cmd in ('-h', '--help') else 2

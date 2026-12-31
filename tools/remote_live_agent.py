@@ -134,6 +134,11 @@ def exec_job(job: str) -> int:
         try:
             # One at a time: a second one would wait for the game and start whenever that is free, the owner back or not.
             turn = lock(os.path.join(os.path.dirname(job), 'running'))
+            if spec['anyway'] and not turn:
+                log.write('remote_live: queued: another test runs there\n')
+                while not turn:
+                    time.sleep(2)
+                    turn = lock(os.path.join(os.path.dirname(job), 'running'))
             why = None if spec['anyway'] else in_use() if turn else 'another test runs there'
             bad = wrong_files(job, spec['sha256'])
             if why:
@@ -144,7 +149,9 @@ def exec_job(job: str) -> int:
             else:
                 back_up_saves(job)
                 python = os.path.join(os.path.dirname(sys.executable), 'python.exe')
-                env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+                env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
+                           EDF6_LIVE_HERE='1')    # pylib/live_place.py: this is where it runs
+                os.makedirs(os.path.join(job, 'out'), exist_ok=True)
                 if spec.get('visible'):
                     env['EDF6_LIVE_VISIBLE'] = env['EDF6_NORMAL_PRIORITY'] = '1'
                     # A task starts below normal, and what it starts inherits that: nobody is there to make way for.
@@ -169,7 +176,7 @@ def clean_up_cut_off(job: str) -> bool:
     runs, say): the job stays open, so the next fetch tries again."""
     back = True
     with open(os.path.join(job, 'job.log'), 'a', encoding='utf-8') as log:
-        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 6 h limit); putting the game back\n')
+        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 12 h limit); putting the game back\n')
         log.flush()
         drive = os.path.join(job, 'tests', 'autopilot', 'drive.py')
         if os.path.isfile(drive):
@@ -210,7 +217,7 @@ def launch_task(job: str) -> None:
     script = f'''$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $a = New-ScheduledTaskAction -Execute {q(pythonw)} -Argument {q(f'"{os.path.abspath(__file__)}" exec "{job}"')}
 $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 6)
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 12)
 Register-ScheduledTask -TaskName {q(name)} -Action $a -Principal $p -Settings $s -Force | Out-Null
 Start-ScheduledTask -TaskName {q(name)}'''
     subprocess.run(['powershell', '-NoProfile', '-Command', script], check=True)
