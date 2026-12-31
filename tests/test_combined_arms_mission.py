@@ -136,17 +136,18 @@ class CombinedArmsMissionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview.archive_parts(bundle,game)
 
-    def test_fixed_start_does_not_wait_through_battle(self):
+    def test_battle_sampled_at_once_when_not_busy(self):
+        import busy_gate
         import perfrun
-        for fixed in (True, False):
-            marks = {}
-            with patch('drive.game_pids', return_value=[1]), patch('perfrun.time.sleep'), \
-                    patch('perfrun.wait_quiet', return_value=180) as quiet, \
-                    patch('perfrun.subprocess.Popen', side_effect=RuntimeError('stop before sampling')):
-                perfrun.sample('.', 12, 218, 0, 3, marks, fixed_start=fixed)
-            self.assertEqual(marks['quiet_wait'], 0 if fixed else 180)
-            self.assertEqual(quiet.call_count, 0 if fixed else 1)
-            self.assertIn('stop before sampling', marks['error'])
+        import tempfile
+        busy = busy_gate.Busy(60, sleep=lambda s: self.fail('waited on a machine with cores free'))
+        busy.feed(busy_gate.Load(1.0, 9000.0, 0.0))
+        marks = {}
+        with patch('drive.game_pids', return_value=[1]), patch('perfrun.time.sleep'), tempfile.TemporaryDirectory() as d, \
+                patch('perfrun.subprocess.Popen', side_effect=RuntimeError('stop before sampling')):
+            perfrun.sample(d, 12, 218, 0, 3, marks, busy=busy)
+        self.assertIn('stop before sampling', marks['error'])
+        self.assertEqual(busy.waited, 0.0)
 
     def test_load_separates_game_from_machine(self):
         import tempfile

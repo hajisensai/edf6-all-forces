@@ -3,9 +3,9 @@
 //   perf_ruler.exe id                         the ruler's version and compiler, as in the PERF STD rows
 //   perf_ruler.exe calibrate SECONDS          one JSON line: each part's cost when nothing disturbs it (a low percentile of many
 //                                             readings), in cycles and per second; tools/perf_standard.py keeps it for the machine
-//   perf_ruler.exe game SECONDS [SPIN_MS]     a step of five phases of known, unlike work at 60 a second, a frame part and a second thread,
-//                                             through src/perf_standard.cpp as the plugin runs it: its PERF STD rows on stdout. SPIN_MS:
-//                                             that much more work in the pre phase every other 6 s (a known difference to find)
+//   perf_ruler.exe game SECONDS [SPIN]     a step of five phases of known, unlike work at 60 a second, a frame part and a second thread,
+//                                             through src/perf_standard.cpp as the plugin runs it: its PERF STD rows on stdout. SPIN:
+//                                             so many times more work in the pre phase in every B of A B B A B .., 5 s each (a known difference)
 //   perf_ruler.exe load core|mem THREADS SECONDS   disturbs: threads computing, or streaming through memory (6 at most)
 // All below normal priority, as the game is under the harness.
 #ifndef NOMINMAX
@@ -186,7 +186,7 @@ int Game(double seconds,double spin) {
         sink+=Think(*world,120000);
         standard::PhaseEnd(0);
         sink+=Objects(*world,24000);
-        if(spin>0. && (static_cast<long long>(at)/6)&1)sink+=Objects(*world,static_cast<unsigned>(24000*spin));
+        if(spin>0. && ((static_cast<long long>(at)/5+1)>>1&1))sink+=Objects(*world,static_cast<unsigned>(24000*spin));
         standard::PhaseEnd(1);
         sink+=Solve(*world,20);
         standard::PhaseEnd(2);

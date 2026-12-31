@@ -484,9 +484,9 @@ def run_legs(out: str) -> dict[str, list[tuple[str, list[Window]]]]:
             runs.append((json.load(f), d))
     scenes: dict[str, list[tuple[str, list[Window]]]] = {}
     for run, d in sorted(runs, key=lambda r: r[0].get('leg', 0)):
-        window = (run.get('windows') or {}).get('cpu')
-        ok = window and not run.get('error')
-        rows = read_windows(os.path.join(d, 'vehiclecrew.log'), tuple(window)) if ok else []
+        windows = run.get('windows') or {}
+        spans = windows.get('spans') or ([windows['cpu']] if 'cpu' in windows else [])   # paused: the stretches between (busy_gate.py)
+        rows = [w for span in spans if not run.get('error') for w in read_windows(os.path.join(d, 'vehiclecrew.log'), tuple(span))]
         # one build's legs are results of their own; an A/B's belong together
         name = group_name(run.get('scenario', '?'), run.get('group')) if run.get('variant') else os.path.basename(d)
         scenes.setdefault(name, []).append((run.get('variant') or '', rows))

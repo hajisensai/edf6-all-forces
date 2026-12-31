@@ -96,6 +96,12 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
   --again REASON    measured already (the same DLL, scene and settings: perf-results.jsonl): the kept result is printed and the
                     game not started, unless this says why it must be (the game crashed, the switch did not take ...); the
                     reason is kept with the new result
+  --busy-wait S     the most this launch may pause for a machine too busy to measure on (busy_gate.BUSY_WAIT = 600; 0: never paused for,
+                    only the first pause ends it). Nothing waits before the launch. While others hold the cores, the GPU or nearly
+                    all commit, sampling stops and goes on after it, the game still in its mission: one build's seconds carry on
+                    where they stopped, a --flip pair cut into is taken again whole, so A and B always have the same seconds and
+                    lie next to each other. The time used up, the run concludes from what it has (too little: UNCLEAR); commit
+                    nearly gone, it quits the game at once and does the same (tools/busy_gate.py)
   --normal-priority the game at normal priority (default below normal: tests/autopilot/drive.py BELOW_NORMAL, so the
                     desktop stays usable under a bench of thousands)
   --audible         the game plays its sound (default: silent, tests/autopilot/drive.py; ask the user first)
@@ -109,6 +115,7 @@ on disk). The game must not be running (it is the user's).
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import math
@@ -126,6 +133,7 @@ import gamedir  # noqa: E402
 import gamelease  # noqa: E402
 # a leg's clean window CONTENDED_BUSY busy with others on more than CONTENDED_OTHERS cores is flagged (contention)
 from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
+import busy_gate  # noqa: E402
 import perf_standard  # noqa: E402
 
 # bench: soldiers by default (the same S at every E, so the slope is the enemies'); seconds after E is reached before
@@ -244,11 +252,11 @@ def is_range(scenario: str) -> bool:
 
 
 def sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-           presentmon: str | None = None, *, fixed_start: bool = False) -> None:
+           presentmon: str | None = None, *, busy: busy_gate.Busy | None = None) -> None:
     """The run's `during`: wait `warm`, then the clean window (rip_sampler interval 0 and typeperf side by side), then
     the stack window. A failure is kept in marks['error'] (and ends the stay, as any return does)."""
     try:
-        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, fixed_start=fixed_start)
+        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, busy=busy)
     except Exception as e:   # noqa: BLE001 - kept for the run's verdict; the run must still quit and restore
         marks['error'] = f'{type(e).__name__}: {e}'
 
@@ -259,34 +267,7 @@ def presentmon_args(exe: str, pid: int, secs: int, csv: str) -> list[str]:
             '--v1_metrics', '--no_console_stats', '--session_name', f'EDF6_{pid}']
 
 
-def machine_times() -> tuple[int, int] | None:
-    """The machine's (busy, all) CPU time so far in 100 ns units, every core (GetSystemTimes: kernel includes idle);
-    None off Windows."""
-    if os.name != 'nt':
-        return None
-    import ctypes
-    idle, kernel, user = (ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong())
-    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
-        return None
-    return kernel.value + user.value - idle.value, kernel.value + user.value
-
-
-QUIET_WAIT = 180.0   # at most this long before a clean window for the machine to have cores free (others' tests ...)
-
-
-def wait_quiet(limit: float = QUIET_WAIT, probe: float = 1.0) -> float:
-    """Until the machine is not CONTENDED_BUSY busy over `probe` s (another session's ctest, a build at normal
-    priority: the game below normal gets what is left), at most `limit` s; the seconds waited. 2026-11-28 r8: another
-    session's tests on all 16 cores, a leg at 856 ms frames, another with no PERF rows at all."""
-    began = time.monotonic()
-    cores = os.cpu_count() or 1
-    while time.monotonic() - began < limit:
-        a = machine_times()
-        time.sleep(probe)
-        b = machine_times()
-        if not a or not b or b[1] <= a[1] or (b[0] - a[0]) / (b[1] - a[1]) < CONTENDED_BUSY:
-            break
-    return time.monotonic() - began
+machine_times = busy_gate.machine_times
 
 
 def contention(run: dict, game_cpu_pct: float | None) -> str | None:
@@ -302,8 +283,69 @@ def contention(run: dict, game_cpu_pct: float | None) -> str | None:
     return f'contended: the machine {busy:.1f} of {m["cores"]} cores busy, {others:.1f} by other processes'
 
 
+SPAN_FILES = ('cpu.txt', 'gpu.csv', 'presentmon.csv', 'presentmon-console.log')
+SPAN_MIN = 2.0   # a stretch cut shorter than this has no whole second in it
+
+
+def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_gate.Busy | None) -> dict:
+    """One stretch of the clean window into folder `out`, at most `seconds` long, less when the machine gets busy: 'wall' what the
+    files cover, 'clean' that up to where the load began (None: nothing whole), the machine's cores."""
+    os.makedirs(out, exist_ok=True)
+    stop = os.path.join(out, 'stop')
+    # pid_<pid>_ exactly: pid_<pid>* would take in every process whose id starts with the game's
+    gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
+                            str(seconds), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pm = None
+    if presentmon:
+        with open(os.path.join(out, 'presentmon-console.log'), 'wb') as diagnostics:
+            pm = subprocess.Popen(presentmon_args(presentmon, pid, seconds, os.path.join(out, 'presentmon.csv')),
+                                  stdout=diagnostics, stderr=subprocess.STDOUT)
+    before = machine_times()
+    sampler = subprocess.Popen([SAMPLER, str(pid), str(seconds), '0', os.path.join(out, 'cpu.txt'), stop],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    pauses = busy.pauses if busy else 0
+    cut = None
+    while True:
+        try:
+            _, said = sampler.communicate(timeout=0.25 if busy else None)
+            break
+        except subprocess.TimeoutExpired:
+            if cut is None and busy and (busy.pauses != pauses or busy.over):
+                cut = busy.clock() - busy.since if busy.pauses != pauses else 0.0   # how long ago the load began
+                cut = time.time() - cut
+                with open(stop, 'w', encoding='utf-8'):
+                    pass
+    end = time.time()
+    after = machine_times()
+    # rip_sampler times its own `seconds` after attaching (SymInitialize first) and exits right after: the window is
+    # the last seconds before it returned, not from its start
+    ran = re.search(r'ran (\d+) ms', said or '')
+    begin = end - (int(ran[1]) / 1000 if ran else seconds)
+    span: dict = {'wall': [begin, end], 'clean': [begin, end if cut is None else min(cut, end)], 'cut': cut is not None}
+    if sampler.returncode:
+        span['error'] = f'rip_sampler (CPU window) exit {sampler.returncode}: {(said or "").strip()[-200:]}'
+    if before and after and after[1] > before[1]:   # the sampler's attach (SymInitialize) in it too: a little long
+        cores = os.cpu_count() or 1
+        span['machine'] = {'cores': cores, 'busy_cores': round((after[0] - before[0]) / (after[1] - before[1]) * cores, 2)}
+    for side in (gpu, pm):
+        if side is None:
+            continue
+        try:
+            side.wait(timeout=0 if cut is not None else 15)
+        except subprocess.TimeoutExpired:
+            side.kill()   # ours, started above
+            side.wait()
+    if pm is not None and pm.returncode and cut is None:
+        span['presentmon'] = f'exit {pm.returncode} (an administrator? ETW)'
+    return span
+
+
 def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-            presentmon: str | None = None, *, fixed_start: bool = False) -> None:
+            presentmon: str | None = None, *, busy: busy_gate.Busy | None = None, pauses: int | None = None) -> None:
+    """`busy`: the clean window's clock stands still while the machine is too busy: the window is then several stretches
+    (marks['windows']['spans'], cpu_s in all), 'cpu' and the files the longest one. `pauses` (a --flip leg): busy.pauses when its pair
+    began; any pause since then, and nothing is kept (marks['voided']), the pair is taken again."""
     import drive
     t0 = time.time()
     pids = drive.game_pids()
@@ -313,40 +355,44 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
     pid = pids[0]
     marks['pid'] = pid
     time.sleep(max(0.0, t0 + warm - time.time()))
-    # A scripted battle can move out of its measured phase during a
-    # quiet wait. Those callers wait before launch, then sample on time.
-    marks['quiet_wait'] = 0.0 if fixed_start else round(wait_quiet(), 1)
-    # pid_<pid>_ exactly: pid_<pid>* would take in every process whose id starts with the game's
-    gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
-                            str(cpu_s), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    pm = None
-    if presentmon:
-        with open(os.path.join(out, 'presentmon-console.log'), 'wb') as diagnostics:
-            pm = subprocess.Popen(presentmon_args(presentmon, pid, cpu_s, os.path.join(out, 'presentmon.csv')),
-                                  stdout=diagnostics, stderr=subprocess.STDOUT)
-    before = machine_times()
-    r = subprocess.run([SAMPLER, str(pid), str(cpu_s), '0', os.path.join(out, 'cpu.txt')], capture_output=True, text=True)
-    end = time.time()
-    after = machine_times()
-    if r.returncode:
-        marks['error'] = f'rip_sampler (CPU window) exit {r.returncode}: {r.stderr.strip()[-200:]}'
+    whole = pauses is not None
+    spans: list[tuple[dict, str]] = []
+    left = float(cpu_s)
+    while left > 0.5:
+        if busy and (busy.over or whole and busy.pauses != pauses or not busy.wait()):
+            break
+        folder = os.path.join(out, f'span-{len(spans) + 1}')
+        span = _span(folder, pid, max(1, math.ceil(left)), presentmon, busy)
+        spans.append((span, folder))
+        if 'error' in span:
+            marks['error'] = span['error']
+            return
+        clean = span['clean'][1] - span['clean'][0]
+        if clean >= SPAN_MIN or not span['cut']:
+            left -= clean
+        else:
+            span['clean'] = None
+    voided = whole and busy and busy.pauses != pauses
+    good = [s for s in spans if s[0]['clean']]
+    if good and not voided:
+        best, folder = max(good, key=lambda s: s[0]['wall'][1] - s[0]['wall'][0])
+        for name in SPAN_FILES:
+            if os.path.exists(os.path.join(folder, name)):
+                os.replace(os.path.join(folder, name), os.path.join(out, name))
+        marks['windows'] = {'cpu': best['wall']}
+        if len(spans) > 1 or best['cut']:
+            marks['windows']['spans'] = [s['clean'] for s, _ in good]
+        for key in ('machine', 'presentmon'):
+            if key in best:
+                marks[key] = best[key]
+    for _, folder in spans:
+        shutil.rmtree(folder, ignore_errors=True)
+    if voided:
+        marks['voided'] = True
         return
-    if before and after and after[1] > before[1]:   # the sampler's attach (SymInitialize) in it too: a little long
-        cores = os.cpu_count() or 1
-        marks['machine'] = {'cores': cores, 'busy_cores': round((after[0] - before[0]) / (after[1] - before[1]) * cores, 2)}
-    # rip_sampler times its own `seconds` after attaching (SymInitialize first) and exits right after: the window is
-    # the last cpu_s seconds before it returned, not from its start
-    marks['windows'] = {'cpu': [end - cpu_s, end]}
-    for side in (gpu, pm):
-        if side is None:
-            continue
-        try:
-            side.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            side.kill()
-    if pm is not None and pm.returncode:
-        marks['presentmon'] = f'exit {pm.returncode} (an administrator? ETW)'
+    if busy and busy.over:
+        marks['ended'] = busy.over
+        return
     if stacks_s > 0:
         r = subprocess.run([SAMPLER, str(pid), str(stacks_s), str(interval), os.path.join(out, 'stacks.txt')],
                            capture_output=True, text=True)
@@ -356,6 +402,31 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
             return
         marks['windows']['stacks'] = [end - stacks_s, end]
         marks['sampler_note'] = r.stderr.strip()[-200:]
+
+
+def busy_for(opts: dict) -> busy_gate.Busy:
+    """The launch's pauses. The GPU counts unless every stop line is about the game thread, whose CPU time it does not touch."""
+    stops = opts.get('stops') or []
+    return busy_gate.Busy(opts.get('busy_wait', busy_gate.BUSY_WAIT), gpu=not stops or any(s.metric == 'render' for s in stops))
+
+
+def watch_busy(busy: busy_gate.Busy, game: str, gate) -> None:
+    """From the mission's start on, its loading too: the machine watched, the game quit as at any run's end when commit runs out."""
+    import drive
+
+    def pid() -> int | None:
+        pids = drive.game_pids()
+        return pids[0] if pids else None
+    busy.start(pid, lambda: gate.end(drive.Gate.QUITTING, lambda: drive.command(game, 'quit')))
+
+
+def busy_ended(busy: busy_gate.Busy, marks: list[dict]) -> None:
+    """The legs a pause left without numbers, once it ended the sampling: not failures, their reason said."""
+    if busy.over:
+        for m in marks:
+            if 'windows' not in m or m.get('error', '').startswith(('the run ended', 'RunEnded')):
+                m.pop('error', None)
+                m['ended'] = busy.over
 
 
 def plugin_log(game: str) -> str:
@@ -574,6 +645,8 @@ def wait_reload(log: str, mark: tuple[int, int], timeout: float, gate=None) -> s
 def check_wave_window(plan, opts: dict, marks: dict, log: str) -> None:
     """A successful spawn before warm-up is insufficient when the battle is empty during the measurement."""
     window = marks.get('windows', {}).get('cpu')
+    if spans := marks.get('windows', {}).get('spans'):   # paused in between: the battle went on all through it
+        window = [spans[0][0], spans[-1][1]]
     if window and plan and not marks.get('error') and os.path.isfile(log):
         with open(log, 'rb') as rows:
             if any(b'STREAMWORLD map AF_STREAM_RANGE:' in row and b'not streamed' in row for row in rows):
@@ -613,8 +686,11 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     gate = drive.Gate()
     mission = 'range' if plan else scenario
 
+    busy = busy_for(opts)
+
     def during() -> None:
         began = time.monotonic()
+        watch_busy(busy, game, gate)
         why = wait_next(game, 0, 0, opts['leg_timeout'], mission, opts['difficulty'], gate)
         if why:
             marks['error'] = why
@@ -631,7 +707,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
                 return
             marks['population_ready'] = time.time()
         sample(out, warm, opts['cpu'], opts['stacks'], opts['interval'], marks, opts.get('presentmon'),
-               **({'fixed_start': True} if opts.get('stops') else {}))
+               busy=busy)
 
     loaded = loaded_plugins(game, dll)   # before the launch: the files the game is about to load
     kept = keep_symbols(dll, out)
@@ -643,7 +719,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
         # a load run: each entry its stay and a load (two minutes at most, a big map cold), then CYCLE done
         longest = int(cycle * (stay + 120) + 60) if cycle else int(warm + opts['cpu'] + opts['stacks'] + 90)
         if not cycle:
-            longest += math.ceil(opts['leg_timeout'])
+            longest += math.ceil(opts['leg_timeout'] + busy.limit)
         # Debug=1 is the shipped default (EDF6VehicleCrew.ini): the PERF rows, and what players run; PerfProbe=1 the
         # frame split, the render thread and the channels (src/perf_probe.h)
         rc = drive.run(game, mission, opts['difficulty'], longest,
@@ -654,6 +730,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
                        quit_wait=600,   # stress:100 at 8 fps was still leaving the mission after drive's 90 s
                        cycle=(cycle, stay, False) if cycle else None, audible=opts['audible'])
     finally:
+        busy.stop()
         # What drive.run left is on disk (drive.placed_dir), not in which way its own look at the game went: the game
         # closed by now, it is put back here (restore_placed does nothing when drive.run already did).
         if drive.game_pids():
@@ -678,17 +755,19 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
         with open(os.path.join(out, 'coop.log'), 'wb') as f:
             f.write(data)
     marks = dict(marks)   # a snapshot: the sampling thread may still run when the game ended first
+    busy_ended(busy, [marks])
     if not cycle:
         check_wave_window(plan, opts, marks, os.path.join(out, 'vehiclecrew.log'))
     run = dict(scenario=scenario, variant=variant, dll=kept or dll, built=dll, **loaded,
-               warm=warm, edf_dll=os.path.join(game, 'EDF.dll'), drive_rc=rc, skipped=skipped, cycle=cycle, **marks)
+               warm=warm, edf_dll=os.path.join(game, 'EDF.dll'), drive_rc=rc, skipped=skipped, cycle=cycle, busy=busy.summary(),
+               **marks)
     with open(os.path.join(out, 'run.json'), 'w', encoding='utf-8') as f:
         json.dump(run, f, indent=1)
     if cycle:
         return rc
     if marks.get('error') or 'windows' not in marks:
-        print('sampling failed:', marks.get('error') or f'drive.py ended first (rc {rc})')
-        return 1
+        print('sampling failed:', marks.get('error') or marks.get('ended') or f'drive.py ended first (rc {rc})')
+        return rc if marks.get('ended') and not marks.get('error') else 1
     return rc
 
 
@@ -837,16 +916,46 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
     import drive
     import gen
     gate = state['gate']
-    busy_is_fine = {'fixed_start': True} if opts.get('stops') else {}   # standard ms: no waiting for free cores
+    busy = state['busy']
+    watch_busy(busy, game, gate)
     i = 0
     entry = -1   # the launch's mission entries so far (0: the first; a stay leg makes none)
+    todo = collections.deque(range(len(legs)))   # a pair a pause cut into comes back to its front
+    in_place = set()   # legs taken again in the mission they entered
+    ini_now: list[str] = []   # the leg's ini= the game runs with
+    fought = 0.0   # when the mission's battle was there
+    pair = {}   # --flip: the pair under way: its first leg, busy.pauses and the clock when it began
+
+    def again(marks: dict) -> bool:
+        """After a leg of an A/B: whether a pause voided it. Both legs of a pair then come back when they share a mission: a battle grows
+        in the minutes between them, and that must not be charged to one side."""
+        if not marks.pop('voided', None):
+            return False
+        busy.void(busy.since - pair['clock'])
+        for k in range(pair['first'], i + 1):
+            legmarks[k].clear()
+        if not legs[pair['first']]['stay'] and pair['first'] + 1 < len(legs) and legs[pair['first'] + 1]['stay']:
+            in_place.add(pair['first'])
+        todo.extendleft(range(i, pair['first'] - 1, -1))
+        return True
+
     try:
-        for i, leg in enumerate(legs):
+        while todo:
+            i = todo.popleft()
+            leg = legs[i]
+            stay = leg['stay'] or i in in_place
+            whole = {}
+            if opts.get('flip'):
+                if i % 2 == 0 or not leg['stay']:   # a pair (flip_legs: legs 0 1, 2 3, ..); re-entered legs each start the battle anew
+                    if entry >= 0 and not busy.wait():   # (a mission is not loaded into a full machine either)
+                        return
+                    pair = {'first': i, 'pauses': busy.pauses, 'clock': busy.clock()}
+                whole = {'pauses': pair['pauses']}
             began = time.monotonic()
             marks = legmarks[i]
             mission = leg_mission(leg['scenario'])
             seen = 0   # the first: every row of the launch (its `running` went with the mission)
-            if leg['stay']:   # the mission the leg before is in: its ini only, reloaded by the plugin
+            if stay:   # the mission the leg before is in: its ini only, reloaded by the plugin
                 mark = log_mark(plugin_log(game))
                 with gate.writing():
                     drive.replace_placed(game, INI_DEST, drive.ini_text_with(state['ini'], tuple(leg['ini'])))
@@ -856,17 +965,23 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                     marks['error'] = why
                     return
                 marks['entered'] = time.time()
-                _sample(dirs[i], warms[i], opts['cpu'], 0 if opts.get('stops') else FLIP_STACKS, opts['interval'], marks,
-                        opts.get('presentmon'), **busy_is_fine)
+                ini_now = leg['ini']
+                _sample(dirs[i], warms[i] if leg['stay'] else max(state['settle'], warms[i] - (time.time() - fought)), opts['cpu'],
+                        0 if opts.get('stops') else FLIP_STACKS if leg['stay'] else opts['stacks'], opts['interval'], marks,
+                        opts.get('presentmon'), busy=busy, **whole)
+                if again(marks):
+                    continue
+                if busy.over:
+                    return
                 if marks.get('error') or 'windows' not in marks:
                     marks.setdefault('error', 'not sampled')
                     return
                 marks['done'] = time.time()
                 continue
             entry += 1
-            reset_mark = log_mark(plugin_log(game)) if i else state['launch_mark']
-            if i:
-                if leg['ini'] or legs[i - 1]['ini']:   # this leg's settings (or the launch's again) before its way in
+            reset_mark = log_mark(plugin_log(game)) if entry else state['launch_mark']
+            if entry:
+                if leg['ini'] or ini_now:   # this leg's settings (or the launch's again) before its way in
                     payload = drive.ini_text_with(state['ini'], tuple(leg['ini']))
                     with gate.writing():
                         drive.replace_placed(game, INI_DEST, payload)
@@ -886,7 +1001,8 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 drive.command(game, drive.next_command(mission, difficulties[i], opts['next_reboot']), gate)
             # in its mission once the mission runs (the loading over), every leg the same way: its warm-up from there
             why = wait_next(game, entry, seen, opts['leg_timeout'], mission, difficulties[i], gate)
-            if not why and not i:
+            ini_now = leg['ini']
+            if not why and not entry:
                 state['live'] = b'] LIVEPERF armed' in (run_log(plugin_log(game), state['launch_mark']) or b'')
             if not why and state.get('live'):
                 why = wait_ready(plugin_log(game), reset_mark, gate,
@@ -909,9 +1025,19 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                     marks['error'] = why
                     return
                 marks['population_ready'] = time.time()
+            fought = time.time()
+            if whole:   # the pair begins with the battle, not with its loading
+                if not busy.wait():
+                    return
+                pair.update(pauses=busy.pauses, clock=busy.clock())
+                whole = {'pauses': busy.pauses}
             _sample(dirs[i], warms[i], opts['cpu'], 0 if opts.get('flip') and opts.get('stops') else opts['stacks'],
-                    opts['interval'], marks, opts.get('presentmon'), **busy_is_fine)
+                    opts['interval'], marks, opts.get('presentmon'), busy=busy, **whole)
             keys.join()
+            if again(marks):
+                continue
+            if busy.over:
+                return
             if marks.get('error') or 'windows' not in marks:
                 marks.setdefault('error', 'not sampled')
                 return
@@ -950,7 +1076,7 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
     skipped: list = [[] for _ in legs]
     launch_ini = ('Debug=1', 'PerfProbe=1', 'LivePerf=1', *opts['ini'])
     # the launch's ini (before drive.run places it, from the game's own): a later leg's ini= go over it
-    state = {'gate': drive.Gate(), 'written': False, 'ini': drive.ini_with(game, launch_ini)}
+    state = {'gate': drive.Gate(), 'written': False, 'ini': drive.ini_with(game, launch_ini), 'busy': busy_for(opts), 'settle': settle}
     if 'frameratecap' in switch_names(opts.get('flip') or []):
         import support_config
         initial = drive.ini_text_with(state['ini'], tuple(legs[0]['ini']))
@@ -971,7 +1097,7 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
     rc = 1
     try:
         rc = drive.run(game, leg_mission(legs[0]['scenario']), difficulties[0],
-                       legs_longest(warms, opts['cpu'], opts['stacks'], opts['leg_timeout']),
+                       legs_longest(warms, opts['cpu'], opts['stacks'], opts['leg_timeout']) + math.ceil(state['busy'].limit),
                        os.path.join(out, 'autopilot.log'), place=placements(dll),
                        ini=(*launch_ini, *legs[0]['ini']),
                        shots=os.path.join(out, 'shots') if opts['shots'] else None,
@@ -979,6 +1105,7 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
                                                opts),
                        quit_wait=600, extra=('running',), gate=state['gate'], audible=opts['audible'])
     finally:
+        state['busy'].stop()
         state['gate'].end(drive.Gate.CLOSED)   # drive.run did already, unless it never got that far
         if drive.game_pids():
             if state['written'] or drive.anything_left(game):
@@ -994,6 +1121,7 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
                       'once it is dealt with')
                 rc = rc or 1
     legmarks = [dict(m) for m in legmarks]   # snapshots: the legs' thread may still run when the game ended first
+    busy_ended(state['busy'], legmarks)
     reached = [m['asked'] for m in legmarks[1:] if 'asked' in m]
     for path, at, name in ((log, log_at, 'vehiclecrew.log'), (clog, clog_at, 'coop.log')):
         data = run_log(path, at)
@@ -1008,10 +1136,11 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
         check_wave_window(plans[i], opts, marks, os.path.join(d, 'vehiclecrew.log'))
         run = dict(scenario=leg['scenario'], variant=leg.get('variant', ''), group=leg.get('group'), stay=leg['stay'], ini=leg['ini'], leg=i + 1, legs=len(legs), dll=kept or dll, built=dll,
                    **loaded, warm=warms[i], difficulty=difficulties[i], keys=leg['keys'],
-                   edf_dll=os.path.join(game, 'EDF.dll'), drive_rc=rc, skipped=skipped[i], cycle=None, **marks)
+                   edf_dll=os.path.join(game, 'EDF.dll'), drive_rc=rc, skipped=skipped[i], cycle=None,
+                   busy=state['busy'].summary(), **marks)
         with open(os.path.join(d, 'run.json'), 'w', encoding='utf-8') as f:
             json.dump(run, f, indent=1)
-    failed = [(names[i], m) for i, m in enumerate(legmarks) if 'windows' not in m or m.get('error')]
+    failed = [(names[i], m) for i, m in enumerate(legmarks) if ('windows' not in m and 'ended' not in m) or m.get('error')]
     for name, marks in failed:
         state = 'invalid sample' if 'windows' in marks else 'not sampled'
         print(f'leg {name} {state}: {marks.get("error") or "not reached"}')
@@ -1044,7 +1173,7 @@ def legs_table(dirs: list[str]) -> str:
             errors.append(f'population not held: {pop.get("mean", 0):.0f} of {pop.get("want")} (max {pop.get("max")})')
         err = ('**ERROR** ' + '; '.join(errors).replace('|', '/')) if errors else ''
         if 'cpu' not in run.get('windows', {}):
-            why = (run.get('error') or 'not reached').replace('|', '/')
+            why = (run.get('error') or run.get('ended') or 'not reached').replace('|', '/')
             err = err or '**ERROR** not sampled'
             out.append(f'| {name} | {scenario} | {warm} | not sampled: {why} | | | | | | | {err} |')
             continue
@@ -1082,7 +1211,7 @@ def options(argv: list[str]) -> tuple[str, dict]:
     opts = {'dll': DEFAULT_DLL, 'ab': None, 'rounds': 2, 'warm': None, 'cpu': 20, 'stacks': 20, 'interval': 2,
             'difficulty': 1, 'out': None, 'shots': False, 'restore': False, 'ini': [], 'presentmon': None,
             'cycle': 0, 'cycle_stay': 20.0, 'keys': [], 'legs': [], 'leg_timeout': 900.0, 'next_reboot': False,
-            'flip': None, 'normal_priority': False, 'audible': False, 'stops': [], 'again': None}
+            'flip': None, 'normal_priority': False, 'audible': False, 'stops': [], 'again': None, 'busy_wait': busy_gate.BUSY_WAIT}
     pos = []
     i = 0
     while i < len(argv):
@@ -1119,9 +1248,9 @@ def options(argv: list[str]) -> tuple[str, dict]:
             spec, at, ms = drive.key_option(argv[i + 1] if ':' in argv[i + 1] else argv[i + 1] + ':300')
             opts['keys'].append((spec, at, ms))
             i += 2
-        elif a in ('--warm', '--cycle-stay', '--leg-timeout'):
+        elif a in ('--warm', '--cycle-stay', '--leg-timeout', '--busy-wait'):
             try:
-                opts[a[2:].replace('-', '_')] = seconds(argv[i + 1], positive=a != '--warm')
+                opts[a[2:].replace('-', '_')] = seconds(argv[i + 1], positive=a not in ('--warm', '--busy-wait'))
             except ValueError:
                 raise SystemExit(f'{a} {argv[i + 1]}: a finite number of seconds, not negative') from None
             i += 2
@@ -1264,17 +1393,38 @@ def kept_already(opts: dict, keys: list[tuple[str, dict]]) -> bool:
     return False
 
 
+def paused_text(busy: dict) -> str:
+    pauses = [p for p in busy['pauses'] if 'cause' in p]
+    causes = collections.Counter(p['cause'] for p in pauses)
+    text = (f'Sampling paused {len(pauses)} times (' + ', '.join(f'{k} {n}' for k, n in causes.items()) + f'), {busy["waited"]:.0f} s waited, '
+            f'{busy["voided"]:.0f} s of samples taken again, of the {busy["limit"]:.0f} s allowed. The mission went on meanwhile: one build\'s '
+            'seconds after a pause are of a later moment of it.')
+    return text + (f' Ended early: {busy["over"]}.' if busy['over'] else '') + '\n'
+
+
 def conclude(out: str, opts: dict, keys: list[tuple[str, dict]], std: dict, rc: int) -> str:
     """The standard-ms sections of a finished launch, its results kept. A launch that failed is not kept (it may simply run again);
     neither is one asked no question that left no numbers."""
     texts = []
     named = dict(keys)
+    busy = {}
+    for folder in (out, *(os.path.join(out, n) for n in sorted(os.listdir(out)))):
+        if os.path.isfile(os.path.join(folder, 'run.json')):
+            with open(os.path.join(folder, 'run.json'), encoding='utf-8') as f:
+                busy = json.load(f).get('busy') or {}
+            break
+    if busy.get('pauses') or busy.get('over'):
+        texts.append(paused_text(busy))
     for name, legs in perf_standard.run_legs(out).items():
         if len(opts['legs']) == 1 and keys:
             name = keys[0][0]   # one run: its folder is `out` itself
         result = perf_standard.evaluate(legs, std)
+        if busy.get('over'):
+            result['ended'] = busy['over']
+            if result['problem']:
+                result['problem'] = f'{busy["over"]}; ' + (result['problem'] if result['seconds'] else 'nothing sampled before that')
         texts.append(perf_standard.text_of(result, opts['stops'], name))
-        if name in named and not rc and (opts['stops'] or not result['problem']):
+        if name in named and not rc and (not result['problem'] or opts['stops'] and not busy.get('over')):
             entry = perf_standard.keep(named[name], result, out, [s.text for s in opts['stops']], opts['again'])
             texts.append(f'kept as {entry["id"]}\n')
     return '\n'.join(texts)
@@ -1372,9 +1522,9 @@ def main(argv: list[str]) -> int:
         print('saved in', out)
         return rc
     with open(os.path.join(out, 'run.json'), encoding='utf-8') as f:
-        sampled = 'windows' in json.load(f)
-    if sampled:
-        text = perf_report.report(out) + '\n' + conclude(out, opts, keys, std, rc)
+        run = json.load(f)
+    if 'windows' in run or run.get('ended'):   # ended with nothing: its verdict (UNCLEAR) and why
+        text = (perf_report.report(out) + '\n' if 'windows' in run else '') + conclude(out, opts, keys, std, rc)
         with open(os.path.join(out, 'report.md'), 'w', encoding='utf-8') as f:
             f.write(text)
         print(text)

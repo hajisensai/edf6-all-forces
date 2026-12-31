@@ -19,6 +19,7 @@ import threading
 import time
 
 import _paths  # noqa: F401
+import busy_gate
 import perfrun
 
 ROOT = Path(perfrun.ROOT)
@@ -144,19 +145,6 @@ def ground_fault(text):
     return None
 
 
-def quiet_start():
-    """Wait briefly for unrelated work to subside, before EDF6 has been launched."""
-    began = time.monotonic()
-    a = perfrun.machine_times()
-    while a and time.monotonic() - began < 30:
-        time.sleep(.75)
-        b = perfrun.machine_times()
-        if not b or b[1] <= a[1] or (b[0] - a[0]) * 3 < b[1] - a[1]:
-            break
-        a = b
-    return round(time.monotonic() - began, 2)
-
-
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
             lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False, roster='mixed',
             prefer_cores=False):
@@ -193,6 +181,8 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
     log = perfrun.plugin_log(game)
     mark = perfrun.log_mark(log)
     gate = drive.Gate()
+    busy = busy_gate.Busy()   # paused for in the battle (perfrun._sample); nothing waits before the launch
+    sampled = threading.Event()
     settings = SETTINGS + ('PerfCombat=1',)
     if lean:
         settings = tuple(s for s in settings if not s.startswith(('GpuFxProbe=', 'PerfProbe=', 'PerfHud=')))
@@ -218,11 +208,14 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
     def fire():
         try:
             drive.key(game, button, 1000 * seconds, gate)
+            while busy.log and not sampled.is_set():   # a pause drew the sampling out: fired through to its end
+                drive.key(game, button, 1000, gate)
         except Exception as exc:
             data['key_error'] = str(exc)
 
     def measure():
         try:
+            perfrun.watch_busy(busy, game, gate)
             error = perfrun.wait_next(game, 0, 0, 100, 'range', 1, gate)
             if error:
                 raise RuntimeError(error)
@@ -246,7 +239,8 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
             print('Battle ready. Measuring', seconds, 'seconds', flush=True)
             trigger = threading.Thread(target=fire, daemon=True)
             trigger.start()
-            perfrun.sample(str(out), 0, seconds, stacks, 2, data, fixed_start=True)
+            perfrun.sample(str(out), 0, seconds, stacks, 2, data, busy=busy)
+            sampled.set()
             trigger.join()
             if 'cpu' in data.get('windows', {}):
                 data['start_tod'] = perfrun.tod(data['windows']['cpu'][0])
@@ -256,12 +250,14 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
 
     drive.BELOW_NORMAL = not normal_priority
     try:
-        data['before_launch_wait'] = quiet_start()
         data['launch'] = time.time()
-        data['drive_rc'] = drive.run(game, 'range', 1, seconds + stacks + 165, str(out / 'autopilot.log'),
+        data['drive_rc'] = drive.run(game, 'range', 1, seconds + stacks + 165 + int(busy.limit), str(out / 'autopilot.log'),
                                      place=tuple(place), ini=settings, loadout=str(loadout), extra=('running',),
                                      during=measure, gate=gate, nudge=False, audible=False)
     finally:
+        busy.stop()
+        perfrun.busy_ended(busy, [data])
+        data['busy'] = busy.summary()
         data['returned'] = time.time()
         data['unrestored'] = [name for name, old in before.items() if digest(mods / name) != old]
         data['game_running'] = bool(drive.game_pids())
