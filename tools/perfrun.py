@@ -565,6 +565,13 @@ def check_wave_window(plan, opts: dict, marks: dict, log: str) -> None:
             if any(b'STREAMWORLD map AF_STREAM_RANGE:' in row and b'not streamed' in row for row in rows):
                 marks['error'] = 'range terrain did not load; check the installed STREAM and plugin versions'
                 return
+    if window and not marks.get('error') and os.path.isfile(log):
+        # A player who fell through the ground looks at nothing for the rest of the run: cheap frames, no result.
+        import perf_report
+        fell = perf_report.player_fall(log, window[1])
+        if fell:
+            marks['error'] = f'the player fell through the ground before the measurement ended: {fell}'
+            return
     if window and not marks.get('error') and needs_population(plan, opts):
         import perf_report
         objects = perf_report.read_objects(log, tuple(window))

@@ -986,6 +986,22 @@ def presentmon_summary(path: str) -> dict:
 OBJECTS = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF OBJECTS enemies (-?\d+), player team (-?\d+), friends (-?\d+)')
 
 
+PLAYER_FALL = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] (UNDERGROUND player \S+ went under the ground at .*)')
+
+
+def player_fall(log: str, end: float) -> str | None:
+    """The first row of the local player going under the ground stamped no later than `end` (wall-clock seconds), None
+    without one. Stamps are placed around `end` within half a day, so a run over midnight keeps its order."""
+    with open(log, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = PLAYER_FALL.match(line)
+            if m:
+                late = (int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) - _tod(end) + 43200) % 86400 - 43200
+                if late <= 0:
+                    return f'{m[1]}:{m[2]}:{m[3]} {m[4].strip()}'
+    return None
+
+
 def read_objects(log: str, window: tuple[float, float]) -> dict:
     """The plugin's PERF OBJECTS rows (what the game held: its own team counts, the living only) in `window`: each
     team's mean and max, {} on a build without them."""

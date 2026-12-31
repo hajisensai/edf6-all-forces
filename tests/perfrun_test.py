@@ -1237,6 +1237,15 @@ def wave_ready() -> None:
         marks = {'windows': {'cpu': [0, 20]}}
         perfrun.check_wave_window(gen.Plan(), {'ini': []}, marks, log)
         check('terrain' in marks.get('error', ''), 'enemies standing on an incompatible range never validate a sample')
+        import time
+        end = time.mktime((2026, 1, 2, 0, 0, 20, 0, 0, -1))   # the window runs over midnight
+        fall = '[%s] UNDERGROUND player 0000 went under the ground at (1.0,-24.0,2.0): the surface 9.8 m over it\n'
+        for stamp, invalid in (('23:59:50.000', True), ('00:00:19.000', True), ('00:00:21.000', False)):
+            with open(log, 'w', encoding='utf-8') as f:
+                f.write(fall % stamp)
+            marks = {'windows': {'cpu': [end - 40, end]}}
+            perfrun.check_wave_window(None, {'ini': []}, marks, log)
+            check(('fell through' in marks.get('error', '')) == invalid, f'a player fall at {stamp} invalidates: {invalid}')
 
 
 def combat_capture() -> None:
