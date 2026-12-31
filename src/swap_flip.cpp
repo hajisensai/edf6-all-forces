@@ -73,6 +73,7 @@ unsigned failedCalls=0,occludedCalls=0;
 std::atomic<SwapFlipPresentFn> beforePresent{nullptr};
 // The same for a development probe (smokecap.cpp, SmokeProbeCapture), after the camcorder's, or null.
 std::atomic<SwapFlipPresentFn> probePresent{nullptr};
+std::atomic<SwapFlipPresentFn> callsPresent{nullptr};
 bool presentInstalled=false;   // the leaf at 0x1118B36 (load only: EML6_Load's installs run on one thread)
 
 void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
@@ -253,6 +254,7 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
     }
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
+    if(const SwapFlipPresentFn calls=callsPresent.load(std::memory_order_acquire))calls(chain);
     if(presenter) {
         const auto submitted=presenter->Submit(chain);
         if(FAILED(submitted)) {
@@ -401,6 +403,12 @@ bool SwapFlipProbePresent(SwapFlipPresentFn fn) noexcept {
     return true;
 }
 
+bool SwapFlipCallsPresent(SwapFlipPresentFn fn) noexcept {
+    if(!InstallPresent())return false;
+    callsPresent.store(fn,std::memory_order_release);
+    return true;
+}
+
 void SwapFlipUseWaitable(unsigned latency) noexcept { waitableLatency=latency; }
 
 PresentStats SwapFlipPresentStats() noexcept {
@@ -418,7 +426,7 @@ void SwapFlipWait() noexcept {
 bool InstallSwapFlip(bool flipModel) noexcept {
     nativeRequested=Cfg().nativePresent12 && !Cfg().frameD3D12;
     if(!edf::Matches(image,kCreateCall,kCreateSig,sizeof(kCreateSig)) ||
-       !edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig))) {
+       (!presentInstalled && !edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig)))) {
         Log("FLIP the swap chain's creation or Present is not where docs/re/frame-pacing-re.md has them: blt model kept");
         return false;
     }

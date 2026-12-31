@@ -230,6 +230,16 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 - **日志**：每次召唤写一行 `DEBUGSPAWN`（成功：对象地址、位置、朝向、阵营；失败：原因，例如未预载、联机、`JetPilot=0`、类型检查不通过）；进关时写 `DEBUGSPAWN on: … preloaded`。
 - 离线检查：`debug_spawn_test`（菜单状态机、按键、放置点、目录）、`debug_spawn_ini`（默认关闭、升级后仍关闭、按键不与其它设置冲突）、`debug_spawn_resources`（对照本机 EDF.dll / Root.cpk 核对原生签名和每个 SGO；没装游戏时跳过）、`debug_spawn_launch_guard`（源码守卫：不调用 `JetLaunch` / `HeliLaunch`，有人机只走支援呼叫）。逆向依据见 `docs/notes/debug-spawn.md`。
 
+## D3D11 调用记录
+
+仅供我们自己的测试使用。在插件的 `EDF6VehicleCrew.ini` 的 `[VehicleCrew]` 下手动添加 `D3DCalls`，启动游戏前设置，修改后需重启。
+
+- `0`（默认）关闭记录。
+- `1` 按线程、方法和调用位置计数。
+- `2` 在计数的同时抽样计时。
+
+**模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 文件只写到插件 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据。
+
 ## 原生渲染记录
 
 使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。
