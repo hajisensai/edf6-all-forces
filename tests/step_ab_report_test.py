@@ -1,12 +1,15 @@
 import contextlib
 import io
+import json
 import random
+import re
 import statistics
 import tempfile
 from pathlib import Path
 
 import step_ab_report as report
 
+ROOT = Path(__file__).resolve().parents[1]
 checks = 0
 
 
@@ -17,19 +20,29 @@ def check(ok):
         raise AssertionError(f'check {checks}')
 
 
-def fixture(costs):
-    return [
-        f'[test] STEPAB seg={i} on={0 if i % 2 else -1} steps=240 objects={500 if i < 6 else 1000} '
-        f'cost={cost} cpu={cost - 2} blocked=2 wall=28 pose used=256 stock=1 late=0 moved=0 probed=1 stale=0 faults=0\n'
-        for i, cost in enumerate(costs)
-    ]
+def fixture(items, rounds, off=21.0, saves=None, spread=0.0, growth=0.0):
+    """The rotation's log: a segment every 4 s from t=1000, each item once a round."""
+    rng = random.Random(7)
+    rows = []
+    for i in range(2 * len(items) * rounds + 1):
+        on = items[i // 2 % len(items)] if i % 2 else 'off'
+        cost = off + growth * i + rng.uniform(-spread, spread) - (saves or {}).get(on, 0)
+        rows.append(f'[t] STEPAB seg={i} on={on} steps=180 objects=1000 cost={cost:.4f} cpu={cost - 2:.4f} blocked=2.0000 '
+                    f'wall={cost + 1:.4f} from={1000 + 4 * i}.00 to={1004 + 4 * i}.00 ai=1.0000 slot4=3.0000 bullet=1.0000 '
+                    f'physics=4.0000 slot5={cost - 10:.4f} rest=1.0000 pose used=256 stock=1 late=0 moved=0 probed=1 stale=0 faults=0\n')
+    return rows
 
 
-def run(path, rows, code, floor='0.5'):
+def run(path, rows, code, *stops, pauses=None):
     path.write_text(''.join(rows), encoding='utf-8')
+    side = path.with_name('run.json')
+    side.unlink(missing_ok=True)
+    if pauses is not None:
+        side.write_text(json.dumps({'busy': {'pauses': pauses}}), encoding='utf-8')
     stream = io.StringIO()
     with contextlib.redirect_stdout(stream):
-        check(report.main([str(path), '--item', '0', '--pass', '0.8', '--floor', floor]) == code)
+        got = report.main([str(path), *(a for s in stops for a in ('--stop', s))])
+    check(got == code)
     return stream.getvalue()
 
 
@@ -45,32 +58,69 @@ def coverage(step):
     return held / 4000
 
 
+def several(path):
+    """Each item its own line and verdict, from one log."""
+    items = ['crowdPose', 'teamWake', 'commitFold']
+    rows = fixture(items, 12, saves={'crowdPose': 1, 'teamWake': 0.1, 'commitFold': 0.5}, spread=0.2)
+    text = run(path, rows, 1, 'crowdPose=0.8', 'teamWake=0.25', 'commitFold=0.5')
+    line = {k: next(row for row in text.splitlines() if row.startswith(k + ':')) for k in items}
+    check(line['crowdPose'].endswith('停止线 0.8: 过') and 'pairs 11' in line['crowdPose'])
+    check(line['teamWake'].endswith('停止线 0.25: 不过') and 'pairs 12' in line['teamWake'])
+    check(line['commitFold'].endswith('停止线 0.5: 不明确'))
+    check('used/ants 99.611% stale/probed 0/11' in text)
+    run(path, rows, 0, 'crowdPose=0.8')
+    check('teamWake: saves' in run(path, rows, 3, 'commitFold=0.5') and '无停止线' in run(path, rows, 0))
+    # A drift of the scene falls on every item alike.
+    check('crowdPose: saves 1.0000 95% [1.0000, 1.0000]' in run(path, fixture(items, 12, saves={'crowdPose': 1}, growth=.05), 0, 'crowdPose=1'))
+    # Under ten pairs nothing is settled, however clear it looks.
+    check('pairs 9,' in run(path, fixture(['crowdPose'], 10, saves={'crowdPose': 5}), 3, 'crowdPose=1'))
+    check('pairs 10,' in run(path, fixture(['crowdPose'], 11, saves={'crowdPose': 5}), 0, 'crowdPose=1'))
+    left = ['STEPAB item sound: LEFT OUT, not installed\n', *rows]
+    check('sound: 0 pairs (not installed), 停止线 1: 不明确' in run(path, left, 3, 'sound=1'))
+
+
+def lost(path):
+    """A segment that cannot be compared takes its pairs with it."""
+    rows = fixture(['crowdPose', 'teamWake'], 14, saves={'crowdPose': 1, 'teamWake': 1})
+    whole = run(path, rows, 0, 'crowdPose=1', 'teamWake=1')
+    check('crowdPose: saves 1.0000 95% [1.0000, 1.0000] pairs 13' in whole and 'pairs 14' in whole)
+    check('slot5 1.0000 rest 0.0000 cpu 1.0000 blocked 0.0000 uncounted 0.0000' in whole)
+    for was, now in (('steps=180', 'steps=149'), ('objects=1000', 'objects=899')):
+        bad = rows.copy()
+        bad[10] = bad[10].replace(was, now)   # an off segment between a teamWake and a crowdPose one
+        text = run(path, bad, 0, 'crowdPose=1', 'teamWake=1')
+        check('1 not used (0 in' in text and text.count('pairs 12') == 1 and text.count('pairs 13') == 1)
+    # Busy from 1041.5 to 1043: segment 10 (1040..1044), its cost off the scale. Nothing of it stays.
+    busy = rows.copy()
+    busy[10] = re.sub(r'cost=[\d.]+', 'cost=90.0', busy[10])
+    run(path, busy, 3, 'crowdPose=1', pauses=[])
+    text = run(path, busy, 0, 'crowdPose=1', pauses=[{'cause': 'cpu', 'at': 1041.5, 'seconds': 1.5}, {'error': 'x'}])
+    check('(1 in a busy pause)' in text and 'crowdPose: saves 1.0000 95% [1.0000, 1.0000] pairs 12' in text)
+    # Read a second late: the segment before is lost too. One that never ended takes the rest.
+    check('(2 in a busy' in run(path, rows, 0, 'crowdPose=1', pauses=[{'cause': 'cpu', 'at': 1040.5, 'seconds': 1}]))
+    check('(47 in a busy' in run(path, rows, 3, 'crowdPose=1', pauses=[{'cause': 'cpu', 'at': 1041.5}]))
+
+
 def main():
-    saving = fixture([21, 20] * 14)
-    equal = fixture([21, 21] * 14)
-    rising = fixture([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                      24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37])
+    logic = (ROOT / 'src/step_ab_logic.h').read_text(encoding='utf-8')
+    check(re.findall(r'\{"(\w+)",\d+\}', logic) == list(report.ITEMS))
+    check(tuple(re.search(r'kWindowNames\[kWindows\]=\{(.*?)\}', logic)[1].replace('"', '').split(',')) == report.WINDOWS)
+    keys = (ROOT / 'src/step_ab_logic.h').with_name('config.inc').read_text(encoding='utf-8')
+    check(all(f'L"{key}"' in keys for key in report.ITEMS.values() if key))
+    check(f'FixInt("StepAb",n.stepAb,0,{2 ** len(report.ITEMS) - 1})' in keys)
+    for bad in ('pose=1', 'crowdPose', 'crowdPose=x', 'crowdPose=nan'):
+        try:
+            report.parse_stop(bad)
+            check(False)
+        except ValueError:
+            check(True)
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'vehiclecrew.log'
-        text = run(path, saving, 0)
-        check('pairs=10' in text and 'pose.used=2560' in text)
-        check('used/ants 99.611%' in text and 'stale/probed 0.000%' in text)
-        check('cost=1.0000 95%=[1.0000, 1.0000] cpu=1.0000 blocked=0.0000' in text)
-        run(path, saving, 1, '1')
-        check('cost=0.0000' in run(path, equal, 1))
-        text = run(path, rising, 1)
-        check('pairs=10' in text and 'cost=0.0000' in text)
-        rows, faults = report.read(rising)
-        check(not faults and [on['seg'] for _, on, _ in report.pairs(rows, 0)] == list(range(7, 26, 2)))
-        check('pairs=9' in run(path, saving[:-1], 3))
-        short = saving.copy()
-        short[10] = short[10].replace('steps=240', 'steps=199')
-        check('pairs=8' in run(path, short, 3))
-        run(path, [saving[0].replace('faults=0', 'faults=1'), *saving[1:]], 2)
-        run(path, saving + ['CROWDPOSE FAULT 0xC0000005 at 32\n'], 2)
-        noisy = saving.copy()
-        noisy[7] = noisy[7].replace('cost=20', 'cost=22')
-        check('cost=0.8000 95%=[0.2753, 1.3247]' in run(path, noisy, 1))
+        several(path)
+        lost(path)
+        rows = fixture(['crowdPose'], 14, saves={'crowdPose': 1})
+        run(path, [rows[0].replace('faults=0', 'faults=1'), *rows[1:]], 2, 'crowdPose=0.8')
+        check('crowdPose=' not in run(path, rows + ['CROWDPOSE FAULT 0xC0000005 at 32\n'], 2, 'crowdPose=0.8'))
     for step in (2, 4):
         check(0.94 <= coverage(step) <= 0.965)
     print(f'step_ab_report: {checks} assertions')

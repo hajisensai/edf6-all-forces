@@ -47,6 +47,7 @@
 命令（先编 `perf_ruler` `rip_sampler` `EDF6Autopilot`，插件要用含 `src/perf_standard.cpp` 的版本）：
 
 - 同局 A/B：`python tools/perfrun.py bench:2000 --flip "ObjectUpdateMT=0" --stop "A.step>=0.5"`。`指标>=X` 指 B（`--flip` 那一侧）比 A 至少省 X 标准 ms，`A.指标>=X` 反过来，负数是「最多多花」。指标：`game step ai pre havok object camera draw render`。
+- 一局定案多项优化：`python tools/perfrun.py bench:1500 --rotate crowdPose=0.8 --rotate teamWake=0.25 ...`。插件自己在每个模拟步之间轮换（ini `StepAb`，`src/step_ab.h`）：每次只开一项、中间全关，各项一轮轮循环，场景变化对各项影响相同。成本是整个模拟步里游戏线程的 CPU 时间加等工作线程的时间。结果在 `rotation.md`：每项平均节省、95% 区间、对数、停止线和 过 / 不过 / 不明确；忙碌暂停碰到的段连同它所在的对一起剔除，后面的轮次补上。`uncounted` 是墙钟里没算进成本的部分，它在开和关之间差得多就说明有等待漏计。新项的接法写在 `src/step_ab.h` 开头。
 - 单个版本的上限：`--stop "game<=6.25"`。
 - 两份 DLL：各测一局，再 `python tools/perf_standard.py compare ID_A ID_B --stop "pre>=0.3"`。已有的局重新判：`perf_standard.py judge 输出目录 --stop ...`；查结果：`list` / `show ID`。
 - 同一 DLL、AutoTurret、场景、ini、标尺测过就直接打印旧结果，不开游戏；要重跑写 `--again "原因"`。结果在 `%APPDATA%\EDF6AllForces\perf-results.jsonl`，标准状态在同目录 `ruler-standard.json`（首次自动建立，换 CPU 或标尺版本自动重建）。

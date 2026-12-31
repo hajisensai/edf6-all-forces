@@ -93,6 +93,12 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
                     (tools/perf_standard.py). The run ends in one VERDICT: PASS, FAIL or UNCLEAR, from thread CPU time in the
                     machine's standard ms: a busy machine needs no waiting for and no second run. --flip then runs STOP_ROUNDS
                     x 2 short legs without stack windows (switches that re-enter the mission: STOP_REENTRY_ROUNDS x 2)
+  --rotate NAME=MS  (repeatable) several optimisations settled in one launch of one scenario: the plugin switches them itself (ini
+                    StepAb, src/step_ab.h: one on at a time, each once a round, all off in between) and times whole simulation
+                    steps; NAME must save at least MS ms a step (tools/step_ab_report.py ITEMS). --cpu is how long the rotation is
+                    watched (default ROTATE_CPU), no stack window. A segment cut into by a pause (--busy-wait) is left out with its
+                    pairs, and the watching goes on for as long as the pause took. rotation.md has every item's saving, 95%
+                    interval, pairs and 过 / 不过 / 不明确
   --again REASON    measured already (the same DLL, scene and settings: perf-results.jsonl): the kept result is printed and the
                     game not started, unless this says why it must be (the game crashed, the switch did not take ...); the
                     reason is kept with the new result
@@ -138,6 +144,7 @@ import gamelease  # noqa: E402
 from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
 import busy_gate  # noqa: E402
 import perf_standard  # noqa: E402
+import step_ab_report  # noqa: E402
 
 # bench: soldiers by default (the same S at every E, so the slope is the enemies'); seconds after E is reached before
 # sampling (the enemies walking in from 180-450 m); how long a count that stops rising is waited on before sampling it
@@ -147,6 +154,7 @@ FLIP_CPU = 12       # --flip's clean window a leg (four of them a scenario), unl
 FLIP_STACKS = 8     # a stay leg's stack window: its phases (pre_update ...) for the A/B table, shorter than --stacks
 # --stop: many short legs, not few long ones: the pairs' spread is the interval (perf_standard.saving). The PERF STD rows are a
 # second long, so the old setting's are out after STOP_SETTLE; no stack windows, their suspended threads are not a cost.
+ROTATE_CPU = 600    # --rotate: four items' round is 38 s of steps at 60 a second
 STOP_ROUNDS, STOP_REENTRY_ROUNDS, STOP_CPU, STOP_SETTLE = 6, 4, 10, 2.0
 BENCH_PINNED = 0.95   # the window's mean enemies under this share of E: the report says the count was not held
 WARM = {'grand': 45.0, 'swarm': 30.0, 'horde': 40.0, 'blast': 40.0}   # the waves need this long to fill up; a stock mission's start: 25 s
@@ -1225,7 +1233,7 @@ def options(argv: list[str]) -> tuple[str, dict]:
     opts = {'dll': DEFAULT_DLL, 'ab': None, 'rounds': 2, 'warm': None, 'cpu': 20, 'stacks': 20, 'interval': 2,
             'difficulty': 1, 'out': None, 'shots': False, 'restore': False, 'ini': [], 'presentmon': None,
             'cycle': 0, 'cycle_stay': 20.0, 'keys': [], 'legs': [], 'leg_timeout': 900.0, 'next_reboot': False,
-            'flip': None, 'normal_priority': False, 'audible': False, 'calls': 0, 'stops': [], 'again': None, 'busy_wait': busy_gate.BUSY_WAIT}
+            'flip': None, 'normal_priority': False, 'audible': False, 'calls': 0, 'stops': [], 'rotate': {}, 'again': None, 'busy_wait': busy_gate.BUSY_WAIT}
     pos = []
     i = 0
     while i < len(argv):
@@ -1248,6 +1256,15 @@ def options(argv: list[str]) -> tuple[str, dict]:
             i += 2
         elif a == '--stop':
             opts['stops'].append(argv[i + 1])
+            i += 2
+        elif a == '--rotate':
+            try:
+                name, stop = step_ab_report.parse_stop(argv[i + 1])
+            except ValueError as e:
+                raise SystemExit(f'--rotate {e}') from None
+            if not step_ab_report.ITEMS[name]:
+                raise SystemExit(f'--rotate {name}: its module is not in this build')
+            opts['rotate'][name] = stop
             i += 2
         elif a == '--again':
             opts['again'] = argv[i + 1].strip()
@@ -1303,6 +1320,15 @@ def options(argv: list[str]) -> tuple[str, dict]:
             opts['cpu'] = STOP_CPU if opts['stops'] else FLIP_CPU
     if opts['stops'] and (opts['ab'] or opts['cycle']):
         raise SystemExit('--stop: not with --ab (measure each DLL once, then perf_standard.py compare) or --cycle')
+    if opts['rotate']:
+        if len(legs) > 1 or opts['flip'] or opts['ab'] or opts['cycle'] or opts['stops']:
+            raise SystemExit('--rotate is one scenario in one launch: not with legs, --flip, --ab, --cycle or --stop')
+        names = list(step_ab_report.ITEMS)
+        opts['ini'] = [f'StepAb={sum(1 << names.index(n) for n in opts["rotate"])}',
+                       *(f'{step_ab_report.ITEMS[n]}=1' for n in opts['rotate']), *opts['ini']]
+        opts['stacks'] = 0
+        if '--cpu' not in argv:
+            opts['cpu'] = ROTATE_CPU
     opts['stops'] = [perf_standard.parse_stop(s, bool(opts['flip'])) for s in opts['stops']]
     if len(legs) > 1:
         for bad, why in ((opts['ab'], '--ab'), (opts['cycle'], '--cycle'), (opts['keys'], '--key (key= on a leg)')):
@@ -1449,6 +1475,28 @@ def conclude(out: str, opts: dict, keys: list[tuple[str, dict]], std: dict, rc: 
     return '\n'.join(texts)
 
 
+def rotation(out: str, run: dict, stops: dict[str, float]) -> int:
+    """--rotate's verdicts (rotation.md): what the plugin timed, without the segments the machine was too busy in."""
+    log = os.path.join(out, 'vehiclecrew.log')
+    if not os.path.isfile(log):
+        return 1
+    with open(log, encoding='utf-8', errors='replace') as rows:
+        text, code = step_ab_report.report(rows, stops, step_ab_report.pauses_of(run))
+    if run.get('error'):
+        text += f'the run failed: {run["error"]}\n'
+        code = code or 1
+    held = run.get('population')
+    if held and not held['held']:
+        text += f'the enemies were not held: mean {held["mean"]:.0f} of {held["want"]}\n'
+    if (run.get('busy') or {}).get('pauses'):
+        text += '\n' + paused_text(run['busy'])
+    with open(os.path.join(out, 'rotation.md'), 'w', encoding='utf-8') as f:
+        f.write(text)
+    print(text)
+    print('saved in', out)
+    return code
+
+
 def loads_report(out: str) -> str:
     """A load run's loads.md: each entry of the launch (perf_report.read_loads), cold first."""
     import perf_report
@@ -1478,7 +1526,7 @@ def main(argv: list[str]) -> int:
             print('the range mission put back' if gen.restore_scenario(game) else 'no range mission kept to put back')
             whole = drive.restore_placed(game)   # the placed DLLs and ini, the autopilot
         return 0 if whole else 1
-    judged = not opts['ab'] and not opts['cycle']
+    judged = not opts['ab'] and not opts['cycle'] and not opts['rotate']
     for path, target in ((SAMPLER, 'rip_sampler'), (AUTOPILOT, 'EDF6Autopilot'),
                          *(((perf_standard.RULER, 'perf_ruler'),) if judged else ())):
         if not os.path.isfile(path):   # both EXCLUDE_FROM_ALL: build.cmd alone does not make them
@@ -1545,6 +1593,8 @@ def main(argv: list[str]) -> int:
         return rc
     with open(os.path.join(out, 'run.json'), encoding='utf-8') as f:
         run = json.load(f)
+    if opts['rotate']:
+        return rotation(out, run, opts['rotate']) or rc
     if 'windows' in run or run.get('ended'):   # ended with nothing: its verdict (UNCLEAR) and why
         text = (perf_report.report(out) + '\n' if 'windows' in run else '') + conclude(out, opts, keys, std, rc)
         with open(os.path.join(out, 'report.md'), 'w', encoding='utf-8') as f:

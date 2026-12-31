@@ -2016,6 +2016,35 @@ def loadtime_rows() -> None:
         check(rc == 0 and 'none.log: no LOADTIME rows' in out.getvalue(), 'perf_report --loadtime prints each log')
 
 
+def rotation_run() -> None:
+    """--rotate: the ini that lets the plugin switch the items, a long window without stacks, one verdict an item from its log."""
+    from step_ab_report_test import fixture
+    scenario, o = perfrun.options(['bench:1500', '--dll', 'installed', '--rotate', 'crowdPose=0.8', '--rotate', 'teamWake=0.25',
+                                   '--ini', 'X=1'])
+    check(scenario == 'bench:1500' and o['ini'] == ['StepAb=17', 'CrowdPose=1', 'TeamWakeFast=1', 'X=1'] and
+          (o['cpu'], o['stacks']) == (perfrun.ROTATE_CPU, 0) and o['rotate'] == {'crowdPose': 0.8, 'teamWake': 0.25},
+          '--rotate: StepAb, each item switched on, watched long, nothing suspended')
+    for bad in (['M001', 'RM015'], ['M001', '--stop', 'step<=20'], ['M001', '--flip', 'A=1'], ['M001', '--cycle', '2'],
+                ['M001', '--rotate', 'sound=1'], ['M001', '--rotate', 'pose=1']):
+        try:
+            perfrun.options([*bad, '--dll', 'installed', '--rotate', 'crowdPose=1'])
+            check(False, f'{bad} refused with --rotate')
+        except SystemExit:
+            pass
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, 'vehiclecrew.log'), 'w', encoding='utf-8') as f:
+            f.writelines(fixture(['crowdPose', 'teamWake'], 14, saves={'crowdPose': 1, 'teamWake': 0.1}))
+        busy = {'limit': 600, 'waited': 2, 'voided': 0, 'over': None, 'pauses': [{'cause': 'cpu', 'at': 1041.5, 'seconds': 1.5}]}
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = perfrun.rotation(d, {'busy': busy, 'population': {'want': 1500, 'mean': 1200, 'held': False}}, o['rotate'])
+        text = said.getvalue()
+        check(code == 1 and 'pairs 12, 停止线 0.8: 过' in text and '停止线 0.25: 不过' in text and '(1 in a busy pause)' in text and
+              'mean 1200 of 1500' in text and 'Sampling paused 1 times' in text, 'the verdicts, without the busy segment: ' + text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(perfrun.rotation(d, {'error': 'x'}, {'crowdPose': 0.8}) == 1, 'a failed run is no pass')
+            check(perfrun.rotation(d, {}, {'crowdPose': 0.8}) == 0, 'every line passed')
+
+
 busy_gate.probe_of = lambda *_: busy_gate.Load   # this machine's own load is not these tests' (tests/busy_gate_test.py)
 scenario_files()
 log_turnover()
@@ -2042,6 +2071,7 @@ combat_capture()
 combat_batch()
 legs_run()
 flip_run()
+rotation_run()
 contention_run()
 print(f'{len(failures)} failed' if failures else 'all passed')
 sys.exit(1 if failures else 0)

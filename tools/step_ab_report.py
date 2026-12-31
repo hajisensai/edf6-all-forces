@@ -1,13 +1,31 @@
-"""Compare alternating simulation segments within one mission."""
+"""What each optimisation of a StepAb launch saves a simulation step (src/step_ab.h), all of them from the one mission.
+
+  python tools/step_ab_report.py vehiclecrew.log --stop crowdPose=0.8 --stop teamWake=0.25
+
+A stop line is the least saving, in ms a step, written before the launch. The whole 95% interval at or over it: 过; all of it
+under: 不过; else, or with fewer than MIN_PAIRS pairs: 不明确. tools/perfrun.py --rotate runs the launch and this together.
+Exit code: 0 every stop line passed, 1 one failed, 2 a fault was logged, 3 one is unclear.
+"""
+from __future__ import annotations
+
 import _paths  # noqa: F401
 
 import argparse
+import json
 import math
 import re
 import statistics
 from collections import Counter
 from pathlib import Path
 
+# ini StepAb's bits in order (src/step_ab_logic.h kKinds) and each item's own switch; None: not on this branch yet
+ITEMS = {'crowdPose': 'CrowdPose', 'enlist': None, 'ball': None, 'distant': None, 'teamWake': 'TeamWakeFast',
+         'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': None, 'seats': None, 'sound': None}
+WINDOWS = ('ai', 'slot4', 'bullet', 'physics', 'slot5', 'rest')
+MIN_PAIRS = 10
+MIN_STEPS = 150        # of a segment's 180: the rest were steps of the paused game
+MIN_OBJECTS = 0.9      # of the launch's fullest segment
+PAUSE_LEAD = 1.0       # tools/busy_gate.py looks once a second: a load is up to that much older than its first reading
 # Two-sided 95% Student critical values, df 1..60. Keep df 60 for longer runs.
 T975 = (
     12.706205, 4.302653, 3.182446, 2.776445, 2.570582, 2.446912, 2.364624, 2.306004, 2.262157, 2.228139,
@@ -17,42 +35,62 @@ T975 = (
     2.019541, 2.018082, 2.016692, 2.015368, 2.014103, 2.012896, 2.011741, 2.010635, 2.009575, 2.008559,
     2.007584, 2.006647, 2.005746, 2.004879, 2.004045, 2.003241, 2.002465, 2.001717, 2.000995, 2.000298,
 )
-FIELDS = ('seg', 'on', 'steps', 'objects', 'cost', 'cpu', 'blocked', 'wall')
-ROW = re.compile(r'\bSTEPAB\s+' + r'\s+'.join(key + r'=(-?\d+(?:\.\d+)?)' for key in FIELDS) + r'(.*)')
+FIELDS = ('seg', 'on', 'steps', 'objects', 'cost', 'cpu', 'blocked', 'wall', 'from', 'to')
+ROW = re.compile(r'\bSTEPAB\s+' + r'\s+'.join(key + r'=(\w+(?:\.\d+)?)' for key in FIELDS) + r'(.*)')
+LEFT_OUT = re.compile(r'\bSTEPAB item (\w+): LEFT OUT, (.*)')
 
 
 def read(lines):
-    rows = []
+    """The segments, the faults, and why an asked item was not in the rotation."""
+    rows, absent = [], {}
     faults = 0
     for line in lines:
         if 'CROWDPOSE FAULT' in line:
             faults += 1
+        if out := LEFT_OUT.search(line):
+            absent[out[1]] = out[2].strip()
         match = ROW.search(line)
         if not match:
             continue
-        row = {k: float(v) for k, v in zip(FIELDS, match.groups())}
+        row = {k: v if k == 'on' else float(v) for k, v in zip(FIELDS, match.groups())}
+        row['uncounted'] = row['wall'] - row['cost']
         counters = Counter()
         module = ''
-        for token in match.group(9).split():
+        for token in match[len(FIELDS) + 1].split():
             key, sep, value = token.partition('=')
             if not sep:
                 module = key + '.'
+            elif not module:
+                row[key] = float(value)
             elif value.isdecimal():
                 counters[module + key] += int(value)
         row['notes'] = counters
         rows.append(row)
     # A worker fault can occur in warm-up or in the unfinished final segment.
     reported = sum(n for row in rows for k, n in row['notes'].items() if k.split('.')[-1] == 'faults')
-    return rows, max(faults, reported)
+    return rows, max(faults, reported), absent
+
+
+def pauses_of(run):
+    """The stretches of a perfrun run.json in which the machine was too busy, as (begin, end); one never ended goes on."""
+    return [(p['at'] - PAUSE_LEAD, p['at'] + p.get('seconds', math.inf))
+            for p in (run.get('busy') or {}).get('pauses', []) if 'at' in p]
+
+
+def usable(rows, pauses=()):
+    """The rows, None where one cannot be compared: a pair with a None in it is lost, a later round of the rotation makes it up."""
+    threshold = max((r['objects'] for r in rows), default=0) * MIN_OBJECTS
+    return [r if r['steps'] >= MIN_STEPS and r['objects'] >= threshold and
+            not any(r['from'] < end and r['to'] > begin for begin, end in pauses) else None for r in rows]
 
 
 def pairs(rows, item):
-    threshold = max((r['objects'] for r in rows), default=0) * 0.9
-    valid = [r if r['steps'] >= 200 and r['objects'] >= threshold else None for r in rows[1:-1]]
-    for left, on, right in zip(valid, valid[1:], valid[2:]):
+    """(off, on, off) neighbours; `rows` from usable. The mission's first segment has its loading in it."""
+    rows = rows[1:]
+    for left, on, right in zip(rows, rows[1:], rows[2:]):
         if not (left and on and right):
             continue
-        if left['on'] == right['on'] == -1 and on['on'] == item and left['seg'] + 1 == on['seg'] == right['seg'] - 1:
+        if left['on'] == right['on'] == 'off' and on['on'] == item and left['seg'] + 1 == on['seg'] == right['seg'] - 1:
             yield left, on, right
 
 
@@ -67,46 +105,80 @@ def error95(cost, segments):
     return T975[min(n - 1, 60) - 1] * statistics.stdev(cost) / math.sqrt(n) * widen
 
 
+def verdict(mean, error, n, stop):
+    if n < MIN_PAIRS or mean - error < stop <= mean + error:
+        return '不明确'
+    return '过' if mean - error >= stop else '不过'
+
+
+def report(lines, stops, pauses=()):
+    """(text, exit code) over every item seen or asked."""
+    rows, faults, absent = read(lines)
+    good = usable(rows, pauses)
+    cut = sum(any(r['from'] < end and r['to'] > begin for begin, end in pauses) for r in rows)
+    text = [f'STEPAB {len(rows)} segments, {sum(r is None for r in good)} not used ({cut} in a busy pause), faults {faults}; '
+            'ms a simulation step']
+    results = []
+    for item in ITEMS:
+        samples = list(pairs(good, item))
+        n = len(samples)
+        stop = stops.get(item)
+        if not n and stop is None and not any(r['on'] == item for r in rows):
+            continue
+        line = '无停止线' if stop is None else f'停止线 {stop:g}'
+        if not n:
+            why = f' ({absent[item]})' if item in absent else ''
+            text.append(f'{item}: 0 pairs{why}, {line}' + ('' if stop is None else ': 不明确'))
+            results.append('不明确' if stop is not None else '')
+            continue
+
+        def saved(key):
+            return [(left[key] + right[key]) / 2 - on[key] for left, on, right in samples]
+
+        cost = saved('cost')
+        mean, error = statistics.mean(cost), error95(cost, [on['seg'] for _, on, _ in samples])
+        result = '' if stop is None else verdict(mean, error, n, stop)
+        if faults and item == 'crowdPose' and result:
+            result = '不明确'
+        results.append(result)
+        text.append(f'{item}: saves {mean:.4f} 95% [{mean - error:.4f}, {mean + error:.4f}] pairs {n}, {line}' + (f': {result}' if result else ''))
+        text.append('  ' + ' '.join(f'{k} {statistics.mean(saved(k)):.4f}' for k in (*WINDOWS, 'cpu', 'blocked', 'uncounted')))
+        notes = Counter()
+        for _, on, _ in samples:
+            notes.update(on['notes'])
+        if item == 'crowdPose' and (ants := notes['pose.used'] + notes['pose.stock']):
+            text.append(f'  used/ants {notes["pose.used"] / ants:.3%} stale/probed {notes["pose.stale"]}/{notes["pose.probed"]}')
+    code = 2 if faults else 1 if '不过' in results else 3 if '不明确' in results else 0
+    return '\n'.join(text) + '\n', code
+
+
+def parse_stop(text):
+    name, sep, value = text.partition('=')
+    try:
+        stop = float(value)
+    except ValueError:
+        stop = math.nan
+    if name not in ITEMS or not sep or not math.isfinite(stop):
+        raise ValueError(f'{text}: NAME=MS, NAME one of {" ".join(ITEMS)}')
+    return name, stop
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('log', type=Path)
-    parser.add_argument('--item', type=int, choices=range(4), required=True)
-    parser.add_argument('--pass', dest='minimum', type=float)
-    parser.add_argument('--floor', type=float)
+    parser.add_argument('--stop', action='append', default=[], metavar='NAME=MS')
+    parser.add_argument('--run', type=Path, help='perfrun\'s run.json with the busy pauses (default: the one beside the log)')
     args = parser.parse_args(argv)
-    if (args.minimum is None) != (args.floor is None):
-        parser.error('--pass and --floor must be given together')
+    try:
+        stops = dict(map(parse_stop, args.stop))
+    except ValueError as e:
+        parser.error(str(e))
+    run = args.run or args.log.with_name('run.json')
+    pauses = pauses_of(json.loads(run.read_text(encoding='utf-8'))) if args.run or run.is_file() else ()
     with args.log.open(encoding='utf-8', errors='replace') as log:
-        rows, faults = read(log)
-    samples = list(pairs(rows, args.item))
-    n = len(samples)
-    notes = Counter()
-    for _, on, _ in samples:
-        notes.update(on['notes'])
-    print(f'item={args.item} pairs={n} faults={faults}', *(f'{k}={v}' for k, v in notes.items()))
-    if args.item == 0:
-        for name, value, total in [('used/ants', notes['pose.used'], notes['pose.used'] + notes['pose.stock']),
-                                   ('stale/probed', notes['pose.stale'], notes['pose.probed'])]:
-            print(name, f'{value / total:.3%}' if total else 'n/a')
-    if not n:
-        return 2 if faults else 3
-
-    def savings(key):
-        return [(left[key] + right[key]) / 2 - on[key] for left, on, right in samples]
-
-    cost = savings('cost')
-    mean = statistics.mean(cost)
-    error = error95(cost, [on['seg'] for _, on, _ in samples])
-    low = mean - error
-    print(f'saved ms/step cost={mean:.4f} 95%=[{low:.4f}, {mean + error:.4f}] '
-          f'cpu={statistics.mean(savings("cpu")):.4f} blocked={statistics.mean(savings("blocked")):.4f}')
-    if faults:
-        return 2
-    if n < 10:
-        return 3
-    if args.minimum is not None and not (mean >= args.minimum and low > args.floor):
-        return 1
-    return 0
+        text, code = report(log, stops, pauses)
+    print(text, end='')
+    return code
 
 
 if __name__ == '__main__':
