@@ -129,6 +129,9 @@ struct WorldView {
     pacing::WorldFlushPolicy policy;
     unsigned requests,submits,queries;
 };
+// Every verified view consumes its recorded scene mode. Only activeView
+// opts in to batching and the other optional pacing work at render time.
+thread_local WorldView* verifiedView=nullptr;
 thread_local WorldView* activeView=nullptr;
 std::atomic<bool> batchReady{false};
 namespace trialsurface {
@@ -157,23 +160,28 @@ unsigned InstallMaterials() noexcept {
     return n;
 }
 void ProcessView(void* camera,void* commander) {
-    WorldView view{camera,commander,~0u,{0,UmbraLatentQueriesActive(),static_cast<unsigned>(Cfg().worldFlushEvery)},0,0,0};
+    const auto& cfg=Cfg();
+    WorldView view{camera,commander,~0u,{0,UmbraLatentQueriesActive(),static_cast<unsigned>(cfg.worldFlushEvery)},0,0,0};
+    auto* const outer=verifiedView;
     auto* const previous=activeView;
-    activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
-    const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;
+    const bool installed=scenedraw::ViewsInstalled();
+    verifiedView=installed ? &view : nullptr;
+    activeView=cfg.enabled && cfg.frameRateCap ? verifiedView : nullptr;
+    const auto cycles=!previous && activeView && cfg.debug && cfg.perfCombat ? threadcpu::Cycles() : 0;
     const auto start=cycles ? perfprobe::work::Now() : 0;
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
     const bool palettes=(activeView || previous) && BeginPaletteView();
     scenedraw::NoteView(true);
-    if(activeView)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),true);
+    if(installed)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),true);
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
         scenedraw::NoteView(false);
-        if(activeView)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),false);
+        if(installed)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),false);
         if(palettes)EndPaletteView(Cfg().debug && (Cfg().perfCombat || Cfg().perfProbe));
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
+        verifiedView=outer;
     }
     if(cycles) {
         const auto ticks=perfprobe::work::Now()-start;
@@ -191,7 +199,7 @@ void ProcessView(void* camera,void* commander) {
     }
 }
 void WorldCommand(unsigned char* commander,unsigned command) {
-    auto* const view=activeView;
+    auto* const view=verifiedView;
     const auto before=view ? view->command : ~0u;
     if(view)view->command=view->commander==commander ? command : ~0u;
     scenedraw::NoteBarrier(command);

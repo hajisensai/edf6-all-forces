@@ -1,10 +1,12 @@
 // Check the native physics patches against the original code on a private EDF.dll mapping.
 #include "../src/native_body_math.cpp"
+#include "../src/frame_pacing.cpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <intrin.h>
 #include <memory>
 #include <random>
@@ -19,8 +21,11 @@ void Log(const char* format,...) noexcept {
 }
 Config testConfig{};
 const Config& Cfg() noexcept {return testConfig;}
-bool testViewsInstalled=true;
-bool scenedraw::ViewsInstalled() noexcept {return testViewsInstalled;}
+bool BeginPaletteView() noexcept {return false;}
+void EndPaletteView(bool) noexcept {}
+bool InSession() noexcept {return false;}
+bool ConfirmedOfflineSession() noexcept {return true;}
+long CaptureBackBuffer(IDXGISwapChain*,ID3D11Texture2D**) noexcept {return E_NOTIMPL;}
 }
 
 namespace {
@@ -906,10 +911,13 @@ bool LockConeCases() {
     return valid && r1 && r2;
 }
 
-unsigned sceneChecks=0;
+unsigned sceneChecks=0,sceneFailures=0;
 bool SceneCheck(bool ok) {
     ++sceneChecks;
-    if(!ok)std::printf("scene occlusion check %u failed (mode %d)\n",sceneChecks,testConfig.sceneOcclusion);
+    if(!ok) {
+        ++sceneFailures;
+        std::printf("scene occlusion check %u failed (mode %d)\n",sceneChecks,testConfig.sceneOcclusion);
+    }
     return ok;
 }
 
@@ -920,6 +928,47 @@ void __fastcall CaptureProperties(void* camera,unsigned props) {
 constexpr unsigned cameraSites[]={0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526};
 static_assert(std::size(kUmbraSetPropsCalls)==std::size(cameraSites));
 
+// Replace only Umbra's processVisibility and the stock Commander body.
+// Reach both hooks through the installed process call and Commander slot.
+struct Invocation {
+    const std::function<void()>& body;
+    unsigned calls=0;
+};
+thread_local Invocation* processing=nullptr;
+thread_local Invocation* dispatching=nullptr;
+void FakeProcess(void*,void*) {
+    ++processing->calls;
+    processing->body();
+}
+void FakeCommander(void*,unsigned) {
+    ++dispatching->calls;
+    if(dispatching->body)dispatching->body();
+}
+bool InstallViewFixture() {
+    if(!InstallFramePacing() || !InstallRenderFence() || !scenedraw::ViewsInstalled())return false;
+    auto** const slot=reinterpret_cast<void**>(image+0x1756870);
+    auto* const thunk=edf::AllocateNearThunk(image+kCommander,reinterpret_cast<void*>(&FakeCommander));
+    return edf::PatchVtableSlot(slot,*slot,reinterpret_cast<void*>(&FakeProcess)) && thunk &&
+           edf::RedirectToThunk(image+kCommander,image+kCommander,9,thunk,edf::Branch::kJump);
+}
+bool RunView(void* camera,unsigned char* commander,const std::function<void()>& body) {
+    Invocation call{body};
+    auto* const previous=processing;
+    processing=&call;
+    const auto depth=sceneViews.size();
+    Redirected<decltype(&ProcessView)>(0x11B5AF9)(camera,commander);
+    processing=previous;
+    return SceneCheck(call.calls==1 && sceneViews.size()==depth && queuedMode==-1);
+}
+bool Skipped(unsigned char* commander,unsigned command,const std::function<void()>& stock={}) {
+    Invocation call{stock};
+    auto* const previous=dispatching;
+    dispatching=&call;
+    edf::At<decltype(&WorldCommand)>(image,0x1AE5290)(commander,command);
+    dispatching=previous;
+    return call.calls==0;
+}
+
 bool SceneInstallFailures(const char* path) {
     // Fresh private mapping per failure. Include actual redirects after all
     // cameras have succeeded, as well as the three view registration failures.
@@ -929,7 +978,8 @@ bool SceneInstallFailures(const char* path) {
         0x1198656,0x11B6DDA,0x11B5ABD,0x11B41F0,0x11B51F0,1,2,3
     };
     for(const auto site:failures) {
-        testViewsInstalled=site!=1;
+        if(site!=1 && !InstallViewFixture())return false;
+        if(!SceneCheck(scenedraw::ViewsInstalled()==(site!=1)))return false;
         if(site==2)for(auto& edge:scenedraw::viewEdges)edge.store([](void*,unsigned char*,bool) noexcept {});
         if(site==3)scenedraw::onSkip.store([](unsigned char*,unsigned) noexcept {return false;});
         if(site>3) {
@@ -945,10 +995,14 @@ bool SceneInstallFailures(const char* path) {
         for(int mode:{1,2,3}) {
             testConfig.sceneOcclusion=mode;
             unsigned char commander[0x100]{};
-            scenedraw::NoteViewEdge(nullptr,commander,true);
-            if(!SceneCheck(EffectiveSceneOcclusion()==0 && !scenedraw::SkipCommand(commander,4) &&
-                           !ReplacePrepass(1)))return false;
-            scenedraw::NoteViewEdge(nullptr,commander,false);
+            if(site==1) {
+                if(!SceneCheck(!scenedraw::onSkip.load() && EffectiveSceneOcclusion()==0 && !ReplacePrepass(1)))return false;
+            } else {
+                bool valid=false;
+                if(!RunView(nullptr,commander,[&] {
+                    valid=SceneCheck(EffectiveSceneOcclusion()==0 && !Skipped(commander,4) && !ReplacePrepass(1));
+                }) || !valid)return false;
+            }
         }
         if(UmbraLatentQueriesActive()) {
             auto** const slot=reinterpret_cast<void**>(image+0x1756888);
@@ -960,11 +1014,12 @@ bool SceneInstallFailures(const char* path) {
         for(auto& edge:scenedraw::viewEdges)edge.store(nullptr);
         scenedraw::onSkip.store(nullptr);
         umbraLatentInstalled.store(false);
+        batchReady.store(false);
         if(!FreeLibrary(reinterpret_cast<HMODULE>(image)))return false;
         image=reinterpret_cast<unsigned char*>(LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES));
         if(!image)return false;
     }
-    testViewsInstalled=true;
+    if(!InstallViewFixture())return false;
     testConfig.sceneOcclusion=0;
     return true;
 }
@@ -981,6 +1036,10 @@ void __fastcall FakeRecord(void* camera,void* dst,void* src) {
     testConfig.sceneOcclusion=testConfig.sceneOcclusion==2 ? 0 : 2;
     Redirected<CopyViewFn>(0x11B6DDA)(static_cast<unsigned char*>(dst),static_cast<unsigned char*>(src));
 }
+bool QueuedQuery(bool quick);
+struct FlushContext {void** vtable; unsigned calls=0;};
+void STDMETHODCALLTYPE CountFlush(FlushContext* ctx) {++ctx->calls;}
+
 bool QueuedViewCases() {
     void* unused=nullptr;
     for(unsigned site:{0x11B41F0u,0x11B51F0u,0x11B6AA0u}) {
@@ -988,36 +1047,68 @@ bool QueuedViewCases() {
                                                  reinterpret_cast<void*>(&CopyCommandHeader);
         if(!edf::DetourEntry(image+site,image+site,site==0x11B6AA0 ? 20 : 16,replacement,&unused))return false;
     }
-    constexpr int modes[]={0,2,0,1,3};
+    struct Case {int mode,cap; bool enabled; int liveCap; bool liveEnabled; int expected;};
+    constexpr Case cases[]={
+        {0,170,true,170,true,0},{2,170,true,170,true,2},{0,170,true,170,true,0},
+        {1,170,true,170,true,1},{3,170,true,170,true,3},
+        {2,170,true,0,true,2},{3,170,true,170,false,3}, // switch after recording
+        {1,0,true,0,true,1},{2,0,true,170,true,0},{3,0,true,170,true,0},
+        {1,170,false,170,true,0},{2,170,false,170,true,0}
+    };
     unsigned camera=0;
-    unsigned char commands[std::size(modes)][0x28]{},header[0x28]{};
+    unsigned char commands[std::size(cases)][0x28]{},header[0x28]{};
     edf::Put(header,0,&camera);
-    for(unsigned i=0;i<std::size(modes);++i) {
-        testConfig.sceneOcclusion=modes[i];
+    for(unsigned i=0;i<std::size(cases);++i) {
+        const auto& c=cases[i];
+        testConfig.enabled=c.enabled;
+        testConfig.frameRateCap=c.cap;
+        testConfig.sceneOcclusion=c.mode;
         Redirected<RecordViewFn>(0x1198656)(&camera,commands[i],header);
-        if(!SceneCheck(camera==(modes[i]>=2 ? 0x09u : 0x8Fu)))return false;
+        if(!SceneCheck(camera==(c.expected>=2 ? 0x09u : 0x8Fu)))return false;
     }
     bool valid=true;
     std::thread render([&] {
         unsigned char commander[0x100]{},other[0x100]{},copy[0x28]{};
         edf::Put(other,0xE4,2);
-        for(unsigned i=0;i<std::size(modes);++i) {
-            const int mode=modes[i];
-            testConfig.sceneOcclusion=(mode+1)%4;
+        for(unsigned i=0;i<std::size(cases);++i) {
+            const auto& c=cases[i];
+            const int mode=c.expected;
+            testConfig.enabled=c.liveEnabled;
+            testConfig.frameRateCap=c.liveCap;
+            testConfig.sceneOcclusion=c.cap==c.liveCap && c.enabled==c.liveEnabled ? (mode+1)%4 : c.mode;
             Redirected<CopyViewFn>(0x11B5ABD)(copy,commands[i]);
-            scenedraw::NoteViewEdge(&camera,commander,true);
-            testConfig.sceneOcclusion=(mode+2)%4;
-            valid&=SceneCheck(EffectiveSceneOcclusion()==mode && !scenedraw::SkipCommand(other,4));
-            valid&=SceneCheck(scenedraw::SkipCommand(commander,4)==(mode>=2));
-            scenedraw::NoteViewEdge(nullptr,other,true);
-            valid&=SceneCheck(!scenedraw::SkipCommand(other,4) && !ReplacePrepass(1));
-            scenedraw::NoteViewEdge(nullptr,other,false);
-            valid&=SceneCheck(EffectiveSceneOcclusion()==mode && ReplacePrepass(1)==(mode>=2));
-            scenedraw::NoteViewEdge(&camera,commander,false);
-            valid&=SceneCheck(!ReplacePrepass(1));
+            const auto before=sceneFailures;
+            RunView(&camera,commander,[&] {
+                testConfig.sceneOcclusion=(mode+2)%4;
+                SceneCheck(sceneViews.size()==1 && EffectiveSceneOcclusion()==mode && !Skipped(other,4));
+                // Also exercise the opaque-only path when Umbra emits no command 4.
+                const bool prepass=c.liveEnabled;
+                if(prepass)SceneCheck(Skipped(commander,4)==(mode>=2));
+                RunView(nullptr,other,[&] {
+                    SceneCheck(!Skipped(other,4) && !ReplacePrepass(1));
+                });
+                SceneCheck(EffectiveSceneOcclusion()==mode && ReplacePrepass(1)==(prepass && mode>=2));
+                SceneCheck(!Skipped(commander,6,[&] {QueuedQuery(mode==1);}));
+                void* table[112]{};
+                table[111]=reinterpret_cast<void*>(&CountFlush);
+                FlushContext ctx{table};
+                SceneCheck(!Skipped(commander,1,[&] {
+                    SceneCheck(ReplacePrepass(1)==(mode>=2));
+                    WorldFlush(reinterpret_cast<ID3D11DeviceContext*>(&ctx));
+                }));
+                SceneCheck(ctx.calls==(c.liveCap && c.liveEnabled ? 0u : 1u));
+                SceneCheck(!Skipped(commander,1) && !ReplacePrepass(1));
+            });
+            SceneCheck(!ReplacePrepass(1) && sceneViews.empty());
+            const bool ok=sceneFailures==before;
+            if(!ok)std::printf("queued mode %d cap %d->%d enabled %d->%d failed\n",
+                               c.mode,c.cap,c.liveCap,c.enabled,c.liveEnabled);
+            valid&=ok;
         }
     });
     render.join();
+    testConfig.enabled=true;
+    testConfig.frameRateCap=170;
     return valid;
 }
 
@@ -1054,9 +1145,8 @@ bool PrepassCases() {
                 auto expected=commander;
                 const bool skip=type==0 && command==4 && mode>=2;
                 if(skip)std::memset(expected.data()+0x70,0,8);
-                scenedraw::NoteViewEdge(nullptr,commander.data(),true);
-                const bool skipped=scenedraw::SkipCommand(commander.data(),command);
-                scenedraw::NoteViewEdge(nullptr,commander.data(),false);
+                bool skipped=false;
+                if(!RunView(nullptr,commander.data(),[&] {skipped=Skipped(commander.data(),command);}))return false;
                 if(!SceneCheck(skipped==skip) ||
                    !SceneCheck(commander==expected))return false;
             }
@@ -1083,6 +1173,21 @@ HRESULT STDMETHODCALLTYPE FakeGetData(void* self,void*,void* pData,UINT dataSize
                      : (ctx->stickyLast && !ctx->results.empty() ? ctx->results.back() : S_OK);
     if(hr==S_OK)std::memcpy(pData,&ctx->pixelValue,8);
     return hr;
+}
+
+bool QueuedQuery(bool quick) {
+    const void* table[30]{};
+    table[29]=reinterpret_cast<const void*>(&FakeGetData);
+    FakeQueryContext ctx{table,{S_FALSE,S_OK},{},98765};
+    alignas(16) unsigned char renderer[0x2A00]{},renderCtx[0x20]{};
+    edf::Put(renderCtx,8,&ctx);
+    void* query[2]{reinterpret_cast<void*>(0x1234),nullptr};
+    std::uint64_t pixels=0;
+    const auto read=Redirected<StockOcclQueryFn>(kOcclQueryCall);
+    std::vector<UINT> expected{D3D11_ASYNC_GETDATA_DONOTFLUSH};
+    if(!quick)expected.push_back(0);
+    return SceneCheck(read(renderer,query,renderCtx,&pixels,1) && pixels==(quick ? 100u : 98765u) &&
+                      ctx.seenFlags==expected);
 }
 
 bool OcclusionQueryCases() {
@@ -1200,10 +1305,10 @@ bool BillboardCases() {
         }
         testConfig.sceneOcclusion=mode;
         unsigned char commander[0x100]{};
-        scenedraw::NoteViewEdge(nullptr,commander,true);
-        if(!prepass)scenedraw::SkipCommand(commander,4);
-        draw(self,&calls,1,nullptr);
-        scenedraw::NoteViewEdge(nullptr,commander,false);
+        if(!RunView(nullptr,commander,[&] {
+            if(!prepass)Skipped(commander,4);
+            draw(self,&calls,1,nullptr);
+        }))return false;
         return SceneCheck(calls.passes==std::vector<unsigned>{1}) &&
                SceneCheck(expectCompute ? calls.groups==nonempty : calls.groups.empty());
     };
@@ -1323,21 +1428,18 @@ bool TreePipelineCases() {
         plants=&sample;
         unsigned char commander[0x100]{};
         testConfig.sceneOcclusion=mode;
-        scenedraw::NoteViewEdge(camera,commander,true);
-        testConfig.sceneOcclusion=mode>=2 ? 0 : 2;
-        if(mode!=3) {
-            if(!scenedraw::SkipCommand(commander,4))pass(0,true);
-            else if(!SceneCheck(scenedraw::SkipCommand(commander,4)))return false;
-        }
-        if(!SceneCheck(sample.leafComputes==(mode>=2 ? 0u : 2u) && !sample.cardComputes))return false;
-        if(!SceneCheck(!scenedraw::SkipCommand(commander,1)))return false;
-        pass(1,true);
-        if(!SceneCheck(sample.valid && sample.leafComputes==2 && sample.cardComputes==2 && sample.grass==1) ||
-           !SceneCheck(sample.leafDraws==(mode>=2 ? 2u : 4u) && sample.leafCount==sample.leafDraws*3 &&
-                       sample.cardDraws==2 && sample.cardCount==2))return false;
-        scenedraw::SkipCommand(commander,1);
-        pass(1,false);
-        scenedraw::NoteViewEdge(camera,commander,false);
+        bool valid=true;
+        if(!RunView(camera,commander,[&] {
+            testConfig.sceneOcclusion=mode>=2 ? 0 : 2;
+            if(mode!=3 && Skipped(commander,4,[&] {pass(0,true);}))
+                valid&=SceneCheck(Skipped(commander,4));
+            valid&=SceneCheck(sample.leafComputes==(mode>=2 ? 0u : 2u) && !sample.cardComputes);
+            valid&=SceneCheck(!Skipped(commander,1,[&] {pass(1,true);}));
+            valid&=SceneCheck(sample.valid && sample.leafComputes==2 && sample.cardComputes==2 && sample.grass==1);
+            valid&=SceneCheck(sample.leafDraws==(mode>=2 ? 2u : 4u) && sample.leafCount==sample.leafDraws*3 &&
+                              sample.cardDraws==2 && sample.cardCount==2);
+            valid&=SceneCheck(!Skipped(commander,1,[&] {pass(1,false);}));
+        }) || !valid)return false;
         for(unsigned i:{0u,1u,2u}) {
             const unsigned expected=i==1 ? 0 : 1;
             if(!SceneCheck(edf::At<std::uint64_t>(sample.leaves,i*0xA8+0x38)==expected &&
@@ -1490,7 +1592,7 @@ int main(int argc,char** argv) {
         std::puts("FAIL: bullet collector / cling property fast path mismatch");
         return 1;
     }
-    if(!CameraPropertyCases() || !PrepassCases() || !BillboardCases() || !TreePipelineCases()) {
+    if(!CameraPropertyCases() || !PrepassCases() || !BillboardCases() || !TreePipelineCases() || sceneFailures) {
         std::puts("FAIL: camera properties, prepass or billboard dispatch mismatch");
         return 1;
     }
