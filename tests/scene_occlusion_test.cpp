@@ -551,6 +551,53 @@ void HistoryLifetime(Warp& w) {
     rendererDevice=w.device.Get();
 }
 
+void MovingOccluder(unsigned hz,unsigned lag,float distance) {
+    // A wall at 10 m covers everything to the right of its moving left edge.
+    // The stationary sphere projects to a circle centred on the optical axis.
+    constexpr float radius=2,wallZ=10,speed=60;
+    const auto camera=MakeCamera();
+    const float circle=radius/std::sqrt(distance*distance-radius*radius);
+    auto edge=[&](int frame) {return (frame-0.5f)*speed/(hz*wallZ);};
+    Commander owner(camera);
+    std::array<unsigned char,0x68> node{};
+    edf::Put(node.data(),0x58,distance);
+    edf::Put(node.data(),0x64,radius);
+    auto* target=node.data();
+    edf::Put(owner.data(),0x20,&target);
+    ResetOcclusion();
+    unsigned run=0,peak=0,hidden=0,visible=0;
+    for(int f=-10;f<=10;++f) {
+        NoteFrameEnd();
+        owner.begin(&owner);
+        auto* h=Current(owner.view());
+        CHECK(h);
+        auto& p=h->pyramid;
+        p=MakeGrid(camera,240,135);
+        const float oldEdge=edge(f-static_cast<int>(lag));
+        std::vector<float> depth(p.wide*p.high,1.f);
+        for(unsigned x=0;x<p.wide;++x) {
+            if(x/p.tileX-1<oldEdge)continue;  // only fully covered tiles occlude
+            for(unsigned y=0;y<p.high;++y)depth[y*p.wide+x]=Depth(camera,wallZ);
+        }
+        Build(p,depth.data(),p.wide*sizeof(float));
+        h->built=sceneFrame.load()-lag;
+        edf::Put(owner.data(),0x30,std::uint64_t{1});
+        NoteCollected(&owner,owner.data());
+        const bool removed=At<std::uint64_t>(owner.data(),0x30)==0;
+        owner.end(&owner);
+        // Circular segment to the left of the current edge, independent of the old depth grid.
+        const float u=std::clamp(edge(f)/circle,-1.f,1.f);
+        const float fraction=(std::acos(-u)+u*std::sqrt(1-u*u))/std::acos(-1.f);
+        if(removed)++hidden;
+        if(fraction>0.5f)++visible;
+        run=removed && fraction>0.5f ? run+1 : 0;
+        peak=std::max(peak,run);
+        CHECK(run<=3);
+    }
+    CHECK(hidden && visible);
+    std::printf("moving wall hz=%u lag=%u target=%g m peak=%u\n",hz,lag,distance,peak);
+}
+
 void Devices() {
     Warp w;
     rendererDevice=w.device.Get();
@@ -558,6 +605,8 @@ void Devices() {
     Lists(2000);
     Eviction();
     HistoryLifetime(w);
+    for(unsigned hz:{60u,170u})for(unsigned lag:{1u,2u,3u})
+        for(float distance:{100.f,110.f})MovingOccluder(hz,lag,distance);
     CHECK(!sourceLogs);
     settings.debug=true;
     Verify(w,1920,1080,0,0,1920,1080,DXGI_FORMAT_D32_FLOAT,false);
