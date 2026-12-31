@@ -37,6 +37,7 @@ set_source_files_properties(src/trace_rec.cpp PROPERTIES COMPILE_DEFINITIONS "ED
 target_sources(EDF6VehicleCrew PRIVATE src/edf41robo.cpp)
 # The Nix's torso twist (its own line: the source list above is where every feature branch adds).
 target_sources(EDF6VehicleCrew PRIVATE src/nix.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/sound_async.cpp src/sound_async_core.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/edf41mother401.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/edf41deiroi.cpp)
 # Every class in every seat (ini AllClassesRide; its own line, as above).
@@ -1660,6 +1661,8 @@ add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}
 add_test(NAME worldmap_buildings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_buildings.py")
 add_test(NAME streamworld_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_guard.py")
 add_test(NAME streamworld_parked_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" streamworld_parked_guard)
+add_test(NAME sound_async_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" sound_async_guard)
+set_tests_properties(sound_async_guard PROPERTIES TIMEOUT 170)
 add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_underlay_writer_settled.py")
 add_test(NAME zw_build_groups COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_zw_build_groups.py")
 add_test(NAME jet_extents_once COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_jet_extents_once.py")
@@ -2427,6 +2430,22 @@ add_executable(edf41net_native_test EXCLUDE_FROM_ALL tests/edf41net_native_test.
 target_link_libraries(edf41net_native_test PRIVATE edf6common user32)
 target_include_directories(edf41net_native_test PRIVATE src common)
 target_compile_options(edf41net_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+# The sound command queue, the playback tokens and the sound thread (src/sound_async_core.h), against a recording CRI.
+add_executable(sound_async_core_test tests/sound_async_core_test.cpp)
+target_include_directories(sound_async_core_test PRIVATE src)
+target_compile_options(sound_async_core_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+add_test(NAME sound_async_core COMMAND sound_async_core_test)
+set_tests_properties(sound_async_core PROPERTIES TIMEOUT 170)
+
+# The stock sound module on the real EDF.dll (mapped privately, no entry point), its CRI replaced by a recorder: the same
+# calls in the same order with and without src/sound_async.cpp.
+add_executable(sound_async_native_test EXCLUDE_FROM_ALL tests/sound_async_native_test.cpp)
+target_link_libraries(sound_async_native_test PRIVATE edf6common user32)
+target_include_directories(sound_async_native_test PRIVATE src common)
+target_compile_options(sound_async_native_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+add_dependencies(offline_checks sound_async_native_test)
+add_test(NAME sound_async_native COMMAND sound_async_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(sound_async_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 170)
 add_executable(drill_net_native_test EXCLUDE_FROM_ALL tests/drill_net_native_test.cpp)
 target_link_libraries(drill_net_native_test PRIVATE edf6common user32)
 target_include_directories(drill_net_native_test PRIVATE src common)
