@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import hashlib
 import http.server
 import io
@@ -49,6 +50,115 @@ def archive(rows):
 
 def fingerprint(data):
     return {'size_bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    """The test site's /share/ route (Range: 206) over one file, on a line that drops: each request is cut after the
+    next of `cuts` bytes (None: sent whole; the last one holds for the rest)."""
+    data = b''
+    cuts: list[int | None] = [None]
+    ranges = True
+    asked: list[str | None] = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        asked = self.headers.get('Range')
+        self.asked.append(asked)
+        start = int(asked.removeprefix('bytes=').split('-')[0]) if asked and self.ranges else 0
+        body = self.data[start:]
+        cut = self.cuts.pop(0) if len(self.cuts) > 1 else self.cuts[0]
+        self.send_response(206 if start else 200)
+        if start:
+            self.send_header('Content-Range', f'bytes {start}-{len(self.data) - 1}/{len(self.data)}')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body[:cut])   # HTTP/1.0: the connection closes here, short of Content-Length when cut
+
+
+class Fetch(unittest.TestCase):
+    DATA = bytes(range(256)) * 40
+    URL = '/share/models/abcd/0/part-007'
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.target = Path(scratch.name) / 'part-007.partial'
+        Site.data, Site.cuts, Site.ranges, Site.asked = self.DATA, [None], True, []
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        for patched in (patch.object(hydrate, 'SITE', f'http://127.0.0.1:{server.server_port}'),
+                        patch.object(hydrate.time, 'sleep')):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def fetch(self, digest=None):
+        hydrate.fetch(self.URL, self.target, len(self.DATA), digest or hashlib.sha256(self.DATA).hexdigest())
+
+    def test_cut_download_goes_on_where_it_stopped(self):
+        Site.cuts = [3000, 2000, None]
+        self.fetch()
+        self.assertEqual(self.target.read_bytes(), self.DATA)
+        self.assertEqual(Site.asked, [None, 'bytes=3000-', 'bytes=5000-'])
+
+    def test_line_that_keeps_dropping_says_which_file_and_where(self):
+        Site.cuts = [3000, 0]
+        with self.assertRaisesRegex(OSError, r'part-007.*3,000.*10,240') as caught:
+            self.fetch()
+        self.assertIn(f'{hydrate.TRIES}', str(caught.exception))
+        self.assertEqual(len(Site.asked), hydrate.TRIES)
+
+    def test_opening_the_archive_reports_the_dropped_line(self):
+        """The ZIP's end is read first, and zipfile turns an OSError there into 'File is not a zip file'."""
+        Site.data = data = archive({'a.bin': bytes(range(256)) * 4})
+        Site.cuts = [300, 0]
+        base = '/share/models/abcd/0'
+        spec = {**fingerprint(data), 'part_base_urls': [base], 'parts': [
+            {'name': 'part-000', 'offset': 0, 'length': len(data), 'sha256': fingerprint(data)['sha256']}]}
+        with hydrate.PinnedZip(spec, base, self.target.parent / 'parts') as stream:
+            with self.assertRaisesRegex(OSError, 'part-000: download stopped at byte 300 of'):
+                stream.open_zip()
+            Site.cuts = [None]
+            with stream.open_zip() as z:
+                self.assertEqual(z.read('a.bin'), bytes(range(256)) * 4)
+
+    def test_full_disk_is_not_a_dropped_line(self):
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with patch.object(hydrate.urllib.request.OpenerDirector, 'open', side_effect=full) as opened:
+            with self.assertRaises(OSError) as caught:
+                self.fetch()
+        self.assertEqual((caught.exception.errno, opened.call_count), (errno.ENOSPC, 1))
+
+    def test_next_run_goes_on_from_the_bytes_left(self):
+        self.target.write_bytes(self.DATA[:4000])
+        self.fetch()
+        self.assertEqual(self.target.read_bytes(), self.DATA)
+        self.assertEqual(Site.asked, ['bytes=4000-'])
+
+    def test_damaged_bytes_left_are_downloaded_again(self):
+        for left in (b'?' * 4000, b'?' * len(self.DATA), b'?' * (len(self.DATA) + 1)):
+            with self.subTest(left=len(left)):
+                self.target.write_bytes(left)
+                self.fetch()
+                self.assertEqual(self.target.read_bytes(), self.DATA)
+
+    def test_whole_answer_to_a_range_replaces_the_bytes_left(self):
+        Site.cuts, Site.ranges = [3000, None], False
+        self.fetch()
+        self.assertEqual(self.target.read_bytes(), self.DATA)
+
+    def test_wrong_bytes_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'part-007.*SHA-256'):
+            self.fetch('0' * 64)
+        self.assertEqual(len(Site.asked), 1)
+        Site.data = self.DATA + b'extra'
+        with self.assertRaisesRegex(ValueError, 'part-007'):
+            self.fetch()
 
 
 class Models(unittest.TestCase):

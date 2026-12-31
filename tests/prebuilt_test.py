@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 def site():
     Site.store = {}
     prebuilt._DOWN.clear()
+    prebuilt._ANSWERED.clear()
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{server.server_address[1]}'
@@ -222,6 +224,52 @@ class Store(unittest.TestCase):
             self.assertIsNone(prebuilt.fetch('sub', '4' * 64))
         self.assertEqual(len(calls), 1)
         prebuilt._DOWN.clear()
+
+    def test_a_miss_says_why(self):
+        missed: dict = {}
+        with site():
+            prebuilt.upload('jets', '2' * 64, self.FILES)
+            Site.store[next(p for p in Site.store if p.startswith('/prebuilt/blob/'))] = b'torn'
+            self.assertIsNone(prebuilt.fetch('sub', '3' * 64, missed=missed))
+            self.assertIsNone(prebuilt.fetch('jets', '2' * 64, missed=missed))
+        with patch.object(prebuilt, 'SITE', 'http://127.0.0.1:9'):
+            self.assertIsNone(prebuilt.fetch('chute', '4' * 64, missed=missed))
+            self.assertIsNone(prebuilt.fetch('drill', '5' * 64, missed=missed))   # not asked again: the same reason
+        self.assertEqual({group: kind for group, (kind, _) in missed.items()},
+                         {'sub': prebuilt.ABSENT, 'jets': prebuilt.DAMAGED, 'chute': prebuilt.OFFLINE,
+                          'drill': prebuilt.OFFLINE})
+        self.assertTrue(missed['chute'][1])
+        self.assertEqual(missed['chute'], missed['drill'])
+        prebuilt._DOWN.clear()
+        import installer
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            installer.say_missed(missed)
+        lines = said.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        for line, words in zip(lines, (['sub'], ['chute, drill', missed['chute'][1]], ['jets', 'blob'])):
+            for word in words:
+                self.assertIn(word, line)
+
+    def test_a_stall_after_an_answer_is_asked_again(self):
+        with site():
+            prebuilt.upload('jets', '6' * 64, self.FILES)
+            answer = Site.do_GET
+            stalls = [1]
+
+            def stalling(handler):
+                if handler.path.startswith('/prebuilt/blob/') and stalls:
+                    stalls.pop()
+                    stalled.wait(20)   # longer than TIMEOUT below: the client has gone by then
+                    return
+                answer(handler)
+            stalled = threading.Event()
+            with patch.object(prebuilt, 'TIMEOUT', 2), patch.object(Site, 'do_GET', stalling):
+                prebuilt._TLS.conns = {}
+                self.assertEqual(prebuilt.fetch('jets', '6' * 64), self.FILES)
+                stalled.set()
+            self.assertFalse(stalls)
+            self.assertFalse(prebuilt._DOWN)
 
     def test_hostile_blobs_and_bodies_are_misses(self):
         data = b'x' * 1000

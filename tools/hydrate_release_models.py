@@ -5,6 +5,7 @@ import argparse
 import bisect
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import errno
 import hashlib
 from http.client import HTTPException
 import io
@@ -53,36 +54,88 @@ def check_file(src, size: int, digest: str, dest=None) -> None:
         raise ValueError('model input size or SHA-256 mismatch')
 
 
+TRIES = 8      # requests of one file before its download is given up, 0 to PAUSE_MAX seconds apart (a minute in all)
+PAUSE_MAX = 15
+
+
 def fetch(url: str, target: Path, size: int, digest: str, *, private=False):
+    """`url`'s pinned bytes into `target`. A connection that drops is asked again from where it stopped, and so are the
+    bytes an earlier run left in `target`. All of the file is checked against `digest` before this returns, whichever
+    requests it came in: ValueError when they are other bytes, OSError when the site did not send them all."""
     if not url.startswith('/'):
         raise ValueError('expected a testhub path')
-    req = urllib.request.Request(SITE + url, headers={'User-Agent': 'EDF6-release-CI', 'Accept-Encoding': 'identity'})
+    headers = {'User-Agent': 'EDF6-release-CI', 'Accept-Encoding': 'identity'}
+    token = ''
     if private:
         token = os.environ.get('EDF6_MODEL_INPUT_TOKEN', '')
         if not token:
             raise ValueError('EDF6_MODEL_INPUT_TOKEN required to read the private model input')
         if not re.fullmatch('/api/ci/release-models/[0-9a-f]{64}\\.zip', url):
             raise ValueError('unrecognized private model input path')
-        req.add_unredirected_header('Authorization', 'Bearer ' + token)
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
     opener = urllib.request.build_opener(NoRedirect())
-    for attempt in range(3):
-        try:
-            with opener.open(req, timeout=60) as response, target.open('wb') as dst:
-                if response.geturl() != req.full_url:
-                    raise ValueError('unexpected model input redirect')
-                check_file(response, size, digest, dst)
-            return
-        except urllib.error.HTTPError as e:
-            e.close()
-            if e.code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
-                raise
-        except (OSError, HTTPException):
-            if attempt == 2:
-                raise
-        time.sleep(2 ** attempt)
+
+    def receive(dst, have: int) -> bool:
+        """Append the bytes after `have` to `dst`; whether the file is whole. False: the body ended early."""
+        req = urllib.request.Request(SITE + url, headers=headers)
+        if have:
+            req.add_header('Range', f'bytes={have}-')
+        if token:
+            req.add_unredirected_header('Authorization', 'Bearer ' + token)
+        with opener.open(req, timeout=60) as response:
+            if response.geturl() != req.full_url:
+                raise ValueError(f'{url}: unexpected model input redirect')
+            if have and response.status == 206:
+                if response.headers.get('Content-Range') != f'bytes {have}-{size - 1}/{size}':
+                    raise ValueError(f"{url}: asked for the bytes from {have}, got {response.headers.get('Content-Range')}")
+            else:   # the whole file (the private inputs' route has no ranges)
+                have = 0
+                dst.seek(0)
+                dst.truncate()
+            while have < size:
+                block = response.read(min(size - have, 1 << 16))
+                if not block:
+                    return False
+                dst.write(block)
+                have += len(block)
+            if response.read(1):
+                raise ValueError(f'{url}: model input size mismatch: more than {size:,} bytes')
+            return True
+
+    with target.open('a+b') as dst:
+        if dst.tell() > size:
+            dst.truncate(0)
+        for attempt in range(1, TRIES + 1):
+            have = dst.seek(0, os.SEEK_END)
+            try:
+                whole = have == size or receive(dst, have)
+                why = 'the connection closed early'
+            except urllib.error.HTTPError as e:
+                e.close()
+                if e.code not in (408, 429, 500, 502, 503, 504):
+                    raise OSError(f'{url}: HTTP {e.code}') from e
+                whole, why = False, f'HTTP {e.code}'
+            except (OSError, HTTPException) as e:
+                if getattr(e, 'errno', None) == errno.ENOSPC:   # this machine's disk, not the line
+                    raise
+                whole, why = False, f'{type(e).__name__}: {e}'
+            if whole:
+                dst.seek(0)
+                try:
+                    return check_file(dst, size, digest)
+                except ValueError as e:
+                    dst.truncate(0)
+                    if not have:   # one answer, whole and wrong: the site holds other bytes
+                        raise ValueError(f'{url}: {e}') from e
+                    why = str(e)   # the bytes left before this request may be the damaged ones: all of it again
+            if attempt < TRIES:
+                print(f'  {url}: {why}; going on from byte {dst.seek(0, os.SEEK_END):,} of {size:,} '
+                      f'(request {attempt + 1} of {TRIES})', flush=True)
+                time.sleep(min(2 ** (attempt - 1), PAUSE_MAX))
+        raise OSError(f'{url}: download stopped at byte {dst.seek(0, os.SEEK_END):,} of {size:,}, '
+                      f'given up after {TRIES} requests ({why})')
 
 
 class PinnedZip(io.BufferedIOBase):
@@ -129,6 +182,13 @@ class PinnedZip(io.BufferedIOBase):
         staging.replace(path)
         self.checked.add(i)
         return path
+
+    def open_zip(self) -> zipfile.ZipFile:
+        """The archive. Its end records are fetched before zipfile asks: that turns an OSError there (the line dropped,
+        fetch says where) into BadZipFile 'File is not a zip file'."""
+        self.seek(max(0, self.size - 98))   # the end record, the ZIP64 locator and record: 22 + 20 + 56 bytes
+        self.read()
+        return zipfile.ZipFile(self)
 
     def prefetch(self, entries, *, progress=None):
         needed = set()
@@ -244,7 +304,7 @@ def hydrate(spec, repo: Path, output: Path, local: Path | None = None, local_ove
                     source.seek(0)
                 else:
                     source = opened.enter_context(PinnedZip(archive, f"/share/models/{spec['base_version']}/{i}", scratch / str(i)))
-                z = opened.enter_context(zipfile.ZipFile(source))
+                z = opened.enter_context(source.open_zip() if isinstance(source, PinnedZip) else zipfile.ZipFile(source))
                 entries = [z.getinfo(row['entry']) for row in rows]
                 if isinstance(source, PinnedZip):
                     source.prefetch(entries)

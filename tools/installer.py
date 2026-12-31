@@ -777,7 +777,8 @@ def download_assets(cache: Any, todo: list[Asset], out: dict[str, Any]) -> list[
              'not there are generated here)...').format(len_todo=len(todo)), flush=True)
     # groups 3 at a time, their files 8 at a time (two pools: a group's task waits on its files')
     with ThreadPoolExecutor(max_workers=8) as files, ThreadPoolExecutor(max_workers=3) as groups:
-        got = list(groups.map(lambda asset: prebuilt.fetch(asset[0], keys[asset[0]], files), todo))
+        missed: dict[str, tuple[str, str]] = {}
+        got = list(groups.map(lambda asset: prebuilt.fetch(asset[0], keys[asset[0]], files, missed=missed), todo))
     left = []
     size = 0
     for asset, files in zip(todo, got):
@@ -790,7 +791,26 @@ def download_assets(cache: Any, todo: list[Asset], out: dict[str, Any]) -> list[
              '秒），{len_left} 组在本机生成',
              'Downloaded {len_todo_len_left} groups ({size_1000000_0:.0f} '
              'MB, {p0:.1f} s), {len_left} to generate here').format(len_todo_len_left=len(todo) - len(left), size_1000000_0=size / 1000000.0, p0=time.perf_counter() - started, len_left=len(left)), flush=True)
+    say_missed(missed)
     return left
+
+
+def say_missed(missed: dict[str, tuple[str, str]]) -> None:
+    """Why groups were not downloaded (prebuilt.fetch's `missed`), a line per kind of failure: an install that generates
+    everything for half an hour says in its log whether the network, the store or the bytes were at fault."""
+    import prebuilt
+    of = {kind: sorted(group for group, (k, _) in missed.items() if k == kind)
+          for kind in (prebuilt.ABSENT, prebuilt.OFFLINE, prebuilt.DAMAGED)}
+    if names := of[prebuilt.ABSENT]:
+        print(tr('  测试站没有与本机输入对应的预生成资源（这一版还没填充，或模型、设置与发布包不同）：{count} 组（{names}）',
+                 '  Not on the test site for these inputs (this build is not seeded yet, or the models or settings are not '
+                 'the release\'s): {count} groups ({names})').format(count=len(names), names=', '.join(names)), flush=True)
+    if names := of[prebuilt.OFFLINE]:
+        print(tr('  测试站没有正常应答（{reason}）：{count} 组（{names}）', '  The test site did not answer ({reason}): {count} groups ({names})')
+              .format(reason=missed[names[0]][1], count=len(names), names=', '.join(names)), flush=True)
+    for name in of[prebuilt.DAMAGED]:
+        print(tr('  下载到的内容校验不通过，没有使用：{name}（{reason}）', '  Downloaded but failed its check, not used: {name} ({reason})')
+              .format(name=name, reason=missed[name][1]), flush=True)
 
 
 def seed(game: str) -> int:

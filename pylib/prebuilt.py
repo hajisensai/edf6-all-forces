@@ -206,6 +206,13 @@ class Offline(Exception):
     pass
 
 
+# Why a group was not downloaded (fetch's `missed`): what an install's log says of it
+ABSENT = 'absent'     # the site has no such key: this installer build was not seeded (tools/seed_prebuilt.py), or this
+                      # machine's inputs or settings are not the seed's
+OFFLINE = 'offline'   # the site did not answer (the reason: _DOWN's first), or an earlier request had found so
+DAMAGED = 'damaged'   # what came is not what its index or its sha256 says
+
+
 _DOWN: list[str] = []   # the first network failure of this process: no further request is made (a site out of reach
                         # costs one timeout, not one per group and file)
 _SHARED: list[Any] = []   # a multiprocessing Event the map workers share (share_down): one failure stops them all
@@ -245,7 +252,10 @@ _STALE_CONN = (*DROPPED, http.client.BadStatusLine, http.client.CannotSendReques
 DROP_TRIES = 3
 _REAL_URLOPEN = urllib.request.urlopen
 _TLS = threading.local()
+_ANSWERED: list[bool] = []   # the site has answered this process: a timeout after that is a stall of the link (retried
+                             # as a drop), not a site out of reach
 _SSL_CTX: ssl.SSLContext | None = None
+_SAID = threading.Lock()   # held for good by the first request that failed for good: the log says so once
 
 
 def _get_conn(scheme: str, host: str, port: int | None) -> http.client.HTTPConnection:
@@ -276,6 +286,16 @@ def _drop_conn(scheme: str, host: str, port: int | None) -> None:
             conn.close()
 
 
+def _give_up() -> Offline:
+    """The Offline to raise once a request failed for good (its reason in _DOWN): told to the pool, and to the log."""
+    for event in _SHARED:
+        event.set()
+    if _SAID.acquire(blocking=False):
+        print(f'  [prebuilt] {SITE} did not answer ({_DOWN[0]}): nothing more is downloaded, the rest is generated here',
+              flush=True)
+    return Offline(_DOWN[0])
+
+
 def _get_keepalive(url: str, limit: int, method: str) -> bytes | None:
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
@@ -291,6 +311,7 @@ def _get_keepalive(url: str, limit: int, method: str) -> bytes | None:
             conn.request(method, target, headers=headers)
             resp = conn.getresponse()
             status = resp.status
+            _ANSWERED[:] = [True]
             if status in (301, 302, 303, 307, 308):
                 resp.read()
                 _drop_conn(scheme, host, port)
@@ -326,11 +347,11 @@ def _get_keepalive(url: str, limit: int, method: str) -> bytes | None:
             _DOWN.append(str(e) or type(e).__name__)
         except (http.client.HTTPException, OSError) as e:
             _drop_conn(scheme, host, port)
+            if isinstance(e, TimeoutError) and _ANSWERED and attempt < DROP_TRIES - 1:
+                continue
             _DOWN.append(str(e) or type(e).__name__)
         break
-    for event in _SHARED:
-        event.set()
-    raise Offline(_DOWN[0])
+    raise _give_up()
 
 
 def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
@@ -358,9 +379,7 @@ def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
                 continue
             _DOWN.append(str(reason) or type(e).__name__)
         break
-    for event in _SHARED:
-        event.set()
-    raise Offline(_DOWN[0])
+    raise _give_up()
 
 
 def _part(digest: str) -> bytes:
@@ -407,12 +426,22 @@ _REAL_BLOB = blob
 
 
 def fetch(group: str, k: str, pool: Any = None, *,
-          expected: tuple[str, str, int] | None = None) -> dict[str, bytes] | None:
+          expected: tuple[str, str, int] | None = None,
+          missed: dict[str, tuple[str, str]] | None = None) -> dict[str, bytes] | None:
     """The group's files under `k`, None when the site has none or they cannot all be read (the group is generated).
-    `pool`: an executor its files (and multi-part chunks) are downloaded on, several at once."""
+    `pool`: an executor its files (and multi-part chunks) are downloaded on, several at once.
+    `missed`: gets {group: (ABSENT / OFFLINE / DAMAGED, the reason)} when it returns None, for the caller to log;
+    without it that is printed here."""
+    def miss(kind: str, why: str) -> None:
+        if missed is not None:
+            missed[group] = kind, why
+        elif kind != OFFLINE:   # that one is said once, by the request that found it (_give_up)
+            print(f'  [prebuilt] {group}: {why}', flush=True)
+
     try:
         raw = _get(index_url(k))
         if raw is None:
+            miss(ABSENT, f'not on the site (key {k[:12]})')
             return None
         entries = check_index(group, json.loads(raw.decode('utf-8')))
         if expected is not None and (len(entries) != 1 or entries[0][:3] != expected):
@@ -445,9 +474,10 @@ def fetch(group: str, k: str, pool: Any = None, *,
         bodies = (pool.map if pool is not None else map)(lambda e: blob(*e[1:]), entries)
         return {e[0]: data for e, data in zip(entries, bodies)}
     except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash
-        print(f'  [prebuilt] {group}: {type(e).__name__}: {e}', flush=True)
+        miss(DAMAGED, f'{type(e).__name__}: {e}')
         return None
-    except Offline:
+    except Offline as e:
+        miss(OFFLINE, str(e))
         return None
 
 
