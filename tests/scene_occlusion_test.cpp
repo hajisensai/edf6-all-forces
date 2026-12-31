@@ -12,12 +12,15 @@ namespace crew {
 namespace scenedraw {
 ID3D11Device* rendererDevice=nullptr;
 ID3D11Device* ViewDevice() noexcept {return rendererDevice;}
+bool viewsReady=true;
+bool ViewsInstalled() noexcept {return viewsReady;}
 }
 Config settings;
-unsigned logs=0,msaaLogs=0;
+unsigned logs=0,msaaLogs=0,inactiveLogs=0;
 const Config& Cfg() noexcept {return settings;}
 void Log(const char* format,...) noexcept {
     ++logs;
+    if(!std::strcmp(format,"OCCL inactive: needs GpuFx=1 and FrameRateCap>60"))++inactiveLogs;
     if(std::strstr(format,"skipped %s")) {
         va_list args;
         va_start(args,format);
@@ -192,9 +195,38 @@ void Install() {
     InstallOcclusion();
     CHECK(logs==3 && !onCollected.load() && !onOpaque.load());
     for(auto& edge:viewEdges)edge.store(nullptr);
+    settings.sceneOcclusion=3;
+    settings.gpuFx=false;
     InstallOcclusion();
     CHECK(onCollected.load() && onOpaque.load() && viewEdges[0].load());
+    CHECK(inactiveLogs==1);
+    settings.gpuFx=true;
+    RefreshOcclusion();
+    CHECK(!Ready(settings) && inactiveLogs==1);  // no opaque producer installed at load
+    opaqueInstalled.store(true);
+    RefreshOcclusion();
+    CHECK(Ready(settings));
+    settings.frameRateCap=0;
+    RefreshOcclusion();
+    RefreshOcclusion();
+    CHECK(!Ready(settings) && inactiveLogs==2);
+    settings.frameRateCap=170;
+    RefreshOcclusion();
+    settings.gpuFx=false;
+    RefreshOcclusion();
+    CHECK(!Ready(settings) && inactiveLogs==3);
+    settings.gpuFx=true;
+    RefreshOcclusion();
+    viewsReady=false;
+    RefreshOcclusion();
+    CHECK(!Ready(settings) && inactiveLogs==4);
+    settings.sceneOcclusion=0;
+    RefreshOcclusion();
+    CHECK(inactiveLogs==4);
+    viewsReady=true;
     settings.sceneOcclusion=3;
+    RefreshOcclusion();
+    CHECK(Ready(settings));
     settings.debug=false;
 }
 

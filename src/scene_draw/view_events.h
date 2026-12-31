@@ -9,6 +9,7 @@ namespace crew::scenedraw {
 // SyncHook runs once after the render fence, even on frames with no world view.
 // Zero means the producer was not installed and is also the empty readback tag.
 inline std::atomic<std::uint64_t> sceneFrame{0};
+inline std::atomic<bool> opaqueInstalled{false};
 inline void NoteFrameEnd() noexcept { sceneFrame.fetch_add(1,std::memory_order_release); }
 ID3D11Device* ViewDevice() noexcept;
 

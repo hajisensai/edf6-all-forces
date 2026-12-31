@@ -8,7 +8,7 @@
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
     int worldFlushEvery=8;          // draw batches between two mid-view Flushes while the occlusion queries are read a frame late; 0: the first alone
     int sceneMeasure=0;             // with debug: 1 samples the scene draws (SCENE lines), 2 keeps the hooks in and samples nothing
-    int sceneOcclusion=0;           // main view: 0 the game's occlusion queries, 1 the same without waiting, 2 none and no depth prepass, 3 also our own test against an earlier depth; live
+    int sceneOcclusion=0;           // main view: 0 the game's occlusion queries, 1 the same without waiting, 2 none and no depth prepass, 3 also our own test against an earlier depth (needs GpuFx=1 and FrameRateCap>60 at startup and while active); live
     int sceneTerrain=0;             // 1 draws the terrain chunks with our own loop; live
     int scenePoses=0;               // 1 writes the map groups' poses into one ring buffer; live
     int perfGpuTime=0;              // with debug: 1 GPU time by pass, recording halves, ring writers (startup); 2 the same hooks idle, 1 <-> 2 live

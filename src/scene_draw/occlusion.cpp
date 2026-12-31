@@ -2,6 +2,7 @@
 #include "occlusion_logic.h"
 #include "occlusion_shader.h"
 #include "view_events.h"
+#include "measure.h"
 #include "../config.h"
 #include "../plugin_log.h"
 #include "edf/layout.h"
@@ -65,6 +66,14 @@ std::vector<View> stack;
 Stats stats;
 bool enabled=false;
 std::atomic<bool> resetRequested{false};
+
+// The view and opaque producers are installed only at load. A live ini
+// change can disable them but cannot supply a missing hook.
+bool Ready(const Config& cfg) noexcept {
+    return cfg.enabled && cfg.sceneOcclusion==3 && cfg.gpuFx && cfg.frameRateCap &&
+        ViewsInstalled() && opaqueInstalled.load(std::memory_order_acquire) &&
+        sceneFrame.load(std::memory_order_acquire)!=0;
+}
 
 // Only the render thread owns the slots and the view stack. A mission reset
 // can arrive between the view edge and collection, before the next capture.
@@ -178,7 +187,7 @@ void ViewEdge(void* camera,unsigned char* commander,bool begin) noexcept {
     const auto& cfg=Cfg();
     const auto* view=commander ? commander+kView : nullptr;
     stack.push_back({nullptr,view,0,false});
-    if(cfg.sceneOcclusion!=3) {
+    if(!Ready(cfg)) {
         if(enabled) {
             for(auto& h:histories)h.Invalidate();
             for(auto& v:stack)v.key=nullptr;
@@ -324,7 +333,7 @@ void Capture(ID3D11DeviceContext* c,History& h,const Camera& camera) noexcept {
 }
 
 void Opaque(ID3D11DeviceContext* context,const unsigned char* view) noexcept {
-    if(!context || !view || Cfg().sceneOcclusion!=3 || At<int>(view,4)!=0)return;
+    if(!context || !view || !Ready(Cfg()) || At<int>(view,4)!=0)return;
     auto* h=Current(view);
     if(!h)return;
     const bool debug=stack.back().debug;
@@ -334,7 +343,7 @@ void Opaque(ID3D11DeviceContext* context,const unsigned char* view) noexcept {
 }
 
 void Collected(void* camera,unsigned char* commander) noexcept {
-    if(!camera || !commander || Cfg().sceneOcclusion!=3 || At<int>(commander,kView+4)!=0)return;
+    if(!camera || !commander || !Ready(Cfg()) || At<int>(commander,kView+4)!=0)return;
     auto* h=Current(commander+kView);
     if(!h || h->key!=camera)return;
     const bool debug=stack.back().debug;
@@ -376,6 +385,18 @@ void ResetOcclusion() noexcept {
     occlusion::resetRequested.store(true,std::memory_order_release);
 }
 
+void RefreshOcclusion() noexcept {
+    if(onCollected.load(std::memory_order_acquire)!=occlusion::Collected)return;
+    enum class State { off,inactive,active };
+    static std::atomic<State> previous{State::off};
+    const auto& cfg=Cfg();
+    const auto state=!cfg.enabled || cfg.sceneOcclusion!=3 ? State::off :
+        occlusion::Ready(cfg) ? State::active : State::inactive;
+    if(previous.exchange(state)==state)return;
+    ResetOcclusion();
+    if(state==State::inactive)Log("OCCL inactive: needs GpuFx=1 and FrameRateCap>60");
+}
+
 void InstallOcclusion() noexcept {
     // Registration is single-threaded at load. Check both exclusive slots before adding the shared edge.
     if(onCollected.load() || onOpaque.load() || !AddViewEdge(occlusion::ViewEdge)) {
@@ -384,5 +405,6 @@ void InstallOcclusion() noexcept {
     }
     onCollected.store(occlusion::Collected,std::memory_order_release);
     onOpaque.store(occlusion::Opaque,std::memory_order_release);
+    RefreshOcclusion();
 }
 }  // namespace crew::scenedraw
