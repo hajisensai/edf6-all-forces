@@ -172,7 +172,7 @@ class MixedFlightTest(unittest.TestCase):
 class DriverTest(unittest.TestCase):
     def test_install_explicit_probe_snapshot(self):
         snapshot = self.root / 'pinned.dll'
-        snapshot.write_bytes(b'known probe ' + drive.MUTED.encode())
+        snapshot.write_bytes(b'known probe ' + drive.MUTED.encode() + b' EDF6_AUTOPILOT_RUN')
         drive.install(self.game, str(snapshot))
         installed = self.plugins / (drive.NAME + '.dll')
         self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
@@ -188,7 +188,7 @@ class DriverTest(unittest.TestCase):
         self.plugins.mkdir(parents=True)
         src = self.root / 'build' / 'tools'
         src.mkdir(parents=True)
-        (src / (drive.NAME + '.dll')).write_bytes(b'test plugin ' + drive.MUTED.encode())
+        (src / (drive.NAME + '.dll')).write_bytes(b'test plugin ' + drive.MUTED.encode() + b' EDF6_AUTOPILOT_RUN')
         self.root_patch = patch.object(drive, 'ROOT', str(self.root))
         self.root_patch.start()
         self.addCleanup(self.root_patch.stop)
@@ -207,6 +207,11 @@ class DriverTest(unittest.TestCase):
         self.watch_patch = patch.object(drive, 'DesktopWatch', QuietWatch)
         self.watch_patch.start()
         self.addCleanup(self.watch_patch.stop)
+
+    def child(self, pid, hwnd=1, launcher=2):
+        started = drive.gamelaunch.Game(pid, hwnd, launcher, 0x123456789)
+        started.alive = lambda: pid in self.pids()
+        return started
 
     def path(self, ext):
         return self.plugins / (drive.NAME + ext)
@@ -308,10 +313,10 @@ class DriverTest(unittest.TestCase):
         file.write_bytes(b'first')
         write = modfiles.atomic_write
 
-        def fail_swap(path, data):
+        def fail_swap(path, data, **kwargs):
             if Path(path) == file:
                 raise OSError('disk full')
-            write(path, data)
+            write(path, data, **kwargs)
 
         with patch.object(modfiles, 'atomic_write', fail_swap), self.assertRaisesRegex(OSError, 'disk full'):
             drive.replace_placed(self.game, dest, b'second')
@@ -361,6 +366,51 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(samples, [1, 0, 0, 1], legmarks)
             self.assertEqual(len(rows), 4)
             self.assertTrue(drive.restore_placed(self.game))
+
+    def test_run_mount_and_restore_profiles(self):
+        import allforces_launch
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        def mounted(*args, **kwargs):
+            self.assertTrue(allforces_launch.is_mounted(self.game))
+            self.assertEqual((self.plugins / 'EDF6VehicleCrew.dll').read_bytes(), b'crew')
+            return 0
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), patch.object(drive, 'run', mounted):
+            self.assertEqual(drive.command_main(['run', 'RM015']), 0)
+            self.assertFalse(allforces_launch.is_mounted(self.game))
+            with drive.test_mount(self.game):
+                self.assertEqual(drive.command_main(['run', 'RM015']), 0)
+                self.assertTrue(allforces_launch.is_mounted(self.game))
+
+    def test_restore_selects_only_profile_with_work(self):
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game):
+            drive.install(self.game)
+            with patch.object(drive, 'test_mount', side_effect=AssertionError('wrong profile')):
+                self.assertEqual(drive.command_main(['restore']), 0)
+            self.assertFalse(drive.anything_left(self.game))
+            with drive.test_mount(self.game):
+                drive.install(self.game)
+            self.assertEqual(drive.command_main(['restore']), 0)
+            self.assertFalse((af / (drive.NAME + '.session.json')).exists())
+
+    def test_restore_conflicting_profiles(self):
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        with drive.test_mount(self.game):
+            drive.install(self.game)
+        drive.place_file(self.game, 'Plugins/new.dll', b'test')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(drive.command_main(['restore']), 1)
+        for directory in (self.plugins, af):
+            self.assertIn(str(directory), out.getvalue())
+        self.assertTrue((af / (drive.NAME + '.session.json')).exists())
+        self.assertEqual((self.plugins / 'new.dll').read_bytes(), b'test')
+        self.assertTrue(drive.anything_left(self.game))
 
     def test_live_isolated_mount(self):
         import allforces_launch
@@ -447,7 +497,7 @@ class DriverTest(unittest.TestCase):
         self.assertFalse(self.path('.session.json').exists())
 
     def test_early_game_exit_is_failure_and_cleans_up(self):
-        with patch.object(drive, 'launch'), patch.object(drive, 'wait_for', return_value=True), \
+        with patch.object(drive, 'launch', return_value=self.child(7)), patch.object(drive, 'wait_for', return_value=True), \
              patch.object(drive.time, 'time', side_effect=[0, 1]), patch.object(drive, 'command') as command:
             self.assertEqual(drive.run(self.game, 'RM015', 1, 45, None), 1)
         command.assert_called_once_with(self.game, 'mission RM015 1')
@@ -473,6 +523,7 @@ class DriverTest(unittest.TestCase):
             told.append(self.path('.audible').exists())
             self.path('.log').write_text(''.join(f'[ 1.0 s] {row}\n' for row in said))
             self.pids.return_value = [7]
+            return self.child(7, 1, 2)
 
         def command(game, text, gate=None):
             if text == 'quit':
@@ -640,6 +691,7 @@ class DriverTest(unittest.TestCase):
             launched.append(True)
             if on_launch:
                 on_launch()
+            return self.child(42, 1, 2)
         with patch.object(drive, 'launch', side_effect=launch),              patch.object(drive, 'wait_for', return_value=True), \
              patch.object(drive, 'command', side_effect=command), patch.object(drive, 'rows', side_effect=log), \
              patch.object(drive.time, 'time', side_effect=lambda: clock[0]), \
@@ -704,6 +756,7 @@ class DriverTest(unittest.TestCase):
             record.write_text(payload, encoding='utf-8')
             self.path('.log').write_text(SILENT)
             self.pids.return_value = [7]
+            return self.child(7, 1, 2)
 
         def command(game, text, gate=None):
             if text == 'quit':
@@ -872,7 +925,70 @@ class DriverTest(unittest.TestCase):
         kept = Path(drive.placed_dir(self.game)) / entry['kept']
         self.assertEqual(kept.read_bytes(), b'installed plugin')
 
+    def test_exit_then_same_pid_no_keys_or_quit(self):
+        child = Mock(spec=drive.gamelaunch.Game, pid=42)
+        child.alive.return_value = False
+        def launch(game):
+            self.pids.return_value = [42]
+            return child
+        with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'hold_keys') as hold, patch.object(drive, 'command') as send, \
+             patch.object(drive.time, 'time', side_effect=[0, 1]), redirect_stdout(io.StringIO()):
+            self.pids.return_value = [42]
+            self.assertFalse(drive.quit_game(self.game, child))
+            self.pids.return_value = []
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 20, None, keys=(('enter', 0, 150),)), 1)
+            hold.assert_not_called()
+            send.assert_called_once_with(self.game, 'mission RM015 1')
+            child.alive.assert_called()
+
+    def test_handle_signals_during_observation(self):
+        child = Mock(spec=drive.gamelaunch.Game, pid=42)
+        child.alive.side_effect = [True, False]
+        def launch(game):
+            self.pids.return_value = [42]
+            return child
+        with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'hold_keys', side_effect=AssertionError('key sent to replacement')), \
+             patch.object(drive, 'command') as send, patch.object(drive.time, 'time', side_effect=[0, 1]), \
+             redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 20, None, keys=(('enter', 0, 150),)), 1)
+            self.assertIn('exited before the observation', out.getvalue())
+            send.assert_called_once_with(self.game, 'mission RM015 1')
+        gate = drive.Gate()
+        gate.started = child
+        child.alive.side_effect = None
+        child.alive.return_value = False
+        with self.assertRaises(drive.RunEnded):
+            drive.command(self.game, 'next M001 1', gate)
+        self.assertFalse(self.path('.cmd').exists())
+
+    def test_quit_only_for_sole_launched_pid(self):
+        gate = drive.Gate()
+        with patch.object(drive, 'command') as send, redirect_stdout(io.StringIO()) as output:
+            for pid, active in ((42, [42, 43]), (42, [43]), (42, []), (None, [42])):
+                self.pids.return_value = active
+                gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, self.child(pid) if pid else None))
+                self.assertFalse(gate.quit_sent)
+                send.assert_not_called()
+            self.assertEqual(len(output.getvalue().splitlines()), 4)
+            gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, self.child(42)))
+            self.assertTrue(gate.quit_sent)
+            send.assert_called_once_with(self.game, 'quit')
+
+    def test_missing_launch_handle_stops_without_quit(self):
+        def launch(game):
+            self.pids.return_value = [42]
+        with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'command') as send, patch.object(drive.gamelaunch, 'abandon') as abandon, \
+             patch.object(drive.time, 'sleep'), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, quit_wait=1), 1)
+        send.assert_called_once_with(self.game, 'mission RM015 1')
+        abandon.assert_not_called()
+        self.assertIn('no longer running', output.getvalue())
+
     def test_late_exit_wait_is_owned_and_bounded(self):
+        self.pids.return_value = [8]
         for snapshots, result, seconds in (([[8], [8], []], True, 2),
                                              ([[8], [8], [8]], False, 2),
                                              ([[8], [8, 9]], False, 1),
@@ -880,7 +996,7 @@ class DriverTest(unittest.TestCase):
             with patch.object(drive, 'game_pids', side_effect=snapshots), \
                     patch.object(drive.time, 'sleep') as nap, patch.object(drive, 'command') as send, \
                     patch.object(drive, 'restore_placed') as restore:
-                self.assertEqual(drive._finish_late_exit(8, 2), result)
+                self.assertEqual(drive._finish_late_exit(self.child(8), 2), result)
                 self.assertEqual(nap.call_count, seconds)
                 send.assert_not_called()
                 restore.assert_not_called()
@@ -936,17 +1052,18 @@ class DriverTest(unittest.TestCase):
         running = []
         self.pids.side_effect = lambda: list(running)
 
+        started = self.child(123, launcher=7)
         def launch(*_):
             running.append(123)
-            return drive.gamelaunch.Game(pid=123, hwnd=1, launcher=7)
+            return started
 
-        def abandon(_game, pid, _launcher, *a, **k):
-            running.remove(pid)
+        def abandon(_game, child, _launcher, *a, **k):
+            running.remove(child.pid)
         with patch.object(drive, 'launch', side_effect=launch), patch.object(drive, 'wait_for', return_value=False), \
              patch.object(drive.gamelaunch, 'abandon', side_effect=abandon) as closed:
             self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll',)),
                              1)
-        closed.assert_called_once_with(self.game, 123, None)
+        closed.assert_called_once_with(self.game, started, None)
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertEqual([p.name for p in self.plugins.iterdir()], ['EDF6VehicleCrew.dll'])
 
@@ -1041,10 +1158,107 @@ class DriverTest(unittest.TestCase):
         with patch.object(os, 'fsync', snapshot), self.assertRaises(KeyboardInterrupt):
             drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
         backup, = (Path(drive.placed_dir(str(crash))) / 'originals').iterdir()
+        self.assertEqual(backup.suffix, '.part')
         self.assertEqual(backup.read_bytes(), b'in')
         self.assertTrue(drive.restore_placed(str(crash)))
         self.assertFalse(drive.anything_left(str(crash)))
         self.assertEqual((crash / target.relative_to(self.game)).read_bytes(), b'installed')
+
+    def test_lost_manifest_preserves_original(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        folder = Path(drive.placed_dir(self.game))
+        backup, = (folder / 'originals').iterdir()
+        self.assertEqual(backup.suffix, '.bak')
+        for contents in ('', '[]'):
+            (folder / 'manifest.json').write_text(contents)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertFalse(drive.restore_placed(self.game))
+            self.assertIn(str(backup), output.getvalue())
+            self.assertEqual(backup.read_bytes(), b'installed')
+            self.assertEqual(target.read_bytes(), b'ours')
+        self.assertFalse(drive.restore_placed(self.game))
+
+    def test_restored_requires_boolean_true(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        entry, = drive._manifest(self.game)
+        drive._write_manifest(self.game, [dict(entry, restored='false')])
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(target.read_bytes(), b'installed')
+
+    def test_recheck_before_backup_deletion(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        entry, = drive._manifest(self.game)
+        backup = Path(drive.placed_dir(self.game)) / entry['kept']
+        write = drive._write_manifest
+
+        def edit_after_commit(game, entries):
+            write(game, entries)
+            if entries and entries[0].get('restored') is True:
+                target.write_bytes(b'external')
+
+        with patch.object(drive, '_write_manifest', edit_after_commit):
+            self.assertFalse(drive.restore_placed(self.game))
+        self.assertFalse(drive.restore_placed(self.game))
+        self.assertEqual(target.read_bytes(), b'external')
+        self.assertEqual(backup.read_bytes(), b'installed')
+        self.assertEqual(drive._manifest(self.game), [dict(entry, restored=True)])
+
+    @contextmanager
+    def edit_after_close(self, target):
+        open_file = drive.modfiles.open_making_dirs
+
+        @contextmanager
+        def edit(path, mode):
+            with open_file(path, mode) as stream:
+                yield stream
+            if Path(path) == target.with_name(target.name + '.tmp-edf6'):
+                target.write_bytes(b'external')
+
+        with patch.object(drive.modfiles, 'open_making_dirs', edit):
+            yield
+
+    def test_atomic_write_expect_after_close(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'ours')
+        digest = drive._sha(target)
+        with self.edit_after_close(target), self.assertRaises(drive.modfiles.ChangedMeanwhile):
+            drive.modfiles.atomic_write(str(target), b'new', expect=digest)
+        self.assertEqual(list(self.plugins.iterdir()), [target])
+        self.assertEqual(target.read_bytes(), b'external')
+        target.unlink()
+        with self.assertRaises(drive.modfiles.ChangedMeanwhile):
+            drive.modfiles.atomic_write(str(target), b'new', expect=digest)
+        self.assertEqual(list(self.plugins.iterdir()), [])
+
+    def test_replace_conflict_rolls_back_manifest(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        folder = Path(drive.placed_dir(self.game))
+        manifest = folder / 'manifest.json'
+        before = manifest.read_bytes()
+        with self.edit_after_close(target), self.assertRaises(drive.modfiles.ChangedMeanwhile):
+            drive.replace_placed(self.game, 'Plugins/crew.dll', b'next')
+        self.assertEqual(target.read_bytes(), b'external')
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual((folder / json.loads(before)[0]['kept']).read_bytes(), b'installed')
+
+    def test_restore_conflict_preserves_both(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        entry, = drive._manifest(self.game)
+        with self.edit_after_close(target):
+            self.assertFalse(drive.restore_placed(self.game))
+        self.assertEqual(target.read_bytes(), b'external')
+        self.assertEqual(drive._manifest(self.game), [entry])
+        self.assertEqual((Path(drive.placed_dir(self.game)) / entry['kept']).read_bytes(), b'installed')
 
     def test_placement_cannot_target_recovery_folder(self):
         with self.assertRaises(ValueError):
@@ -1118,6 +1332,50 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b'installed')
         self.assertEqual(target.stat().st_mtime_ns, stamp)
         self.assertFalse(folder.exists())
+
+    def test_old_identical_original_uses_verified_backup_time(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'installed')
+        entry, = drive._manifest(self.game)
+        del entry['mtime_ns']
+        drive._write_manifest(self.game, [entry])
+        backup = Path(drive.placed_dir(self.game)) / entry['kept']
+        stamp = 1234567890123456700
+        os.utime(backup, ns=(stamp, stamp))
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+
+    def test_old_identical_original_ignores_changed_backup_time(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'installed')
+        entry, = drive._manifest(self.game)
+        del entry['mtime_ns']
+        drive._write_manifest(self.game, [entry])
+        backup = Path(drive.placed_dir(self.game)) / entry['kept']
+        backup.write_bytes(b'changed')
+        stamp = 1234567890123456700
+        os.utime(target, ns=(stamp, stamp))
+        self.assertFalse(drive.restore_placed(self.game))
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+        self.assertEqual(backup.read_bytes(), b'changed')
+        self.assertEqual(drive._manifest(self.game)[0]['kept'], entry['kept'])
+
+    def test_wrong_original_digest_never_discards_only_backup(self):
+        target = self.plugins / 'crew.dll'
+        target.write_bytes(b'installed')
+        drive.place_file(self.game, 'Plugins/crew.dll', b'ours')
+        entry, = drive._manifest(self.game)
+        entry['original_sha256'] = entry['payload_sha256']
+        backup = Path(drive.placed_dir(self.game), entry['kept'])
+        for restored in (False, True):
+            entry['restored'] = restored
+            drive._write_manifest(self.game, [entry])
+            self.assertFalse(drive.restore_placed(self.game))
+            self.assertEqual(backup.read_bytes(), b'installed')
+            self.assertEqual(target.read_bytes(), b'ours')
+            self.assertEqual(drive._manifest(self.game)[0]['kept'], entry['kept'])
 
     def test_restore_partial_write_then_rerun(self):
         target = self.plugins / 'crew.dll'
@@ -1364,6 +1622,41 @@ class DriverTest(unittest.TestCase):
                 drive.run(self.game, 'RM015', 1, 0, str(self.root / 'missing' / 'log'))
         self.assertEqual(list(self.plugins.iterdir()), [])
 
+    def test_run_token_and_inputs(self):
+        with patch.object(drive.os, 'urandom', return_value=bytes(range(16))) as random:
+            drive.install(self.game)
+        random.assert_called_once_with(16)
+        token = bytes(range(16)).hex()
+        self.assertEqual(self.path('.run').read_bytes(), token.encode())
+        self.assertEqual(json.loads(self.path('.session.json').read_bytes())['run'], token)
+        drive.command(self.game, 'mission RM015 1\nmem\r\nrunning')
+        self.assertEqual(self.path('.cmd').read_text().splitlines(),
+                         [token + ' ' + line for line in ('mission RM015 1', 'mem', 'running')])
+        self.pids.return_value = [123]
+        states = []
+        with patch.object(drive.time, 'sleep', side_effect=lambda _: states.append(self.path('.keys').read_text())):
+            drive.key(self.game, 'enter', 100)
+        self.assertEqual(states, [token + ' 0d', token])
+        self.pids.return_value = []
+        drive.uninstall(self.game)
+        self.assertFalse(self.path('.run').exists())
+        drive.install(self.game)
+        self.assertNotEqual(self.path('.run').read_text(), token)
+
+    def test_failed_run_write(self):
+        with patch.object(drive.modfiles, 'atomic_write', side_effect=OSError('disk full')) as write:
+            with self.assertRaises(OSError):
+                drive.install(self.game)
+        self.assertEqual(Path(write.call_args.args[0]), self.path('.run'))
+        self.assertEqual(list(self.plugins.iterdir()), [])
+
+    def test_untagged_plugin_refused(self):
+        old = self.root / 'old.dll'
+        old.write_bytes(drive.MUTED.encode())
+        with self.assertRaisesRegex(RuntimeError, 'run token'):
+            drive.install(self.game, str(old))
+        self.assertEqual(list(self.plugins.iterdir()), [])
+
     def test_keys_need_a_running_session(self):
         with self.assertRaises(RuntimeError):
             drive.key(self.game, 'enter', 150)
@@ -1375,7 +1668,7 @@ class DriverTest(unittest.TestCase):
         with patch.object(drive.time, 'sleep', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 drive.key(self.game, 'enter', 150)
-        self.assertEqual(self.path('.keys').read_text(), '')
+        self.assertEqual(self.path('.keys').read_text(), self.path('.run').read_text())
 
     def test_handle_apis_are_pointer_sized(self):
         for lib, name in ((drive.user32, 'GetForegroundWindow'), (drive.user32, 'GetDC'),
@@ -1411,11 +1704,14 @@ class DriverTest(unittest.TestCase):
         u.GetForegroundWindow.return_value = 77
         seen = []
 
-        def fake(game, on_window=None):
+        drive.install(self.game)
+        def fake(game, on_window=None, env_extra=None):
+            self.assertEqual(env_extra, {'EDF6_AUTOPILOT_RUN': self.path('.run').read_text()})
             seen.append(game)
             on_window(123)
-            return drive.gamelaunch.Game(9, 123, 8)
-        with patch.object(drive, 'user32', u), patch.object(drive, 'game_pids', return_value=[]),              patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide,              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
+            return self.child(9, 123, 8)
+        with patch.object(drive, 'user32', u), patch.object(drive, 'set_priority'), \
+                patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide,              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
             self.assertEqual(drive.launch(self.game).pid, 9)
         self.assertEqual(seen, [self.game])
         hide.assert_called_once_with(123)
@@ -1435,7 +1731,7 @@ class DriverTest(unittest.TestCase):
     def test_wait_for_stops_at_a_message_box(self):
         out = io.StringIO()
         with patch.object(drive, 'rows', return_value=[]), patch.object(drive, 'game_pids', return_value=[5]),              patch.object(drive.gamelaunch, 'windows', return_value=[(1, 5, '#32770', 'Error')]),              patch.object(drive.gamelaunch, 'dialog_text', return_value='Error / data files missing'),              patch.object(drive.time, 'sleep') as nap, redirect_stdout(out):
-            self.assertFalse(drive.wait_for(self.game, 'PlayMission_Offline', 240))
+            self.assertFalse(drive.wait_for(self.game, 'PlayMission_Offline', 240, Mock(pid=5)))
         nap.assert_not_called()
         self.assertIn('data files missing', out.getvalue())
 
@@ -1518,7 +1814,10 @@ class DuringRaceTest(DriverTest):
         launched: list = []
         self.pids.side_effect = lambda: pids() if launched else []   # closed for the install, running once launched
         gate = drive.Gate()
-        with patch.object(drive, 'launch', side_effect=lambda *_: launched.append(1)), \
+        def launch(game):
+            launched.append(1)
+            return self.child(42, 1, 2)
+        with patch.object(drive, 'launch', side_effect=launch), \
              patch.object(drive, 'wait_for', return_value=True), patch.object(drive, 'rows', return_value=[SILENT]), \
              patch.object(drive, 'command', side_effect=command), \
              patch.object(drive, 'restore_placed', side_effect=restore), redirect_stdout(io.StringIO()):
@@ -1585,7 +1884,9 @@ class DuringRaceTest(DriverTest):
             if text == 'quit':
                 quitted.set()
                 attempted.wait(10)   # the `next` tried while the game still runs, before anything is put back
-                seen.append(self.path('.cmd').read_text())
+                wire = self.path('.cmd').read_text()
+                self.assertTrue(wire.startswith(self.path('.run').read_text() + ' '))
+                seen.append(wire.split(' ', 1)[1])
 
         rc = self.session(during, seconds=0, pids=lambda: [] if seen else [42], on_command=on_command)
         self.assertEqual(said, ['next refused'])
@@ -1629,10 +1930,12 @@ class DuringRaceTest(DriverTest):
 
     def test_quit_written_only_on_first_transition(self):
         gate = drive.Gate()
-        quit_game = Mock(side_effect=lambda: drive.command(self.game, 'quit'))
+        drive.install(self.game)
+        self.pids.return_value = [42]
+        quit_game = Mock(side_effect=lambda: drive.quit_game(self.game, self.child(42)))
         gate.end(drive.Gate.QUITTING, quit_game)
         quit_game.assert_called_once_with()
-        self.assertEqual(self.path('.cmd').read_bytes(), b'quit')
+        self.assertEqual(self.path('.cmd').read_bytes(), self.path('.run').read_bytes() + b' quit')
         self.path('.cmd').unlink()  # consumed by the plugin
         gate.end(drive.Gate.QUITTING, quit_game)
         gate.end(drive.Gate.CLOSED, quit_game)

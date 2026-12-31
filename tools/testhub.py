@@ -11,7 +11,7 @@ Player side (tools/installer.py and the installer window tools/installer_ui.py c
 The account (given by the developer) is asked once and kept in %APPDATA%/EDF6AllForces/testhub.json.
 
 Developer side:
-  python tools/testhub.py calls push FILE|DIR...         submit local D3D11 call records, one ZIP per session
+  python tools/testhub.py calls push FILE|DIR...         submit local D3D11 call records by session and ZIP digest
   python tools/testhub.py calls pull [--month YYYY-MM] [--out DIR]
   python tools/testhub.py state                          builds, cases, the last reports
   python tools/testhub.py pull [--since N] [--out DIR]   reports after #N with their files, into DIR (default tmp/testhub);
@@ -1257,7 +1257,7 @@ def _origin(r: dict) -> str:
 CALLS_TITLE = '[d3d-calls] D3D11 调用记录 '
 CALLS_ZIP_MAX = 8 << 20
 _CALLS_MEMBER = re.compile(r'calls-([0-9a-f]{16})-([0-9]{2,3})\.json')
-_CALLS_ARCHIVE = re.compile(r'd3d-calls-([0-9a-f]{16})\.zip')
+_CALLS_ARCHIVE = re.compile(r'd3d-calls-([0-9a-f]{16})-([0-9a-f]{12})\.zip')
 _CALLS_MONTH = re.compile(r'[0-9]{4}-(?:0[1-9]|1[0-2])')
 _CALLS_MODULES = """
 edf6.exe edf.dll edf6vehiclecrew.dll edf6autoturret.dll edf6autopilot.dll edf6landbattleship.dll
@@ -1446,7 +1446,8 @@ def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
         raise HubError('no call records')
     if buf.tell() > CALLS_ZIP_MAX:
         raise HubError('ZIP exceeds 8 MiB')
-    return f'd3d-calls-{alias}.zip', buf.getvalue(), version
+    data = buf.getvalue()
+    return f'd3d-calls-{alias}-{hashlib.sha256(data).hexdigest()[:12]}.zip', data, version
 
 
 def calls_zip(paths: list[str]) -> tuple[str, bytes]:
@@ -1528,8 +1529,8 @@ def submit_calls(paths: list[str]) -> bool:
     return False
 
 
-def _unpack_calls(data: bytes, dest: Path) -> list[str]:
-    # Publish a whole session at once: a partial download must not suppress a later pull.
+def _unpack_calls(data: bytes, dest: Path, session: str) -> list[str]:
+    # Publish a whole attachment at once. A later attachment may add segments to the same session.
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f'calls-{os.getpid()}-') as tmp:
         stage = Path(tmp) / dest.name
         stage.mkdir()
@@ -1538,7 +1539,7 @@ def _unpack_calls(data: bytes, dest: Path) -> list[str]:
             members = []
             for item in archive.infolist():
                 match = _CALLS_MEMBER.fullmatch(item.orig_filename)
-                if (not match or match[1] != dest.name or item.file_size > 8 << 20
+                if (not match or match[1] != session or item.file_size > 8 << 20
                         or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
                     continue
                 members.append(item)
@@ -1551,8 +1552,18 @@ def _unpack_calls(data: bytes, dest: Path) -> list[str]:
                     raise HubError('incomplete call record')
                 with (stage / item.filename).open('xb') as f:
                     f.write(payload)
-                files.append(str(dest / item.filename))
-        if files:
+        conflicts = []
+        for member in sorted(stage.iterdir()):
+            previous = next(dest.parent.glob(f'{session}-*/{member.name}'), None)
+            if previous is None:
+                files.append(str(dest / member.name))
+            elif previous.read_bytes() != member.read_bytes():
+                conflicts.append(f'{member.name} ({previous.parent.name}, {dest.name})')
+            else:
+                member.unlink()
+        if conflicts:
+            raise HubError('conflicting segments: ' + ', '.join(conflicts))
+        if members:
             stage.rename(dest)
         return files
 
@@ -1570,11 +1581,16 @@ def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
             continue
         for entry in report['files']:
             match = _CALLS_ARCHIVE.fullmatch(entry['name'])
-            if not match or (root / match[1]).exists():
+            if not match:
+                continue
+            dest = root / f'{match[1]}-{match[2]}'
+            if dest.exists():
                 continue
             try:
                 data = _calls_request(hub, f'/file/{int(entry["id"])}')
-                files.extend(_unpack_calls(data, root / match[1]))
+                if hashlib.sha256(data).hexdigest()[:12] != match[2]:
+                    raise HubError('ZIP digest mismatch')
+                files.extend(_unpack_calls(data, dest, match[1]))
             except Exception as e:
                 # One broken attachment must not hide every session after it; the caller still fails below.
                 bad.append(f'{match[1]}: {e if isinstance(e, HubError) else type(e).__name__}')
@@ -1585,14 +1601,22 @@ def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
 
 def _push_calls_paths(paths: list[str]) -> int:
     sessions: dict[str, list[str]] = {}
+    folder = Path(CONFIG).parent / 'calls-sessions'
+    aliases = {key.read_text(encoding='ascii') for key in folder.glob('*') if key.is_file()}
+    skipped = 0
     for path in map(Path, paths):
         for file in sorted(path.rglob('calls-*.json')) if path.is_dir() else [path]:
             match = _CALLS_MEMBER.fullmatch(file.name)
             if match:
+                if match[1] in aliases:
+                    skipped += 1
+                    continue
                 sessions.setdefault(match[1], []).append(str(file))
             elif file == path:
                 raise HubError('invalid record file')
-    if not sessions:
+    if skipped:
+        print(f'D3D11 calls: skipped {skipped} already anonymised record(s)')
+    elif not sessions:
         raise HubError('no call records')
     failed = False
     for files in sessions.values():

@@ -1,6 +1,6 @@
 """Run tools/check.py on the build machine instead of this one (2026-12-05: 「把测试和编译放到pve那边吧」).
 
-  python tools/remote_check.py [check.py's options ...]      e.g. --full, --no-selftest, --base REV
+  python tools/remote_check.py [check.py's options except --no-build]      e.g. --full, --no-selftest, --base REV
   python tools/remote_check.py --write-labels                tools/test_domains.py --write there, the two files back here
 
 What it does, in order:
@@ -14,9 +14,10 @@ What it does, in order:
      or for --write-labels the configure / test_domains.py --write / configure here. The lease is renewed every
      4 minutes and given back at the end (`release`), also on Ctrl+C; the host turns the VM off when no lease is left
      and reaps a lease not renewed for 15 minutes (a killed run).
-  3. Pushes the snapshot and origin/main. Holds one of four reusable worktrees for the whole job.
+  3. Pushes the snapshot and the locally selected base under commit-specific refs. Holds one of four reusable worktrees.
      Runs check.py there with the configured environment (the game folders). Its output streams here.
-  4. Copies build/check-*.log to build/remote/<snapshot>-<time>/. Missing logs turn success into exit 6.
+  4. Except for help and dry runs, copies build/check-*.log to build/remote/<snapshot>-<date>-<time>-<hex>/.
+     Missing logs turn success into exit 6.
 
 --write-labels runs, in step 3, the configure check.py runs (build.cmd with EDF6_CONFIGURE_ONLY=1 and the game's -D),
 tools/test_domains.py --write and the configure again, and copies tests/test_labels.json and cmake/test_labels.cmake
@@ -36,6 +37,8 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -54,11 +57,15 @@ WRITE_LABELS = 'python tools/test_domains.py --write'
 
 def snapshot() -> str:
     """One commit of the working tree as it is (tracked edits, untracked files not ignored); HEAD when clean."""
+    head = _git('rev-parse', 'HEAD')
+    index = _git('rev-parse', '--path-format=absolute', '--git-path', 'index')
+    if os.path.exists(index + '.lock'):
+        print('无法快照，存在 index.lock，其他 git 操作正在进行', file=sys.stderr)
+        raise SystemExit(5)
     hidden = hidden_files()
     if hidden:
         print('无法快照，存在隐藏标志的文件：', *hidden, sep='\n', file=sys.stderr)
         raise SystemExit(2)
-    index = _git('rev-parse', '--path-format=absolute', '--git-path', 'index')
     with tempfile.TemporaryDirectory(dir=os.path.dirname(index)) as directory:
         tmp = os.path.join(directory, 'index')
         if os.path.exists(index):
@@ -66,12 +73,14 @@ def snapshot() -> str:
         env = dict(os.environ, GIT_INDEX_FILE=tmp)
         _git('add', '-A', env=env)
         tree = _git('write-tree', env=env)
+    if _git('rev-parse', 'HEAD') != head or os.path.exists(index + '.lock'):
+        print('快照期间 HEAD 改变或出现 index.lock，其他 git 操作正在进行', file=sys.stderr)
+        raise SystemExit(5)
     nested = nested_repos(tree)
     if nested:
         print('无法快照，存在嵌套仓库：', *nested, sep='\n', file=sys.stderr)
         raise SystemExit(2)
-    head = _git('rev-parse', 'HEAD')
-    if tree == _git('rev-parse', 'HEAD^{tree}'):
+    if tree == _git('rev-parse', f'{head}^{{tree}}'):
         return head
     return _git('commit-tree', tree, '-p', head, '-m', 'remote-check snapshot')
 
@@ -112,15 +121,38 @@ def check_args(argv: list[str]) -> list[str]:
     return out
 
 
-def write_labels(current, env):
+def publish_labels(current, snap):
+    # 同一工作树不支持两个会话同时运行 --write-labels。
+    build = Path(ROOT) / 'build'
+    build.mkdir(exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='labels-', dir=build))
+    current.fetch(LABELS, str(staging))
+    files = [(staging / Path(rel).name, Path(ROOT) / rel) for rel in LABELS]
+    if not all(src.is_file() for src, _ in files):
+        raise RuntimeError(f'标签文件未取全，已保留在 {staging}')
+
+    # Compare both blobs immediately before publishing. hash-object applies Git's checkout
+    # line-ending policy and reads the actual files even if the index stat data still matches.
+    entries = _git('ls-tree', snap, '--', *LABELS).splitlines()
+    expected = {entry.split('\t')[1]: entry.split()[2] for entry in entries}
+    paths = [rel for rel in LABELS if (Path(ROOT) / rel).is_file()]
+    hashes = _git('hash-object', '--', *paths).splitlines() if paths else []
+    if dict(zip(paths, hashes)) != expected or any(dest.is_symlink() or dest.is_dir() for _, dest in files):
+        print(f'remote_check: 本机标签与快照不符，取回的标签保留在 {staging}', file=sys.stderr)
+        return 5
+    for src, dest in files:
+        os.replace(src, dest)
+    return 0
+
+
+def write_labels(current, env, snap):
     configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
                  '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
     command = f'mkdir -p build && {configure} && {WRITE_LABELS} && {configure}'
     try:
         rc = current.run(command, env).returncode
         if not rc:
-            for rel in LABELS:
-                current.fetch([rel], os.path.dirname(os.path.join(ROOT, rel)))
+            rc = publish_labels(current, snap)
     finally:
         current.run(f'git checkout -- {shlex.join(LABELS)}', env, check=True)
     print(f'remote_check: --write-labels exited {rc}', flush=True)
@@ -128,14 +160,24 @@ def write_labels(current, env):
 
 
 def check(current, env, args, snap):
-    rc = current.run(f'{CHECK} {shlex.join(args)}', env).returncode
-    local = os.path.join(ROOT, 'build', 'remote', f'{snap[:10]}-{time.strftime("%H%M%S")}')
+    command = f'{CHECK} {shlex.join(args)}'
+    if {'--dry-run', '-h', '--help'}.intersection(args):
+        return current.run(command, env).returncode
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    archive = shlex.quote(f'build/old-logs/{stamp}-{current.token}')
+    # Archive and start check under the same busy lock. Never collect after a failed move.
+    rotate = ('shopt -s nullglob; set -- build/check-*.log; if [ "$#" -gt 0 ]; then mkdir -p build/old-logs && '
+              f'mkdir {archive} && mv -- "$@" {archive}/ || exit 125; fi')
+    rc = current.run(f'{rotate}; {command}', env).returncode
+    if rc in (3, 5, 125, 255):  # busy, slot mismatch, archive failure or SSH failure before check
+        return rc
+    local = os.path.join(ROOT, 'build', 'remote', f'{snap[:10]}-{stamp}-{secrets.token_hex(2)}')
     try:
         listing = current.run('ls -1 build/check-*.log', env, capture_output=True, text=True)
         logs = listing.stdout.splitlines()
         if listing.returncode or not logs:
             raise RuntimeError(listing.stderr or '未找到日志')
-        os.makedirs(local, exist_ok=True)
+        os.makedirs(local, exist_ok=False)
         current.fetch(logs, local)
     except (OSError, RuntimeError, SystemExit) as exc:
         print(f'remote_check: 日志没取回 ({exc})，check.py 退出码 {rc}', file=sys.stderr)
@@ -160,11 +202,31 @@ def main(argv: list[str]) -> int:
         if acquired is None:
             print('remote_check: the build machine is not free; running on this machine', flush=True)
             return run_here(labels, args)
+        if '--no-build' in args:
+            print('remote_check: 远端槽位的 build/ 可能来自其他提交，不能使用 --no-build', file=sys.stderr)
+            return 2
+        if args and args[-1] == '--base':
+            print('remote_check: --base 需要指定提交', file=sys.stderr)
+            return 2
         snap = snapshot()
+        base = None
+        if '--base' in args:
+            base = args[args.index('--base') + 1]
+        elif not labels and '--full' not in args:
+            try:
+                base = _git('merge-base', snap, 'origin/main')
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode not in (1, 128):  # unrelated histories or missing origin/main
+                    raise
+                args.append('--full')
+                reason = (exc.stderr or '').strip() or '快照与本机 origin/main 无共同祖先'
+                print(f'remote_check: {reason}，改用 --full', file=sys.stderr)
+            else:
+                args.extend(['--base', base])
         print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
         env = dict(cfg.get('env', {}), PYTHONIOENCODING='utf-8')
-        with slot(cfg, name, snap, include_main=True) as current:
-            return write_labels(current, env) if labels else check(current, env, args, snap)
+        with slot(cfg, name, snap, base=base) as current:
+            return write_labels(current, env, snap) if labels else check(current, env, args, snap)
 
 
 if __name__ == '__main__':

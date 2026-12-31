@@ -845,6 +845,24 @@ def perfrun_probe_options() -> None:
 
 def drive_during() -> None:
     import drive
+    from unittest.mock import Mock, patch
+    for launched, running, sent in ((42, [42], True), (42, [42, 43], False), (42, [43], False), (None, [42], False)):
+        gate, busy = drive.Gate(), Mock()
+        gate.started = Mock(pid=launched) if launched else None
+        if launched:
+            gate.started.alive.return_value = True
+        with patch.object(drive, 'game_pids', return_value=running), patch.object(drive, 'command') as command:
+            perfrun.watch_busy(busy, 'scratch', gate)
+            pid, low_memory = busy.start.call_args.args
+            check(pid() == launched, 'monitor only the game this run started')
+            low_memory()
+            check(gate.quit_sent == sent, 'low memory quit must still own the only game')
+            if sent:
+                command.assert_called_once_with('scratch', 'quit')
+                gate.started.alive.return_value = False
+                check(pid() is None, 'no monitoring after this handle signalled')
+            else:
+                command.assert_not_called()
     src = inspect.getsource(drive._session)   # drive.run's launch and stay
     check('during' in inspect.signature(drive.run).parameters and 'not worker.is_alive()' in src,
           "drive.run's stay ends when `during` returns")
@@ -1492,7 +1510,11 @@ def combat_batch() -> None:
                 (Path(target)/Path(name).name).write_bytes(blob)
         return subprocess.CompletedProcess(args, 0)
 
+    refs = []
+
     def git(*args):
+        if args[0] == 'push':
+            refs.append(args)
         return {('rev-parse', 'HEAD'):'1234', ('rev-parse', 'HEAD:pylib'):'abc'}.get(args,'')
 
     with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
@@ -1523,6 +1545,9 @@ def combat_batch() -> None:
                           sum('lease acquire' in x for x in commands) == sum('lease release' in x for x in commands) == 1,
                           'PVE repeats transfer four binaries once, six isolated raw captures, one build and lease'))
             pve = batch('pve')
+            name = 'combat-' + hashlib.sha256(str(root).encode()).hexdigest()[:12]
+            cases.append((refs == [('push', '-q', 'fixture:repo', f'1234:refs/heads/slot/{name}/1234')],
+                          'combat builds push only the commit-specific slot ref'))
             cases.append((pve['valid'] and not pve['stable170'] and pve['runs'][1]['failed_windows']==[2] and
                           len(pve['runs']) == 6 and (root/'pve/06-fencer/summary.md').is_file(),
                           'one missed window remains visible in a complete, valid batch'))
