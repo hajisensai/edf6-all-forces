@@ -113,6 +113,7 @@ public:
     Byte* Shadow(std::uint32_t epoch,const void* receiver,unsigned draw) noexcept;
     void Restore(std::uint32_t epoch) noexcept;
     void Reset() noexcept;
+    bool HasReceivers() const noexcept {return epoch_ && !rows_.empty();}
     const Checks& Stats() const noexcept {return counts_;}
 private:
     struct Position {
