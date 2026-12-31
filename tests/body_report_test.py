@@ -47,10 +47,29 @@ def check(condition, detail):
         raise AssertionError(detail)
 
 
-def run(path, text):
+def run(path, text, *extra):
     path.write_text(text, encoding='utf-8')
-    return subprocess.run([sys.executable, '-X', 'utf8', str(SCRIPT), str(path)],
+    return subprocess.run([sys.executable, '-X', 'utf8', str(SCRIPT), str(path), *extra],
                           capture_output=True, encoding='utf-8', check=False)
+
+
+def observation(body, name='Spent', *, round_id=1, crowd=300, sgo='A', live=False,
+                fate='sleepable', steps=120, caller='AA', stamp='00:00:12.000'):
+    return (f'[{stamp}] PERF BODIES WAKE class={name} sgo={sgo} id={body:X} round={round_id} '
+            f'crowd={crowd} dead={int(not live)} owned=1 quality=2 layer=3 steps={steps} asleep=0 never=0 '
+            f'counter=0/9 resets=0 mates=0 speed=0.001 writes=0,0,0,0,0,0 writers={caller},0,0,0 '
+            f'fate={"alive" if live else fate} gone=0\n')
+
+
+def compound(a, b, *, children=(64, 64), dead='0/0', group=1):
+    return (f'PERF BURST COMPOUND a={a} b={b} children={children[0]}/{children[1]} '
+            f'product={children[0]*children[1]} depth=0.30 layers=3/3 dead={dead} form=-1/-1 same_group={group}\n')
+
+
+def snapshot(phase, pairs):
+    return (f'[00:01:01.001] PERF BURST phase={phase} begin=717 step=137 ms=170.6 base=3 build=24 '
+            f'finish=130.1 postsolve=39.12 commands=1 caches=400 bodies=1 overlaps=0 cluster=0 '
+            f'cut=1 compounds={len(pairs)}\n' + ''.join(pairs))
 
 
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -155,6 +174,85 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     legacy = '\n'.join(line for line in LOG.splitlines() if ' CACHECLASS ' not in line)
     result = run(log, legacy)
     check('缓存差未知' in result.stdout and 'Soldier/B + Tank/A 缓存差' not in result.stdout, result)
+    check(result.stdout.count('本日志没有该项数据') == 2, result.stdout)
+    check('暴涨归因：A=' not in result.stdout, result.stdout)
+    check(run(log, LOG, '--require-sim02').returncode == 1, 'legacy report accepted')
+    heli, plane = 'Vehicle506_Helicopter/CH#12345000', 'VehicleFixedWing/J#12341000'
+    robot = 'Monster/UFOROBO401#00FF1100'
+    other = 'Vehicle/Generic#10000100'
+    cases = {
+        'A': [compound(plane, heli, dead='0/1')],
+        'B': [compound(robot, robot)],
+        'C': [compound(robot, robot, group=0)],
+        'E': [compound(heli, robot, children=(65, 63))],
+        'S': [compound(heli, other, dead='0/1')],
+    }
+    cases['D'] = []
+    for route, pairs in cases.items():
+        text = sample + (snapshot('begin', pairs) if pairs else '') + observation(1)
+        output = run(log, text).stdout
+        verdict = '暴涨归因：' + ' '.join(f'{letter}={int(letter == route)}' for letter in 'ABCDES')
+        check(verdict in output, output)
+        if pairs:
+            check('ms=170.6 postsolve=39.12' in output and 'children=' in output, output)
+    check('E=1' in run(log, sample + snapshot('begin', [])).stdout, 'measured empty case')
+    different = compound(robot, robot).replace('same_group=1', 'same_group=1 same_owner=0')
+    check('C=1' in run(log, sample + snapshot('begin', [different])).stdout, 'different owners')
+    detour = (sample + snapshot('begin', cases['A'])
+              + snapshot('hold', [compound(robot, robot, children=(338, 482))])
+              + snapshot('end', [compound(plane, other, children=(700, 901))]))
+    output = run(log, detour).stdout
+    check('暴涨归因：A=0 B=1' in output and 'product=162916' in output, output)
+    bad = detour.replace('162916', '800')
+    check('暴涨归因：A=' not in run(log, bad).stdout, 'inconsistent count accepted')
+    check('暴涨归因：A=' not in run(log, detour + 'PERF BURST CACHES refused total=3\n').stdout,
+          'refused cache accepted')
+
+    def batch(n=4, **opts):
+        return ''.join(observation(i, **opts) for i in range(n))
+
+    alive_beside = sample + batch() + ''.join(observation(i+4, live=True, crowd=9999) for i in range(4))
+    output = run(log, alive_beside).stdout
+    check('白名单类名：Spent' in output and '可停用估计 300 个；门槛 300：达到' in output, output)
+    check('存活参考 n=4 crowd=9999.00' in output, output)
+    two_sgos = sample + ''.join(observation(i, crowd=200, sgo=('B' if i%2 else 'A'),
+                                         caller='BB' if i else 'CC') for i in range(4))
+    output = run(log, two_sgos).stdout
+    check('writer=BB sgo=A,B' in output and '可停用估计 200 个；门槛 300：未达到' in output, output)
+    two_rounds = sample + batch(crowd=400) + observation(0, 'Other', round_id=2)
+    output = run(log, two_rounds).stdout
+    check('可停用估计 200 个；门槛 300：未达到' in output, output)
+    short = sample + batch(3, crowd=500) + observation(3, steps=30, crowd=500)
+    check('白名单类名：无' in run(log, short).stdout, 'short sample counted')
+    same = sample + batch(crowd=375) + observation(4, crowd=375, fate='written')
+    output = run(log, same).stdout
+    check('可停用估计 300 个；门槛 300：达到' in output, output)  # exactly 80%
+    check('白名单类名：无' in run(log, same + observation(5, crowd=375, fate='written')).stdout, 'under 80%')
+    boundary = '[00:03:00.000] MISSION start: per-object state dropped, resources preloaded\n'
+    output = run(log, sample + batch(crowd=400) + boundary + sample + batch(crowd=200)).stdout
+    check('可停用估计 300 个；门槛 300：达到' in output and '重复刚体' not in output, output)
+    output = run(log, sample + batch(name='none').replace('dead=1 owned=1','dead=0 owned=0')).stdout
+    check('白名单类名：none' in output, output)
+
+    # Validate the command's observation gate on a single measured
+    # mission. Do not combine two short logs to pass the gate.
+    evidence = sample + ''.join(observation(i, name=f'Class{i//4}', round_id=r+1, stamp=f'00:{r:02d}:10.000')
+                              for r in range(6) for i in range(34))
+    check(run(log, evidence, '--require-sim02').returncode == 0, 'complete evidence')
+    for partial in (evidence.replace('00:05:10', '00:05:09'), evidence + 'PERF BODIES WAKE FAULT reason=read\n',
+                    evidence.replace('00:03:10.000] PERF BODIES WAKE class=Class0 sgo=A id=0 ',
+                                     '00:03:10.000] PERF BODIES WAKE class=Class0 sgo=A id=1 '),
+                    evidence.replace('[00:03:10.000] ', boundary + '[00:03:10.000] ', 1)):
+        check(run(log, partial, '--require-sim02').returncode == 1, 'invalid strict acceptance')
+    events = ('PERF PHYSBURST TALLY qpc=661 largest=32768 counted=1 walked=32767 dropped=2\n'
+              'PERF PHYSBURST PAIR qpc=661 n=17890 of=32768 ids=7,8 owner=04,05 layer=6,3 shape=11,11\n'
+              'PERF PHYSBURST TALLY qpc=673 largest=100000 counted=0 walked=0 dropped=0\n')
+    output = run(log, sample + events).stdout
+    check('命令范围 qpc=661 读取=32767/32768 榜外未登记=2 仅部分' in output, output)
+    check('刚体号 7,8 命令 17890/32768' in output and '命令范围 qpc=673 未采样' in output, output)
+    check('暴涨归因：本日志没有该项数据' in output, output)
+    reversed_clock = evidence.replace('00:04:10', '00:02:09')
+    check(run(log, reversed_clock, '--require-sim02').returncode == 1, 'backward time accepted')
     empty = run(log, '')
     check(empty.returncode == 2, empty)
     check('没有 PERF BODIES' in empty.stderr, empty)
