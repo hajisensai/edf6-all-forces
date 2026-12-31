@@ -30,6 +30,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace crew {
@@ -60,7 +61,9 @@ constexpr unsigned kFakeType=5;
 template<class T> void Wr(void* p,std::size_t off,T v) noexcept { std::memcpy(static_cast<unsigned char*>(p)+off,&v,sizeof(v)); }
 
 int failures=0;
+unsigned checks=0;
 bool Check(bool ok,const char* what) {
+    ++checks;
     if(!ok){++failures;if(failures<=20)std::printf("FAIL: %s\n",what);}
     return ok;
 }
@@ -76,7 +79,7 @@ struct { unsigned char system[0x10]; unsigned char world[0x100]; } systemBlock; 
 unsigned char* const world=systemBlock.world;
 alignas(16) unsigned char aabbTable[0x100*8];
 alignas(16) unsigned char fakeShape[0x40];
-unsigned long long aabbCalls=0;
+thread_local unsigned long long aabbCalls=0;
 int __fastcall StoreValid(void*,unsigned id) { return id<bodyById.size() && bodyById[id] && !invalidId[id] ? 1 : 0; }
 const void* __fastcall StoreBody(void*,unsigned id) { return id<bodyById.size() ? bodyById[id] : nullptr; }
 void* __fastcall StoreLookup(void*,unsigned id,unsigned key,unsigned) {
@@ -399,17 +402,21 @@ std::uintptr_t __fastcall FakeCast(void* collector,void* w,void* from,void*,void
     return 0x5A;
 }
 std::uintptr_t Cast(Collector& c,CastArgs& a) { return BulletCast(c.c(),world,a.from,a.to,a.extent); }
-bool PatchCast() noexcept {
-    unsigned char code[12]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
-    const auto to=reinterpret_cast<std::uintptr_t>(&FakeCast);
-    std::memcpy(code+2,&to,8);
+bool WriteEntry(unsigned rva,const unsigned char (&code)[12]) noexcept {
     DWORD old=0;
-    if(!VirtualProtect(image+kCast,sizeof(code),PAGE_EXECUTE_READWRITE,&old))return false;
-    std::memcpy(image+kCast,code,sizeof(code));
+    if(!VirtualProtect(image+rva,sizeof(code),PAGE_EXECUTE_READWRITE,&old))return false;
+    std::memcpy(image+rva,code,sizeof(code));
     DWORD ignored=0;
-    VirtualProtect(image+kCast,sizeof(code),old,&ignored);
-    FlushInstructionCache(GetCurrentProcess(),image+kCast,sizeof(code));
-    return true;
+    const auto restored=VirtualProtect(image+rva,sizeof(code),old,&ignored);
+    return FlushInstructionCache(GetCurrentProcess(),image+rva,sizeof(code)) && restored;
+}
+bool PatchEntry(unsigned rva,std::uintptr_t to) noexcept {
+    unsigned char code[12]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(code+2,&to,8);
+    return WriteEntry(rva,code);
+}
+bool PatchCast() noexcept {
+    return PatchEntry(kCast,reinterpret_cast<std::uintptr_t>(&FakeCast));
 }
 
 void StockRun(Collector& c,const std::vector<unsigned>& ids) {
@@ -833,7 +840,9 @@ bool Throws() {
     const bool stockOk=through([&]{StockRun(b,ids);});
     const bool direct=through([&]{for(const unsigned id:ids)addBody(b.c(),id);});
     const bool framed=through([&]{FakeCast(b.c(),world,args.from,nullptr,nullptr);});
+    const auto before=totals.casts.load();
     const bool cast=through([&]{Cast(b,args);});
+    Check(totals.casts.load()==before+1,"a throwing cast flushes its counters");
     if(!stockOk || !direct || !framed || !cast || !self || self->cast!=nullptr) {
         ++failures;
         std::printf("FAIL: the functor's exception: stock %d, through the cave %d, with a frame between %d, through the cast %d\n",
@@ -1141,6 +1150,166 @@ bool Records() {
     return Check(recorded==1200 && totals.settleSampled.load()==ss0+afterSettles && differing>100,"the records");
 }
 
+void SweepEntries() {
+    Pair p;
+    NewStep();
+    Collector c(64),stockList(64);
+    CastArgs args=PairArgs();
+    Thread* const t=Self();
+    const bool wasShadowing=shadowing;
+    shadowing=true;
+    t->tick=0;
+    t->afterSettle=false;
+    constexpr unsigned runs=2560;
+    const auto casts=totals.casts.load(),samples=totals.sampled.load();
+    for(unsigned i=0;i<runs;++i) {
+        c.Reset(nullptr);
+        Cast(c,args);
+    }
+    Check(totals.casts.load()==casts+runs && totals.sampled.load()==samples+10 && t->tick==runs,
+          "the hook decides once per bullet");
+
+    static unsigned captures=0;
+    islandprobe::Observer probe{};
+    probe.capture=[](const unsigned char*,const void*,const float*,const float*,unsigned) noexcept { ++captures; };
+    islandprobe::observer.store(&probe);
+    const auto sweep=[&] {
+        c.Reset(nullptr);
+        return CastBulletSweep(c.c(),world,args.from,args.to,args.extent);
+    };
+    t->tick=0;
+    for(unsigned i=0;i<runs;++i)sweep();
+    FlushBulletCullStats();
+    Check(totals.casts.load()==casts+2*runs && totals.sampled.load()==samples+10 && !t->tick && !captures,
+          "worker sweeps neither sample nor capture");
+    const auto checked=[&](BulletSample sample) {
+        c.Reset(nullptr);
+        return CastBulletSweepChecked(c.c(),world,args.from,args.to,args.extent,sample);
+    };
+    for(unsigned i=0;i<runs;++i) {
+        checked(BulletSample::none);
+        Check(captures==i+1,"one capture per checked sweep");
+    }
+    FlushBulletCullStats();
+    Check(totals.casts.load()==casts+3*runs && totals.sampled.load()==samples+10 && !t->tick,
+          "checked sweeps honor an explicit no-sample decision");
+    islandprobe::observer.store(nullptr);
+
+    stockList.Reset(nullptr);
+    StockRun(stockList,pairIds);
+    const auto settlements=totals.settleSampled.load();
+    for(const auto sample:{BulletSample::settle,BulletSample::tick}) {
+        const unsigned next=t->nextSample;
+        Check(checked(sample)==0x5A,"checked sweep return value");
+        const Sample& m=t->samples[next%kSamples];
+        Check(t->nextSample==next+1 && m.core==c.core.data() && m.afterSettle==(sample==BulletSample::settle) &&
+              m.list==stockList.Ids() && c.Ids()==m.list,"explicit sample preserves the stock list and the reason");
+    }
+    FlushBulletCullStats();
+    Check(totals.sampled.load()==samples+12 && totals.settleSampled.load()==settlements+1,"explicit sample counts");
+    const auto before=totals.casts.load();
+    Check(sweep()==0x5A && c.Ids()==std::vector<unsigned>{1},"worker sweep cuts the distant part");
+    Check(totals.casts.load()==before,"a worker retains its own counts");
+    FlushBulletCullStats();
+    Check(totals.casts.load()==before+1,"flushing publishes the cast");
+
+    t->afterSettle=true;t->settleTick=7;t->tick=255;
+    Check(TakeBulletSample(c.core.data())==BulletSample::settle && !t->afterSettle && t->tick==255,
+          "a settle sample leaves the ordinary tick pending");
+    Check(TakeBulletSample(c.core.data())==BulletSample::tick,"the next eligible bullet takes the tick sample");
+    c.Reset(nullptr,true);
+    t->afterSettle=true;
+    Check(TakeBulletSample(c.core.data())==BulletSample::none && !t->afterSettle && t->settleTick==8 && t->tick==256,
+          "a blast consumes the settle flag without advancing either counter");
+    const auto nextSample=t->nextSample;
+    t->tick=255;
+    c.Reset(nullptr);
+    BulletCast(c.c(),nullptr,args.from,args.to,args.extent);
+    Check(t->tick==256 && t->nextSample==nextSample && c.Ids()==stockList.Ids(),
+          "a missing world advances the cadence but cannot record a sample");
+    t->tick=255;
+    args.to[0]=std::numeric_limits<float>::quiet_NaN();
+    c.Reset(nullptr);
+    Cast(c,args);
+    Check(t->tick==256 && t->nextSample==nextSample && c.Ids()==stockList.Ids(),
+          "a nonfinite sweep advances the cadence but cannot record a sample");
+    shadowing=wasShadowing;
+}
+
+void ParallelSweeps() {
+    constexpr unsigned runs=4000,workers=8;
+    Rng rng(1231);
+    Fake f;
+    Build(f,rng,128,16,24,90,85,40.0f);
+    NewStep();
+    std::vector<CastArgs> args(runs);
+    std::vector<std::vector<unsigned>> overlaps(runs),expected(runs);
+    Collector baseline(1024);   // at most 32 overlaps of 24 parts
+    const auto run=[](Collector& c,const CastArgs& a) {
+        c.Reset(nullptr);
+        CastBulletSweep(c.c(),world,a.from,a.to,a.extent);
+        return c.Ids();
+    };
+    for(unsigned i=0;i<runs;++i) {
+        RandomArgs(rng,args[i],40.0f);
+        overlaps[i]=Overlaps(f,rng,32);
+        args[i].ids=&overlaps[i];
+        expected[i]=run(baseline,args[i]);
+    }
+    FlushBulletCullStats();
+    const auto before=totals.casts.load();
+    std::vector<unsigned char> matches(workers*runs);
+    std::thread threads[workers];
+    for(unsigned w=0;w<workers;++w)threads[w]=std::thread([&,w] {
+        Collector local(1024);
+        for(unsigned i=0;i<runs;++i)matches[w*runs+i]=run(local,args[i])==expected[i];
+        FlushBulletCullStats();
+    });
+    for(auto& worker:threads)worker.join();
+    for(const auto match:matches)Check(match!=0,"a worker's ordered list equals the single-thread sweep's");
+    Check(totals.casts.load()==before+workers*runs,"all eight workers flushed once");
+}
+
+unsigned stepOrder=0;
+void* begun=nullptr;
+std::uintptr_t __fastcall FakeStep(void*,void* fail) {
+    stepOrder=stepOrder*10+3;
+    if(fail)throw std::runtime_error("step");
+    return 0xA5;
+}
+void StepCallbacks() {
+    unsigned char saved[12];
+    std::memcpy(saved,image+kStep,sizeof(saved));
+    if(!Check(PatchEntry(kStep,reinterpret_cast<std::uintptr_t>(&FakeStep)),"patch the batch step")) {
+        Check(WriteEntry(kStep,saved),"restore the batch step after a failed patch");
+        return;
+    }
+    const bool wasShadowing=shadowing;
+    shadowing=true;
+    islandprobe::Observer probe{};
+    probe.begin=[](const void*,const void*,unsigned) noexcept { stepOrder=stepOrder*10+1; };
+    probe.complete=[](unsigned) noexcept { stepOrder=stepOrder*10+5; };
+    islandprobe::observer.store(&probe);
+    static const BulletStepHooks hooks{
+        [](void* container) { begun=container;stepOrder=stepOrder*10+2; },
+        []() noexcept { stepOrder=stepOrder*10+4; }
+    };
+    SetBulletStepHooks(&hooks);
+    int container=0;
+    Check(Step(&container,nullptr)==0xA5 && begun==&container && stepOrder==12345,"batch hooks inside the observer");
+    stepOrder=0;
+    bool threw=false;
+    try { Step(&container,&container); }
+    catch(const std::runtime_error& e) { threw=std::strcmp(e.what(),"step")==0; }
+    Check(threw && stepOrder==1234,"the batch end runs once before the exception escapes");
+    SetBulletStepHooks(nullptr);
+    stepOrder=0;
+    Check(Step(&container,nullptr)==0xA5 && stepOrder==135,"no batch callbacks when detached");
+    islandprobe::observer.store(nullptr);
+    shadowing=wasShadowing;
+    Check(WriteEntry(kStep,saved) && std::memcmp(image+kStep,saved,sizeof(saved))==0,"restore the batch step");
+}
+
 struct StockCopy {
     char path[MAX_PATH]{};
     ~StockCopy() {
@@ -1206,6 +1375,11 @@ int main(int argc,char** argv) {
     Timing(4000,true);
     TimingJudge(400);
     TimingJudge(4000);
+    const unsigned previous=checks;
+    SweepEntries();
+    ParallelSweeps();
+    StepCallbacks();
+    std::printf("Check calls: %u total, %u in sweep and batch entry tests\n",checks,checks-previous);
     if(failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     std::puts("bullet expand cull: every list stock's in order less only parts the sweep cannot reach");
     return 0;
