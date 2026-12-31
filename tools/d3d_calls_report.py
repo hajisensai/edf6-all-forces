@@ -9,6 +9,7 @@ from contextlib import closing
 import csv
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -154,7 +155,7 @@ def read_segment(stream, name, source):
         require(len(raw) <= LIMIT, "文件超过 8 MiB")
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
         validate(data, FILE_NAME.fullmatch(name))
-        return data
+        return data, hashlib.sha256(raw).digest(), source
     except (KeyError, ValueError, OverflowError, RecursionError) as exc:
         raise ValueError(f"{source}：{exc}") from exc
 
@@ -176,22 +177,27 @@ def files(path):
                 if item.file_size > LIMIT or total > 8 * LIMIT:
                     raise ValueError(f"{name}：ZIP 成员超过 8 MiB 或累计超过 64 MiB")
                 with archive.open(item) as stream:
-                    yield read_segment(stream, name, item.filename)
+                    yield read_segment(stream, name, f"{path}!{item.filename}")
     else:
         require(FILE_NAME.fullmatch(path.name), "文件名")
         with path.open("rb") as stream:
-            yield read_segment(stream, path.name, path.name)
+            yield read_segment(stream, path.name, str(path))
 
 
 def segments(paths):
     selected = {}
+    origins = {}
     for path in paths:
         try:
-            for data in files(path):
+            for data, digest, source in files(path):
                 key = data["session"], data["segment"]
-                old = selected.get(key)
-                if old is None or (data["final"], data["frames"]) > (old["final"], old["frames"]):
-                    selected[key] = data
+                if key in origins:
+                    previous, first = origins[key]
+                    if digest != previous:
+                        raise ValueError(f"分段冲突 {key[0]}-{key[1]:02d}：{first} 与 {source}")
+                    continue
+                origins[key] = digest, source
+                selected[key] = data
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as exc:
             raise ValueError(f"{path}：{exc}") from exc
     if not selected:

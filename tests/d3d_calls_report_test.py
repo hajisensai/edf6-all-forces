@@ -148,9 +148,15 @@ def inputs(root):
     out = cli(root, "report", folder)
     check(cli(root, "report", archive) == out, out)
     partial = write(root / "partial", record(row(0x210), final=False, frames=800))
-    check(cli(root, "report", partial, archive, first) == out, out)
+    check(cli(root, "report", archive, first, folder) == out, out)
     bigger = write(root / "bigger", record(row(0x210), frames=900))
-    check("name_200" in cli(root, "report", bigger, folder), "frames")
+    different = write(root / "different", record(row(0x210)))
+    second = root / "second.zip"
+    with zipfile.ZipFile(second, "w") as z:
+        z.write(different, "calls/" + first.name)
+    for left, right in ((partial, archive), (bigger, folder), (archive, second), (second, archive)):
+        error = cli(root, "report", left, right, status=2)
+        check(str(left) in error and str(right) in error and first.name in error and "冲突" in error, error)
     write(folder, record(row(0x210), segment=2, mission=13, build="second", plugin="6.8"))
     write(folder, record(row(0x410), segment=3, phase="menu", content=-1, mission=-1))
     mixed = cli(root, "report", folder)
