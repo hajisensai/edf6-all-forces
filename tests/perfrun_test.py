@@ -2036,6 +2036,9 @@ def loadtime_rows() -> None:
 def rotation_run() -> None:
     """--rotate: the ini that lets the plugin switch the items, a long window without stacks, one verdict an item from its log."""
     from step_ab_report_test import fixture
+    _, sound = perfrun.options(['bench:2000', '--dll', 'installed', '--rotate', 'sound=1.15'])
+    check(sound['rotate'] == {'sound': 1.15} and sound['ini'] == ['StepAb=512', 'SoundAsync=1'],
+          '--rotate accepts the measurement-only sound switch')
     scenario, o = perfrun.options(['bench:1500', '--dll', 'installed', '--rotate', 'crowdPose=0.8', '--rotate', 'teamWake=0.25',
                                    '--ini', 'X=1'])
     check(scenario == 'bench:1500' and o['ini'] == ['StepAb=17', 'CrowdPose=1', 'TeamWakeFast=1', 'X=1'] and

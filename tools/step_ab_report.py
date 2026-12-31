@@ -19,7 +19,6 @@ from collections import Counter
 from pathlib import Path
 
 # ini StepAb's bits in order (src/step_ab_logic.h kKinds) and each item's own switch; None: not on this branch yet
-# (sound's is named already: built() asks the ini)
 ITEMS = {'crowdPose': 'CrowdPose', 'enlist': None, 'ball': None, 'distant': None, 'teamWake': 'TeamWakeFast',
          'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': None, 'seats': None, 'sound': 'SoundAsync'}
 FRAME_ITEMS = ('sound',)   # work after the steps too, once a frame: judged by the step's saving + the frame's, spread over the steps
@@ -43,9 +42,14 @@ LEFT_OUT = re.compile(r'\bSTEPAB item (\w+): LEFT OUT, (.*)')
 
 
 def built(item, ini=None):
-    """Whether this checkout has the module of `item`: its switch is in the ini."""
-    text = ini if ini is not None else (Path(__file__).resolve().parents[1] / 'EDF6VehicleCrew.ini').read_text(encoding='utf-8-sig')
-    return bool(ITEMS[item]) and re.search(rf'^{ITEMS[item]}=', text, re.M) is not None
+    """The generated reader includes measurement-only switches omitted from the shipped ini."""
+    key = ITEMS[item]
+    if not key:
+        return False
+    if ini is not None:
+        return re.search(rf'^{key}=', ini, re.M) is not None
+    reader = (Path(__file__).resolve().parents[1] / 'src/config.inc').read_text(encoding='utf-8')
+    return re.search(rf'\bRead(?:Bool|Int)\(L"{key}",', reader) is not None
 
 
 def read(lines):

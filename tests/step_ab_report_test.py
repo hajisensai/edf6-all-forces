@@ -123,7 +123,7 @@ def main():
     check(re.findall(r'\{"(\w+)",\d+\}', logic) == list(report.ITEMS))
     check(tuple(re.search(r'kWindowNames\[kWindows\]=\{(.*?)\}', logic)[1].replace('"', '').split(',')) == report.WINDOWS)
     keys = (ROOT / 'src/step_ab_logic.h').with_name('config.inc').read_text(encoding='utf-8')
-    check(all(f'L"{key}"' in keys for key in report.ITEMS.values() if key and key != 'SoundAsync'))   # its module is still to come
+    check(all(f'L"{key}"' in keys and report.built(item) for item, key in report.ITEMS.items() if key))
     check(f'FixInt("StepAb",n.stepAb,0,{2 ** len(report.ITEMS) - 1})' in keys)
     for bad in ('pose=1', 'crowdPose', 'crowdPose=x', 'crowdPose=nan'):
         try:
