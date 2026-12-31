@@ -177,7 +177,7 @@ test('the download page has no feedback form any more', async () => {
 
 test('migration 0012 adds the machine id and system columns; the download form reports become @player', async () => {
   const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  const before = schema.replace(/,\r?\n\s*machine_id TEXT[^\n]*\n\s*client TEXT[^\n]*\n/, '\n');
+  const before = before0016().replace(/,\r?\n\s*machine_id TEXT[^\n]*\n\s*client TEXT[^\n]*\n/, '\n');
   assert.notEqual(before, schema);
   const e = env();
   e.DB.raw.exec('DROP TABLE reports; DROP TABLE write_log;');
@@ -185,6 +185,7 @@ test('migration 0012 adds the machine id and system columns; the download form r
   e.DB.raw.exec("INSERT INTO reports (author, result, note, at) VALUES ('@download', 'new', 'old guest report', 1)");
   e.DB.raw.exec("INSERT INTO write_log (author, at) VALUES ('download-feedback:abc', 1), ('alice', 1)");
   e.DB.raw.exec(readFileSync(new URL('../migrations/0012-exe-feedback.sql', import.meta.url), 'utf8'));
+  e.DB.raw.exec(migration0016());
   const r = e.DB.raw.prepare('SELECT * FROM reports').get();
   assert.deepEqual([r.author, r.machine_id, r.client], ['@player', '', '']);
   assert.deepEqual(e.DB.raw.prepare('SELECT author FROM write_log').all().map((x) => x.author), ['alice']);
@@ -204,6 +205,151 @@ test('a failed feedback upload removes the report and any files already saved', 
   assert.equal(result.status, 500);
   assert.equal(e.FILES.objects.size, 0);
   assert.deepEqual((await (await call(e, '/api/state')).json()).reports, []);
+});
+
+const callsTitle = '[d3d-calls] D3D11 调用记录 2026-12';
+
+test('call reports: the state list, downloads and supplements share developer visibility', async () => {
+  const e = env();
+  const post = async (user, note, flag) => {
+    const form = new FormData();
+    form.set('result', 'info');
+    form.set('note', note);
+    form.set('dev_only', flag);  // never trust a client to set the policy
+    form.append('file', zip());
+    const res = await call(e, '/api/report', { user, method: 'POST', raw: form });
+    assert.equal(res.status, 200);
+    return (await res.json()).id;
+  };
+  const id = await post('dev', callsTitle + '\nfirst session', '0');
+  const regular = await post('alice', 'ordinary feedback', '1');
+  const duplicateTitle = await post('alice', callsTitle, '1');
+  const list = async (user) => (await (await call(e, '/api/state', { user })).json()).reports;
+  const all = await list('dev');
+  assert.deepEqual(all.map((r) => r.id), [duplicateTitle, regular, id]);
+  assert.deepEqual((await list('alice')).map((r) => r.id), [duplicateTitle, regular]);
+  const download = (file, user, method = 'GET', headers = {}) => call(e, '/file/' + file.id, { user, method, headers });
+  const first = all[2].files[0];
+  for (const method of ['GET', 'HEAD']) {
+    assert.equal((await download(first, 'alice', method)).status, 404);
+    assert.equal((await download(first, 'dev', method)).status, 200);
+    assert.equal((await download(all[1].files[0], 'alice', method)).status, 200);
+  }
+  const range = { range: 'bytes=0-1' };
+  assert.equal((await download(first, 'alice', 'GET', range)).status, 404);
+  assert.equal((await download(first, 'dev', 'GET', range)).status, 206);
+  const append = new FormData();
+  append.set('report_id', String(id));
+  append.append('file', zip('next session'));
+  const add = (user) => call(e, '/api/report/append', { method: 'POST', raw: append, user });
+  assert.equal((await add('alice')).status, 404);
+  // The CLI closes a monthly record before uploading the first ZIP.
+  assert.equal((await call(e, '/api/report_status', { method: 'POST', data: { report_id: id, status: 'closed' } })).status, 200);
+  assert.equal((await add('dev')).status, 200);
+  const pulled = (await (await call(e, '/api/reports?since=0')).json()).reports.find((r) => r.id === id);
+  assert.equal(pulled.files.length, 2);
+  const next = pulled.files.find((file) => file.id !== first.id);
+  assert.equal((await download(next, 'dev')).status, 200);
+  assert.equal((await download(next, 'alice')).status, 404);
+  assert.deepEqual((await list('alice')).map((r) => r.id), [duplicateTitle, regular]);
+});
+
+test('call reports: retaining the author name does not keep developer access', async () => {
+  const e = env();
+  const ordinary = await addReport(e);
+  e.ACCOUNTS = 'alice:pw:dev,dev:pw:dev';
+  const id = await addReport(e, callsTitle);
+  const append = new FormData();
+  append.set('report_id', String(id));
+  append.set('note', 'internal');
+  const add = (user) => call(e, '/api/report/append', { method: 'POST', raw: append, user });
+  assert.equal((await add('dev')).status, 200);
+  // A corrected title cannot change the access level of an existing report.
+  e.DB.raw.prepare("UPDATE reports SET note=replace(note, ?, 'corrected') WHERE id=?").run(callsTitle, id);
+  e.ACCOUNTS = 'alice:pw:tester,dev:pw:dev';
+  const mine = async (user) => (await (await call(e, `/api/report/mine?ids=${ordinary},${id}`, { user })).json()).reports;
+  assert.deepEqual((await mine('alice')).map((r) => r.id), [ordinary]);
+  assert.equal((await mine('dev')).length, 2);
+  assert.equal((await add('alice')).status, 404);
+  for (const action of ['retract', 'withdraw']) {
+    const res = await call(e, '/api/report/' + action, { user: 'alice', method: 'POST', data: { report_id: id } });
+    assert.equal(res.status, 404);
+  }
+  const detail = (await (await call(e, '/api/dev/reports/' + id)).json()).report;
+  assert.equal(detail.status, 'open');
+  assert.match(detail.note, /internal$/);
+});
+
+test('call reports: promotion never sends an older client ZIP to a public report', async () => {
+  const e = env();
+  const id = await addReport(e, callsTitle);
+  const state = async (user) => (await call(e, '/api/state', { user })).json();
+  assert.equal((await state('alice')).me.private_calls, false);
+  e.ACCOUNTS = 'alice:pw:dev,bob:pw:tester';
+  assert.equal((await state('alice')).me.private_calls, true);
+  const form = new FormData();
+  form.set('report_id', String(id));
+  form.append('file', zip(), 'd3d-calls-aaaabbbbccccdddd-111122223333.zip');
+  const res = await call(e, '/api/report/append', { user: 'alice', method: 'POST', raw: form });
+  assert.equal(res.status, 409);
+  assert.equal(e.FILES.objects.size, 0);
+  const fresh = new FormData();
+  fresh.set('result', 'info');
+  fresh.set('note', callsTitle);
+  const receipt = await (await call(e, '/api/report', { user: 'alice', method: 'POST', raw: fresh })).json();
+  assert.equal(receipt.dev_only, 1);
+  form.set('report_id', String(receipt.id));
+  assert.equal((await call(e, '/api/report/append', { user: 'alice', method: 'POST', raw: form })).status, 200);
+  const rows = (await state('bob')).reports;
+  assert.deepEqual(rows.map((r) => r.id), [id]);
+  assert.deepEqual(rows[0].files, []);
+});
+
+test('call reports: hidden records do not consume the most recent 200 tester entries', async () => {
+  const e = env();
+  const id = await addReport(e);
+  const create = e.DB.raw.prepare("INSERT INTO reports (author, result, at, dev_only) VALUES ('dev', 'info', 1, 1)");
+  for (let i = 0; i < 200; i++) create.run();
+  const reports = async (user) => (await (await call(e, '/api/state', { user })).json()).reports;
+  assert.deepEqual((await reports('alice')).map((r) => r.id), [id]);
+  assert.equal((await reports('dev')).length, 200);
+});
+
+function before0016() {
+  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+  const old = schema.replace(/^ *dev_only INTEGER [^\n]*\n/m, '');
+  assert.notEqual(old, schema);
+  return old;
+}
+const migration0016 = () => readFileSync(new URL('../migrations/0016-dev-only-reports.sql', import.meta.url), 'utf8');
+
+test('migration 0016 protects existing monthly call records and leaves ordinary reports alone', async () => {
+  const e = env();
+  const db = e.DB.raw;
+  db.exec('DROP TABLE reports;');
+  db.exec(before0016());
+  const create = db.prepare("INSERT INTO reports (author, result, note, machine_id, at) VALUES (?, 'info', ?, ?, 1)");
+  create.run('dev', callsTitle + '\n每个附件是一局自动测试的调用记录。', '');
+  create.run('dev', 'example: ' + callsTitle, '');
+  create.run('@player', callsTitle, MACHINE);
+  create.run('alice', callsTitle + ' extra', '');
+  create.run('alice', '[d3d-calls] D3D11 调用记录 2026-13', '');
+  db.prepare("INSERT INTO reports (author, result, note, at) VALUES ('alice','new',?,1)").run(callsTitle);
+  db.prepare("INSERT INTO reports (author, result, note, at) VALUES ('old','new',?,1)").run(callsTitle + '\r\nnotes');
+  create.run('alice', callsTitle + '\nThis ordinary report quotes the heading.', '');
+  create.run('dev', callsTitle, '');
+  db.prepare("INSERT INTO files (report_id, name, size, r2_key) VALUES (7,'d3d-calls-1111222233334444.zip',3,'legacy')").run();
+  db.prepare("INSERT INTO files (report_id, name, size, r2_key) VALUES (1,'old.zip',3,'old')").run();
+  await e.FILES.put('legacy', 'zip');
+  await e.FILES.put('old', 'old');
+  db.exec(migration0016());
+  assert.deepEqual(db.prepare('SELECT dev_only FROM reports ORDER BY id').all().map((r) => r.dev_only), [1, 0, 0, 0, 0, 0, 1, 0, 1]);
+  const visible = (await (await call(e, '/api/state', { user: 'alice' })).json()).reports;
+  assert.deepEqual(visible.map((r) => r.id), [8, 6, 5, 4, 2]);
+  for (const [path, contents] of [['/file/1', 'zip'], ['/file/2', 'old']]) {
+    assert.equal((await call(e, path, { user: 'alice' })).status, 404);
+    assert.equal(await (await call(e, path)).text(), contents);
+  }
 });
 
 test('reports: a new one is 待处理; developers set the handling status, testers cannot', async () => {
@@ -444,7 +590,7 @@ test('uploads started together have isolated staging keys and only one publishes
 test('migration 0001 adds the handling status to a database made before it, keeping the reports', () => {
   const db = new DatabaseSync(':memory:');
   const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  const without0012 = schema.replace(/,\r?\n\s*machine_id TEXT[^\n]*\n\s*client TEXT[^\n]*\n/, '\n');
+  const without0012 = before0016().replace(/,\r?\n\s*machine_id TEXT[^\n]*\n\s*client TEXT[^\n]*\n/, '\n');
   const before = without0012.replace(/,\r?\n\s*status TEXT NOT NULL DEFAULT 'open'[^\n]*\n\s*status_at INTEGER\r?\n/, '\n');
   assert.notEqual(before, schema);
   db.exec(before);
@@ -455,6 +601,7 @@ test('migration 0001 adds the handling status to a database made before it, keep
   assert.equal(r.status, 'open');
   assert.equal(r.status_at, null);
   db.exec(readFileSync(new URL('../migrations/0012-exe-feedback.sql', import.meta.url), 'utf8'));
+  db.exec(migration0016());
   const cols =(sql) => sql.prepare("SELECT name FROM pragma_table_info('reports') ORDER BY name").all().map((c) => c.name);
   const fresh = new DatabaseSync(':memory:');
   fresh.exec(schema);
