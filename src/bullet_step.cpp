@@ -209,8 +209,9 @@ bool InstallBulletStep() noexcept {
                 VirtualFree(thunk,0,MEM_RELEASE);
             }
             // PatchCode restores the protection it found, which may already be RWX.
-            DWORD ignored=0;
-            const bool protectedAgain=VirtualProtect(site,sizeof stock,page.Protect,&ignored)!=0;
+            edf::RestoreProtection(site,sizeof stock,page.Protect);
+            MEMORY_BASIC_INFORMATION after{};
+            const bool protectedAgain=VirtualQuery(site,&after,sizeof after) && after.Protect==page.Protect;
             Log("BULLETSTEP REFUSED: redirect failed after write, advance %s, page protection %s",
                 restored ? "restored" : "hook left calling stock",protectedAgain ? "restored" : "NOT restored");
         } else Log("BULLETSTEP REFUSED: cannot redirect advance, type 0 stays stock without culling");
