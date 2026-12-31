@@ -1,6 +1,7 @@
 // 对象更新的骨骼 -> 碰撞代理同步多线程（object_update_mt_logic.h、docs/re/object-update-mt-re.md）。
 // 这里只做安装与胶水：指纹核对、窗口与登记两组调用点、11 个闸门 cave、异常 minidump、PerfProbe / Debug 日志。
 #include "object_update_mt.h"
+#include "step_ab.h"
 #include "object_update_mt_logic.h"
 #include "object_update_pose_gate.h"
 #include "havok_primer_watch.h"
@@ -91,8 +92,9 @@ void WindowOpen(void* arg) noexcept {
 }
 void WindowClose(void* arg) noexcept {
     edf::ObjectPrefetchWindow(false);
-    engine.Close();
+    {stepab::Blocked b;engine.Close();}
     engine.stock.unlock(arg);
+    stepab::End();
 }
 void RegisterContainer(unsigned char* c) noexcept {engine.Register(c);}
 
