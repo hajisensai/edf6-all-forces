@@ -16,8 +16,8 @@ struct Native { Byte* image; BoxFn box; CastFn shape; CastFn ray; Byte* physics;
 struct Answer {
     Id kind;
     float from[3];
-    Id body;
     const void* at;
+    const void* shape;
     alignas(16) Byte hit[0xA0];
 };
 struct Prepared {
@@ -44,6 +44,16 @@ template<class T> bool Remember(T (&seen)[kMaxVehicles],unsigned& size,const T& 
 inline const void* Body(const Native& n,Id id) noexcept {
     return reinterpret_cast<const void*(*)(void*,Id)>(n.image+0x11AD2E0)(n.physics+0x10,id);
 }
+inline const void* BodyEntry(const Byte* world,Id id) noexcept {
+    const auto* reader=Load<const Byte*>(world,0x58)+0x20;
+    const auto get=Load<const void*(*)(const void*,Id)>(Load<const Byte*>(reader,0),0x80);
+    return get(reader,id);
+}
+inline const void* BodyShape(const Native& n,Id id) noexcept {
+    // 0x11A9B60 resolves the saved key against the entry, not the wrapper returned by Body.
+    const auto* entry=BodyEntry(n.physics+0x10,id);
+    return entry ? Load<const void*>(entry,0x78) : nullptr;
+}
 struct Collector {
     alignas(16) Byte data[0x30];
     const Native* native;
@@ -67,9 +77,7 @@ inline void Matrix(const Native& n,const void* transform,void* out) noexcept {
 inline bool Pose(const Native& n,const Byte* w,void* out,bool part) noexcept {
     if(!w || !reinterpret_cast<bool(*)(const void*)>(n.image+0x17E720)(w))return false;
     if(part && reinterpret_cast<int(*)(const void*)>(n.image+0x11B14A0)(w)==1)return false;
-    const auto* reader=Load<const Byte*>(Load<const Byte*>(w,0x100),0x58)+0x20;
-    const auto get=Load<const void*(*)(const void*,Id)>(Load<const Byte*>(reader,0),0x80);
-    const auto* transform=get(reader,Load<Id>(w,0xF0));
+    const auto* transform=BodyEntry(Load<const Byte*>(w,0x100),Load<Id>(w,0xF0));
     if(!transform)return false;
     Matrix(n,transform,out);
     return true;
@@ -183,8 +191,9 @@ inline void Prepare(const Native& n,Prepared& dst) noexcept {
         InitHit(n,a.hit);
         (type ? n.shape : n.ray)(n.physics+16,a.hit,request,c.ids,Load<int>(c.data,0x20));
         const bool hit=Load<Id>(a.hit,12)!=0;
-        a.body=hit ? Load<Id>(a.hit,0x78) : 0;
-        a.at=hit ? Body(n,a.body) : nullptr;
+        const Id body=Load<Id>(a.hit,0x78);
+        a.at=hit ? Body(n,body) : nullptr;
+        a.shape=a.at ? BodyShape(n,body) : nullptr;
         // These can refer to the worker's temporary Havok stack.
         for(unsigned offset:{0x70u,0x90u,0x98u})Store(a.hit,offset,std::uintptr_t{0});
     }
@@ -200,7 +209,11 @@ inline const Answer* Take(const Native& n,Prepared& p,Id kind,const void* reques
         if(!std::isfinite(d))return nullptr;
         dist2+=d*d;
     }
-    if(dist2>kMostShift*kMostShift || (a.body && (!a.at || Body(n,a.body)!=a.at)))return nullptr;
+    if(dist2>kMostShift*kMostShift)return nullptr;
+    if(Load<Id>(a.hit,12)) {
+        const Id body=Load<Id>(a.hit,0x78);
+        if(!a.at || Body(n,body)!=a.at || !a.shape || BodyShape(n,body)!=a.shape)return nullptr;
+    }
     return &a;
 }
 struct Fingerprint { unsigned first,end; std::uint64_t digest; };

@@ -92,7 +92,7 @@
 #include "crash_dump.h"
 #include "worker_pool.h"
 #include "unit_step.h"
-#include "seat_pick_logic.h"
+#include "vehicle_target.h"
 #include "soldier_identity.h"
 #include <algorithm>
 #include <cfloat>
@@ -6206,11 +6206,13 @@ struct SeatRow { ObjRef vehicle; unsigned seat; };
 std::vector<SeatRow> seatsSeen,seatsBefore;
 std::vector<seatpick::Query> seatQueries;
 std::vector<unitstep::Output<seatpick::Reply>> seatReplies;
+seatpick::SeatIndex seatIndex;
 const enemypoints::StepPoints* seatPoints=nullptr;
 ULONGLONG seatStep=~0ull;
 
 void ResetSeats() noexcept {
     seatsSeen.clear();seatsBefore.clear();seatQueries.clear();seatReplies.clear();
+    seatIndex.Clear();
     seatStep=~0ull;seatPoints=nullptr;
 }
 void RotateSeats(ULONGLONG frame) noexcept {
@@ -6223,7 +6225,8 @@ unsigned BeginSeats(const unitstep::StepArg&) noexcept {
     RotateSeats(frame);
     seatPoints=nullptr;
     seatQueries.clear();seatReplies.clear();
-    if(world.frame!=frame || seatsBefore.empty() || !WastedFirePrimed())return 0;
+    seatIndex.Clear();
+    if(world.frame!=frame || !unitstep::BatchSize(seatsBefore.size()) || !WastedFirePrimed())return 0;
     for(const auto& row:seatsBefore) {
         const auto* v=static_cast<const unsigned char*>(row.vehicle.obj);
         const auto i=row.seat;
@@ -6243,9 +6246,11 @@ unsigned BeginSeats(const unitstep::StepArg&) noexcept {
         q.vehicle=v;q.ctrl=row.vehicle.ctrl;q.seat=i;q.team=team;q.reach=reach;
         std::memcpy(q.from,Pos(v),sizeof q.from);
     }
-    if(seatQueries.size()<4){seatQueries.clear();return 0;}
+    const auto count=unitstep::BatchSize(seatQueries.size());
+    if(!count){seatQueries.clear();return 0;}
     seatReplies.resize(seatQueries.size());
-    return static_cast<unsigned>(seatQueries.size());
+    seatIndex.Build(seatQueries);
+    return count;
 }
 void PrepareItem(unsigned i) noexcept {
     const auto& q=seatQueries[i];
@@ -6282,20 +6287,17 @@ bool LivePick(const void* obj) noexcept {
 }
 bool TakeSeatPick(unsigned char* v,unsigned seat,GunnerPick& p) noexcept {
     if(!unitstep::Split())return false;
-    for(std::size_t i=0;i<seatQueries.size();++i) {
-        const auto& q=seatQueries[i];
-        if(q.vehicle!=v || q.seat!=seat || q.ctrl!=ObjRef::Of(v).ctrl)continue;
-        const auto& reply=seatReplies[i].value;
-        if(!reply.known || (reply.best && !LivePick(reply.best)))return false;
-        for(int j=0;j<reply.asked;++j) {
-            const auto& a=reply.list[j];
-            if(a.lay==seatpick::Lay::mounts && npc::Dist(Pos(v),a.at)<=tactic::kHelpNear && LivePick(a.object))
-                tactical::RaiseHelp(a.object,v,a.at,GameMs());
-        }
-        p.best=reply.best;p.bestD=reply.dist;
-        return true;
+    const int i=seatIndex.Find(v,ObjRef::Of(v).ctrl,seat);
+    if(i<0)return false;
+    const auto& reply=seatReplies[static_cast<std::size_t>(i)].value;
+    if(!reply.known || (reply.best && !LivePick(reply.best)))return false;
+    for(int j=0;j<reply.asked;++j) {
+        const auto& a=reply.list[j];
+        if(a.lay==seatpick::Lay::mounts && npc::Dist(Pos(v),a.at)<=tactic::kHelpNear && LivePick(a.object))
+            tactical::RaiseHelp(a.object,v,a.at,GameMs());
     }
-    return false;
+    p.best=reply.best;p.bestD=reply.dist;
+    return true;
 }
 } // namespace
 

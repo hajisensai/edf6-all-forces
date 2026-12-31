@@ -56,7 +56,8 @@ int main() {
         }
         CHECK(!Locate(span,n,item,b,i));
     }
-    for(unsigned items:{0u,1u,7u,8u,1000u})for(unsigned workers:{0u,1u,7u,31u}) {
+    for(unsigned items:{0u,1u,3u,4u,5u,7u,8u,1000u})for(unsigned workers:{0u,1u,7u,31u}) {
+        CHECK(BatchSize(items)==(items<5 ? 0u : items));
         const auto n=(std::min)({workers+1,(items+3)/4,16u});
         CHECK(RowsFor(items,workers)==(n<2 ? 0u : n));
     }

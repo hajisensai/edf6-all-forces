@@ -64,8 +64,12 @@ inline bool Locate(const Span& span,unsigned batches,unsigned item,unsigned& bat
     }
     return false;
 }
+constexpr unsigned kItemsPerRow=4;
+constexpr unsigned BatchSize(std::size_t items) noexcept {
+    return items>kItemsPerRow ? static_cast<unsigned>(items) : 0;
+}
 constexpr unsigned RowsFor(unsigned items,unsigned workers) noexcept {
-    unsigned n=items/4+(items%4!=0);
+    unsigned n=items/kItemsPerRow+(items%kItemsPerRow!=0);
     if(n>kMaxRows)n=kMaxRows;
     if(n>workers)n=workers+1;
     return n<2 ? 0 : n;

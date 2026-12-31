@@ -113,7 +113,10 @@ void RecordCast(void*,void* hit,const void* request,const Id* ids,int count) {
 }
 void CheckTake(const Native& n) {
     Prepared p{};p.ok=true;p.answers=8;
-    for(auto& a:p.answer){a.kind=2;a.body=4;a.at=identities[4];}
+    for(auto& a:p.answer) {
+        a.kind=2;a.at=identities[4];a.shape=Load<const void*>(bodies[4],0x78);
+        Store(a.hit,12,1u);Store(a.hit,0x78,4u);
+    }
     float f[3]={0.04f,0,0};
     CHECK(Take(n,p,2,f)==p.answer);
     f[0]=0.06f;CHECK(!Take(n,p,2,f));
@@ -212,13 +215,24 @@ void Compare(Byte* image) {
     CHECK(total>=5000 && shapes && shapes<total);
     std::printf("500 vehicles, %u casts (%u shape, %u ray)\n",total,shapes,total-shapes);
     trace={};hitMode=true;
+    Byte oldShape{},newShape{};
+    Store(bodies[4],0x78,&oldShape);
     Prepare(n,p);
     CHECK(p.ok && p.answers>0);
     for(unsigned i=0;i<p.answers;++i) {
         const auto& a=p.answer[i];
-        CHECK(a.body==4 && a.at==wrappers[4]);
+        CHECK(Load<Id>(a.hit,0x78)==4 && a.at==wrappers[4]);
+        CHECK(a.shape==&oldShape);
         for(unsigned off:{0x70u,0x90u,0x98u})CHECK(!Load<const void*>(a.hit,off));
     }
+    const auto& first=p.answer[0];
+    Byte request[0x70]{};
+    std::memcpy(request+(first.kind==1 ? 0x40 : 0),first.from,sizeof first.from);
+    Store(bodies[4],0x78,&newShape);
+    CHECK(!Take(n,p,first.kind,request) && p.taken==1);
+    Store(bodies[4],0x78,&oldShape);
+    p.taken=0;
+    CHECK(Take(n,p,first.kind,request)==&first);
     CheckTake(n);
     struct Bounded { Collector c; Id sentinel; } bounded{{},0xABCDABCD};
     auto& sink=bounded.c;

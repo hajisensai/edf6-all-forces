@@ -37,7 +37,7 @@ bool HasPlayer(const Byte* vehicle) noexcept {
 unsigned BeginWheels(const unitstep::StepArg& arg) noexcept {
     Rotate();
     size=0;current=nullptr;
-    if(arg.remaining)return 0;
+    if(arg.remaining || !unitstep::BatchSize(before.count))return 0;
     native.physics=Load<Byte*>(image,0x20B2958);
     if(!native.physics)return 0;
     for(unsigned i=0;i<before.count;++i) {
@@ -47,7 +47,7 @@ unsigned BeginWheels(const unitstep::StepArg& arg) noexcept {
         auto& p=rows[size++].value;
         p.vehicle=v;p.ctrl=ref.ctrl;p.ok=false;
     }
-    if(size<3)size=0;
+    size=unitstep::BatchSize(size);
     return size;
 }
 void PrepareItem(unsigned i) noexcept { Prepare(native,rows[i].value); }

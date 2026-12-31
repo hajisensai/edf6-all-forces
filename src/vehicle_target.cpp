@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace crew {
 namespace {
@@ -326,12 +327,18 @@ void CacheSeat(const unsigned char* v,unsigned seat) noexcept {
 }
 }  // namespace
 
+#ifdef EDF6_SEAT_PICK_TEST
+std::vector<unsigned char> SeatCacheBytes() {
+    const auto* p=reinterpret_cast<const unsigned char*>(&seatGunsCache);
+    return {p,p+sizeof seatGunsCache};
+}
+#endif
+
 bool SeatGuns(const unsigned char* v,unsigned seat,seatpick::Guns& out) noexcept {
     __try {
-        CacheSeat(v,seat);
-        out=seatGunsCache.guns;
+        ReadGuns(v,seat,out);
         return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){seatGunsCache.frame=~0ull;return false;}
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
 // A gunner seat's say on a point (npcai.cpp NpcGunnersInput, the same rule as seat 0's here).

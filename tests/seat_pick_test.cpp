@@ -1,10 +1,23 @@
-#include "seat_pick_logic.h"
+#include "vehicle_target.h"
+#include "config.h"
+#include "edf_layout.h"
+#include "scene.h"
+#include "tactical.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
 #include <thread>
 
+namespace crew {
+unsigned char* image=nullptr;
+ULONGLONG GameFrame() noexcept { return 7; }
+ULONGLONG GameMs() noexcept { return 100; }
+const Config& Cfg() noexcept { static const Config cfg{};return cfg; }
+void Log(const char*,...) noexcept { std::abort(); }
+std::vector<unsigned char> SeatCacheBytes();
+tactical::GunLay SeatLays(const unsigned char*,unsigned,const float*,bool) noexcept;
+}
 using namespace crew::seatpick;
 namespace {
 unsigned checks=0;
@@ -16,8 +29,58 @@ const float* Aim(const void* o) { return Of(o).aim; }
 bool Friends(const Gun& g,const float* p) { return g.hurts && std::fabs(p[0])<g.blast; }
 struct Ref { const void* obj; bool Is(const void* o) const { return obj==o; } };
 struct Slot { Ref vehicle; unsigned seat; Ref target; unsigned step; };
+void CheckCache() {
+    alignas(16) unsigned char v[0x700]{},seats[3*edf::kSeatStride]{};
+    edf::Put(v,edf::kSeats,seats);
+    edf::Put(v,edf::kSeatCount,std::uint64_t{3});
+    edf::Put(v,edf::kMatrix,1.0f);
+    const float aim[3]{};
+    CHECK(crew::SeatLays(v,1,aim,true)==crew::tactical::GunLay::ok);
+    const auto before=crew::SeatCacheBytes();
+    for(unsigned i=0;i<5;++i) {
+        const float axis=static_cast<float>(i+2);
+        edf::Put(v,edf::kMatrix,axis);
+        Guns out{};
+        CHECK(crew::SeatGuns(v,2-i%2,out));
+        CHECK(crew::SeatCacheBytes()==before);
+        CHECK(out.right[0]==axis);
+    }
+}
+void CheckIndex(const std::vector<Reply>& replies) {
+    unsigned char vehicles[16]{},controls[17]{};
+    SeatIndex index;
+    for(unsigned count:{64u,5u,4u,1u}) {
+        std::vector<Query> queries(count);
+        for(unsigned i=0;i<count;++i) {
+            auto& q=queries[i];
+            q.vehicle=&vehicles[i/4];q.ctrl=&controls[i/4];q.seat=1+i%4;
+        }
+        index.Build(queries);
+        for(unsigned i=count;i>0;--i) {
+            const auto& key=queries[i-1];
+            const Reply* expected=nullptr;
+            for(unsigned j=0;j<count;++j) {
+                const auto& q=queries[j];
+                if(q.vehicle==key.vehicle && q.ctrl==key.ctrl && q.seat==key.seat) {
+                    expected=&replies[j];break;
+                }
+            }
+            const int row=index.Find(key.vehicle,key.ctrl,key.seat);
+            CHECK(row>=0 && static_cast<unsigned>(row)<count && &replies[row]==expected);
+            CHECK(index.Find(key.vehicle,&controls[16],key.seat)<0);
+            CHECK(index.Find(key.vehicle,key.ctrl,5)<0);
+        }
+        if(count<64)CHECK(index.Find(&vehicles[15],&controls[15],4)<0);
+        queries.push_back(queries.front());
+        index.Build(queries);
+        CHECK(index.Find(vehicles,controls,1)==0);
+        index.Clear();
+        CHECK(index.Find(vehicles,controls,1)<0);
+    }
+}
 }
 int main() {
+    CheckCache();
     std::mt19937 rng(9714);
     auto coord=[&](){return static_cast<float>(int(rng()%401)-200);};
     std::vector<Enemy> enemies(2000);
@@ -84,6 +147,7 @@ int main() {
             }
         }
     }
+    CheckIndex(out);
     Query q{};q.reach=1000;
     Reply r{};
     Pick(q,points,blocks,[](const void*){return -1;},Aim,Friends,r);CHECK(!r.known);
