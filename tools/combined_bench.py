@@ -114,7 +114,7 @@ def record_load(out, run):
 
 
 def _cpu_spans(windows):
-    """A paused sample's cpu covers the longest raw file, including the busy tail."""
+    """The clean spans between pauses, or the CPU sample itself if there were no pauses."""
     if 'spans' in windows:
         return windows['spans']
     return [windows['cpu']] if 'cpu' in windows else []
@@ -135,10 +135,9 @@ def _period(spans, previous, end):
     return None
 
 
-def _hud_inside(run, spans, previous, end):
-    if 'spans' in run['windows']:
-        return _period(spans, previous, end) is not None
-    return 0 <= end <= spans[0][1]
+def _hud_inside(spans, previous, end):
+    """A HUD row covers the time since the preceding HUD row, including before sampling started."""
+    return _period(spans, previous, end) is not None
 
 
 def summarize(out):
@@ -237,7 +236,7 @@ def summarize170(out):
                 if sample := hud.match(raw):
                     h, minute, seconds, *values = map(float, sample.groups())
                     elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-                    if _hud_inside(run, spans, previous_hud, elapsed):
+                    if _hud_inside(spans, previous_hud, elapsed):
                         scopes.append((elapsed+start-run['deployed'], values))
                     previous_hud = elapsed
                 continue
@@ -467,7 +466,7 @@ def summarize160(out):
                 else:
                     issues.append('invalid MSAA measurement: ' + body[:150])
             elif sample := _PHASES.fullmatch(body):
-                if _hud_inside(run, spans, previous_hud, elapsed):
+                if _hud_inside(spans, previous_hud, elapsed):
                     scopes.append((rel, list(map(float, sample.groups()))))
                 previous_hud = elapsed
             elif row is not None and body.startswith('PERF '):
@@ -1074,6 +1073,11 @@ def _parse_args(argv):
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.step:
+        # A step never re-enters the mission, even when several settings change.
+        keys = perfrun.switch_names([setting for _, changes in args.step for setting in changes])
+        blocked = keys.intersection(k.lower() for k in perfrun.FIXED | perfrun.REENTRY)
+        if blocked:
+            parser.error('--step needs hot-reloadable settings, cannot change ' + ', '.join(sorted(blocked)))
         args.seconds = sum(seconds + args.step_stacks for seconds, _ in args.step)
         if args.stacks or args.pve:
             parser.error('--step takes neither --stacks nor --pve')

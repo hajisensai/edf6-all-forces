@@ -105,6 +105,8 @@
 
 用游戏队列排他运行，正式计分之前先确认没有别的游戏或高负载测试。地理和渲染验证与正式计分完全分开。
 
+以下为 2026-12-27 的历史记录。`FrameD3D12`、`NativePresent12` 和其他 `Native*12` 开关已经退役，请勿直接使用这些命令。
+
 ```powershell
 python -B tools/combined_bench.py build/steel-current --warm 25 --seconds 220 --ini PerfProbe=0 --ini PerfCombat=1 --shared-terrain --primer-pose --ini FrameD3D12=0 --ini NativePresent12=1 --ini NativeCloud12=1 --ini NativePost12=1 --ini NativePostShared12=1 --ini NativeField12=1 --ini NativeFieldShadow12=1 --ini NativeScars12=1 --ini NativeRayPack12=1
 python -B tests/autopilot/streamworld_fringe_run.py build/earth-current --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows range:0 --ini EarthRange=1 --ini EarthLatitude=35.69073 --ini EarthLongitude=139.69252 --stay 30

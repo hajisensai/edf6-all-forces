@@ -659,8 +659,9 @@ def wait_population(game: str, log: str, timeout: float, gate=None, want: int = 
 # Changing these requires a new physics world or a new mission load. Re-enter for A and B alike.
 REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread'}
 # FIXED is read once in a launch, the device's or a hook's making: a new value in the ini is loaded and changes nothing (or, installed off,
-# cannot come on).
+# cannot come on). Do not exclude a live option just because its hook has to be installed at startup.
 FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix', 'TexturePool',
+         'StepAb', 'SceneWorkers', 'PerfPreferCores',
          'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent', 'VehicleWelding', 'BigWorld', 'TerrainShare',
          'Edf41Sound', 'Edf41Ai', 'Edf41Mother', 'Edf41Mother401', 'Edf41Robo'}
 
