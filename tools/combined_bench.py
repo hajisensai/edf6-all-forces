@@ -850,6 +850,75 @@ def compare_msaa(first, second):
     return {r['requested_msaa']: s for r, s in zip(runs, scores)}
 
 
+STEP_WARM = 3.0
+
+
+def parse_step(text):
+    """SECONDS:KEY=VALUE[,KEY=VALUE]"""
+    span, _, rest = text.partition(':')
+    settings = tuple(v.strip() for v in rest.split(','))
+    try:
+        seconds = int(span)
+    except ValueError:
+        seconds = 0
+    if seconds < 11 or not all(re.fullmatch(r'\w+=[^=]+', v) for v in settings):
+        raise argparse.ArgumentTypeError(f'{text!r}: SECONDS:KEY=VALUE[,KEY=VALUE], at least 11 s (two whole five-second rows)')
+    return seconds, settings
+
+
+def run_steps(args, out, game, log, gate, effective, marks, busy):
+    """The ini hot reloaded once a step inside the same battle, each step sampled on its own."""
+    marks['steps'] = []
+    for i, (seconds, settings) in enumerate(args.step):
+        step = dict(ini=settings)
+        marks['steps'].append(step)
+        if not busy.wait():
+            raise RuntimeError(busy.over or 'the game is gone')
+        mark = perfrun.log_mark(log)
+        with gate.writing():
+            drive.replace_placed(game, perfrun.INI_DEST, drive.edit_ini(effective, settings))
+        if why := perfrun.wait_reload(log, mark, perfrun.RELOAD_TIMEOUT, gate):
+            raise RuntimeError(why)
+        folder = out / f'step-{i + 1:02d}'
+        folder.mkdir()
+        perfrun.sample(str(folder), STEP_WARM, seconds, 0, 3, step, args.presentmon, busy=busy)
+        if step.get('error') or 'windows' not in step:
+            raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
+        # The budgets of the whole battle: from the first step's sample to the last one's.
+        marks['windows'] = {'cpu': [marks['steps'][0]['windows']['cpu'][0], step['windows']['cpu'][1]]}
+
+
+def steps_table(out, marks):
+    """Whole five-second PERF LIMIT / FLUSH rows inside each step: the views' wall time and the frame, milliseconds."""
+    limit = re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/')
+    flush = re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)')
+    stamp = re.compile(r'\[(\d+):(\d+):([\d.]+)\]')
+    rows = []
+    for line in (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace').splitlines():
+        a, b, t = limit.search(line), flush.search(line), stamp.match(line)
+        if t and (a or b):
+            rows.append((int(t[1])*3600 + int(t[2])*60 + float(t[3]), a, b))
+    lines = ['| step | ini | frames | frame ms | views wall ms | submits a view | requested a view |', '|---|---|---:|---:|---:|---:|---:|']
+    for i, step in enumerate(marks.get('steps', []), 1):
+        if 'windows' not in step:
+            continue
+        begin, end = step['windows']['cpu']
+        inside = [r for r in rows if 5.1 <= (r[0] - perfrun.tod(begin)) % 86400 <= end - begin]
+        lim = [tuple(map(float, r[1].groups())) for r in inside if r[1]]
+        flu = [tuple(map(int, r[2].groups())) for r in inside if r[2]]
+        n, seen, views = sum(v[0] for v in lim), sum(v[2] for v in lim), sum(v[0] for v in flu)
+        step['frames'] = int(n)
+        step['frame_ms'] = round(sum(v[0]*v[1] for v in lim)/n, 4) if n else None
+        step['views_wall_ms'] = round(sum(v[2]*v[3] for v in lim)/seen, 4) if seen else None
+        step['submits'] = round(sum(v[2] for v in flu)/views, 2) if views else None
+        step['requests'] = round(sum(v[1] for v in flu)/views, 2) if views else None
+        lines.append(f'| {i} | {" ".join(step["ini"])} | {step["frames"]} | {step["frame_ms"]} | {step["views_wall_ms"]} | '
+                     f'{step["submits"]} | {step["requests"]} |')
+    text = '\n'.join(lines) + '\n'
+    (out/'steps.md').write_text(text, encoding='utf8')
+    print(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
@@ -865,6 +934,8 @@ def main():
     parser.add_argument('--busy-wait', type=float, default=busy_gate.BUSY_WAIT, metavar='S',
                         help='the most the sampling may pause for a machine too busy to measure on (tools/busy_gate.py)')
     parser.add_argument('--ini', action='append', default=[])
+    parser.add_argument('--step', type=parse_step, action='append', default=[], metavar='S:KEY=VALUE[,KEY=VALUE]',
+                        help='S seconds of the same battle with these settings hot reloaded, in the order given; replaces --seconds')
     parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
@@ -886,6 +957,10 @@ def main():
     args = parser.parse_args()
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
+    if args.step:
+        args.seconds = sum(seconds for seconds, _ in args.step)
+        if args.stacks or args.pve:
+            parser.error('--step takes neither --stacks nor --pve')
     if args.report or args.compare_msaa or args.compare_terrain:
         if args.expect_surface or args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
@@ -1071,7 +1146,11 @@ def main():
                 print('Measuring', marks, flush=True)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
-                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
+                if args.step:
+                    time.sleep(args.warm)
+                    run_steps(args, out, game, log, gate, effective, marks, busy)
+                else:
+                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)
@@ -1079,7 +1158,7 @@ def main():
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
         try:
-            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+int(busy.limit),
+            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit),
                 str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
                 ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
@@ -1098,6 +1177,8 @@ def main():
                 lt = time.localtime(sample_start)
                 marks['start_tod'] = lt.tm_hour*3600 + lt.tm_min*60 + lt.tm_sec + sample_start%1
                 marks['sample_offset_s'] = round(sample_start-marks['deployed'], 3)
+            if args.step:
+                steps_table(out, marks)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
                 temp = out/'temporary'/path
