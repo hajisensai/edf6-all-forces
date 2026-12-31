@@ -7,6 +7,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 
 namespace crew {
 unsigned char* image=nullptr;
@@ -14,6 +15,7 @@ Config config;
 const Config& Cfg() noexcept {return config;}
 unsigned activations=0;
 bool nativeActivation=false;
+unsigned long long reportedHits=0,reportedStock=0;
 void Log(const char* format,...) noexcept {
     va_list args;
     va_start(args,format);
@@ -24,6 +26,11 @@ void Log(const char* format,...) noexcept {
     if(std::strncmp(line,"POSES ring active ",18)==0) {
         ++activations;
         nativeActivation=std::strcmp(line,"POSES ring active dimension=11 stride=32")==0;
+    }
+    unsigned long long hits=0,stock=0;
+    if(sscanf_s(line,"POSES ring=%llu stock=%llu",&hits,&stock)==2) {
+        reportedHits+=hits;
+        reportedStock+=stock;
     }
 }
 }
@@ -186,6 +193,32 @@ void ExpectStock(Context& ctx,Holder holder,int first=0,int count=1) {
     CHECK(cursor==ring.cursor);
 }
 
+void Isolation(Context& ctx,Holder& holder) {
+    ComPtr<ID3D11DeviceContext> deferred;
+    REQUIRE_OK(ring.device->CreateDeferredContext(0,&deferred));
+    Context recording{nullptr,deferred.Get()};
+    Target target{{},&holder};
+    unsigned data[8]{};
+    const auto cursor=ring.cursor,entries=ring.entries;
+    const auto buffer=ring.buffer;
+    const auto hits=crew::reportedHits+stats.hits,stock=crew::reportedStock+stats.stock;
+    const auto unchanged=[&] {
+        CHECK(ring.cursor==cursor && ring.entries==entries && !ring.disabled);
+        CHECK(ring.context.Get()==ctx.dc && ring.buffer.Get()==buffer.Get());
+        CHECK(crew::reportedHits+stats.hits==hits && crew::reportedStock+stats.stock==stock);
+    };
+    const auto calls=last.calls;
+    void* result=nullptr;
+    // Keep the world view open while a worker with the very same immediate context uploads.
+    std::thread worker([&]{result=Poses(&target,&ctx,0,1,data);});
+    worker.join();
+    CHECK(result==holder.view && last.calls==calls+1 && last.target==&target &&
+          last.ctx==&ctx && !last.first && last.count==1 && last.data==data);
+    unchanged();
+    ExpectStock(recording,holder);
+    unchanged();
+}
+
 void Fallbacks() {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
@@ -267,6 +300,7 @@ void Warp(bool structured,bool native=false) {
 
     NoteViewEdge(nullptr,nullptr,true);
     const unsigned calls=last.calls;
+    const auto before=crew::reportedHits+stats.hits;
     unsigned ringHits=0;
     unsigned end=0,wraps=0;
     ID3D11ShaderResourceView* firstView=nullptr;
@@ -319,8 +353,10 @@ void Warp(bool structured,bool native=false) {
     }
     CHECK(wraps>0);
     CHECK(ringHits==500);
+    CHECK(crew::reportedHits+stats.hits==before+ringHits);
     CHECK(crew::activations==1 && crew::nativeActivation);
     CHECK(ring.entries==1);
+    if(native)Isolation(ctx,source.holder);
     ExpectStock(ctx,other.holder);
     ExpectStock(ctx,other.holder);
     CHECK(ring.entries==2);
@@ -361,6 +397,7 @@ int wmain(int argc,wchar_t** argv) {
     Installation();
     if(ready) {
         upload=Stock;
+        crew::config.debug=true;
         Fallbacks();
         CHECK(!crew::activations);
         Warp(true,true);

@@ -19,7 +19,8 @@ constexpr unsigned kCall=0x175D83,kUpload=0x1116A10,kPoseBytes=32,kLimit=64*1024
 constexpr unsigned char kNops[]={0x0F,0x1F,0x84,0x00,0,0,0,0, 0x0F,0x1F,0x44,0,0};
 UploadFn upload=nullptr;
 bool ready=false;
-unsigned depth=0;
+// Only the render thread receives world-view edges. Workers can call Poses during that view.
+thread_local unsigned depth=0;
 
 struct Format {
     DXGI_FORMAT type=DXGI_FORMAT_UNKNOWN;
@@ -160,38 +161,49 @@ void ViewEdge(void*,unsigned char*,bool begin) noexcept {
     } else --depth;
 }
 
+struct PoseStats {
+    unsigned long long hits=0,stock=0,total=0;
+    unsigned discards=0;
+};
+PoseStats stats;
+
 void Record(unsigned bytes,bool discard) noexcept {
-    static unsigned long long hits=0,stock=0,total=0;
-    static unsigned discards=0;
     const auto now=GetTickCount64();
     static auto start=now;
-    if(bytes)++hits;
-    else ++stock;
-    total+=bytes;
-    if(discard)++discards;
+    if(bytes)++stats.hits;
+    else ++stats.stock;
+    stats.total+=bytes;
+    if(discard)++stats.discards;
     if(now-start<5000)return;
-    Log("POSES ring=%llu stock=%llu kb=%.1f discards=%u",hits,stock,double(total)/1024.0,discards);
-    hits=stock=total=discards=0;
+    Log("POSES ring=%llu stock=%llu kb=%.1f discards=%u",stats.hits,stats.stock,double(stats.total)/1024.0,stats.discards);
+    stats={};
     start=now;
 }
 
 void* __fastcall Poses(void* target,void* ctx,int first,int count,const void* data) noexcept {
     // The original upload unconditionally dereferences target, holder and buffer.
     auto* holder=At<void*>(target,0x20);
+    const auto stock=[&]() noexcept {
+        upload(target,ctx,first,count,data);
+        return At<void*>(holder,8);
+    };
+    if(!depth)return stock();
     const auto& cfg=Cfg();
-    if(ready && cfg.scenePoses==1 && depth && first==0 && count>0 && unsigned(count)<=kLimit/kPoseBytes) {
+    if(ready && cfg.scenePoses==1 && first==0 && count>0 && unsigned(count)<=kLimit/kPoseBytes) {
+        auto* dc=At<ID3D11DeviceContext*>(ctx,8);
+        if(dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return stock();
         if(auto* original=At<ID3D11ShaderResourceView*>(holder,8)) {
             const unsigned bytes=unsigned(count)*kPoseBytes;
             bool discard=false;
-            if(auto* view=ring.Write(At<ID3D11DeviceContext*>(ctx,8),At<ID3D11Buffer*>(holder,0),original,data,bytes,discard)) {
+            if(auto* view=ring.Write(dc,At<ID3D11Buffer*>(holder,0),original,data,bytes,discard)) {
                 if(cfg.debug)Record(bytes,discard);
                 return view;
             }
         }
     }
-    upload(target,ctx,first,count,data);
+    auto* view=stock();
     if(cfg.debug)Record(0,false);
-    return At<void*>(holder,8);
+    return view;
 }
 
 bool MatchesSite(const unsigned char* site) noexcept {
