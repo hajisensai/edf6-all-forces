@@ -28,6 +28,18 @@ struct Compared {
     unsigned learnt=0;                 // not captured because this recording was the first to show where they are
     unsigned extra=0;                  // captured and not recorded (deleted since, or not drawn)
 };
+// Transient, only on the owner's thread between the end of the copy
+// loop and the end fence. These addresses never enter SnapshotBuffer.
+struct RecordedPose {
+    const unsigned char *owner=nullptr,*control=nullptr,*instance=nullptr;
+    float* output=nullptr;
+    ObjId id{};
+    std::uint32_t part=0,count=0;
+};
+// The capture's identity and the model's actual recording must agree.
+// Nonparticipants leave an empty row. False invalidates the whole table.
+const unsigned char* CaptureSystem() noexcept; // real simulation owner, never a shadow System
+bool RecordedPoses(const Snapshot& captured,RecordedPose* rows,std::size_t n) noexcept;
 void BeginRecord() noexcept;           // before the recording: its list starts empty
 // At the recording's first projection: its poses against the snapshot. Uses Main()'s reader: the picture thread parked.
 void Compare(Compared& out) noexcept;

@@ -127,6 +127,11 @@ public:
     float* TargetOf(std::uint32_t epoch,std::uint32_t row) const noexcept {
         return epoch && epoch==epoch_ && row<bindings_.size() ? bindings_[row].target : nullptr;
     }
+    bool CopyRecorded(std::uint32_t epoch,std::uint32_t row,std::uint32_t bone,float* dst) const noexcept {
+        if(!dst || !TargetOf(epoch,row) || bone>=bindings_[row].bones)return false;
+        std::memcpy(dst,&before_[bindings_[row].at+bone*16],64);
+        return true;
+    }
     // Only the owner releases the snapshot lease, after Restore. Expired
     // addresses are forgotten without probing or writing them.
     void Discard() noexcept {
@@ -169,6 +174,9 @@ public:
                 if(o.rig!=Rig::Independent)validRig_=false;
                 continue;
             }
+            // Remember every live range, even one that fails the pose
+            // comparison. Writing its alias would still alter that row.
+            spans_.push_back({start,start+bytes,i});
             // Compare the prefix and the tail. A boarding pose or IK
             // overlay can start outside the first four joints.
             if(!Matches(bones+r.poseOffset,o.output,o.bones)) {
@@ -180,7 +188,6 @@ public:
             target.target=o.output;target.rig=o.rig;
             target.at=r.poseOffset*16;target.bones=r.poseCount;
             std::memcpy(&before_[target.at],o.output,bytes);
-            spans_.push_back({start,start+bytes,i});
             ++counts_.bound;
             if(oldBones && !(r.flags&(snapshot::kNew|snapshot::kCut))) {
                 const auto* old=index_.Find(r);

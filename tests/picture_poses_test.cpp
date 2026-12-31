@@ -144,9 +144,12 @@ void Eligibility() {
     {
         Scene alias;alias.Make();
         auto& first=alias.recorded[0];auto& other=alias.recorded[1];
-        // The first and second rows carry the same pose but share storage.
-        // The training snapshot is immutable, so build this case using
-        // an independent publication with two equal arms instead.
+        other.output=first.output;
+        alias.Bind();
+        Expect(!alias.table.Stats().bound && alias.table.Stats().rewritten==1 &&
+               alias.table.Stats().aliased==1,"a rewritten row also vetoes writes through an alias");
+        // Publish another pair of rows with identical poses. Both pass
+        // the content test, but they still share a single address.
         SnapshotBuffer duplicate;Expect(duplicate.Begin(),"alias window");
         SnapshotWriter w(duplicate);
         auto* rows=w.Reserve<RootRow>(Section::Roots,2);
@@ -154,7 +157,6 @@ void Eligibility() {
         std::memcpy(rows,alias.view.cur->Data<RootRow>(Section::Roots),2*sizeof(RootRow));
         for(int i=0;i<2;++i)std::memcpy(poses+i*joints,alias.view.cur->Data<BoneRow>(Section::Poses),joints*sizeof(BoneRow));
         SnapshotHeader h;h.tick=2;Expect(duplicate.Publish(h),"alias publication");
-        other.output=first.output;
         alias.view=duplicate.AcquireLast(2,.5f);alias.Bind();
         Expect(!alias.table.Stats().bound && alias.table.Stats().aliased==2,"overlapping targets rejected as a pair");
         alias.table.Discard();

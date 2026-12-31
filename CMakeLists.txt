@@ -134,6 +134,11 @@ add_executable(snapshot_feed_test EXCLUDE_FROM_ALL tests/snapshot_feed_test.cpp 
 target_include_directories(snapshot_feed_test PRIVATE src common)
 target_compile_options(snapshot_feed_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME snapshot_feed COMMAND snapshot_feed_test)
+add_executable(picture_poses_window_test EXCLUDE_FROM_ALL tests/picture_poses_window_test.cpp
+    src/picture_poses.cpp src/snapshot.cpp src/snapshot_feed.cpp src/worker_pool.cpp)
+target_include_directories(picture_poses_window_test PRIVATE src common)
+target_compile_options(picture_poses_window_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME picture_poses_window COMMAND picture_poses_window_test)
 # The map's NPC commands (src/mapcmd.cpp, src/mapcmd_logic.h); HOLD FIRE's table every firing module asks
 # (src/unit_hold_fire.cpp: the tests of those modules link it as they are).
 target_sources(EDF6VehicleCrew PRIVATE src/mapcmd.cpp src/unit_hold_fire.cpp src/map_signal.cpp)
@@ -2093,7 +2098,7 @@ add_dependencies(offline_checks objref_test)
 add_dependencies(offline_checks hud_msaa_pair_test)
 add_dependencies(offline_checks worker_pool_test)
 add_dependencies(offline_checks snapshot_test snapshot_picture_test snapshot_capture_test picture_modes_test)
-add_dependencies(offline_checks picture_poses_test snapshot_feed_test)
+add_dependencies(offline_checks picture_poses_test snapshot_feed_test picture_poses_window_test)
 add_dependencies(offline_checks keybind_test)
 add_dependencies(offline_checks vehicle_weapons_test vehicle_weapons_scene_test)
 add_dependencies(offline_checks rip_sampler)   # built in CI so it keeps compiling; never run there
