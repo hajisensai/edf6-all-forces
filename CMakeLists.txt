@@ -166,6 +166,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/jet_lever_net.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/plans/feature-vehicle-shield.md).
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/heli_shield_gate.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_views.cpp src/building_wreck_group.cpp)
 # The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
@@ -2499,6 +2500,14 @@ add_test(NAME medic_native_heal COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_
 set_tests_properties(medic_native_heal PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME heli_yaw_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/heli_yaw_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(heli_yaw_native PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(heli_shield_gate_native_test EXCLUDE_FROM_ALL tests/heli_shield_gate_native_test.cpp)
+target_include_directories(heli_shield_gate_native_test PRIVATE src common)
+target_link_libraries(heli_shield_gate_native_test PRIVATE edf6common)
+target_compile_options(heli_shield_gate_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks heli_shield_gate_native_test)
+add_test(NAME heli_shield_gate_native COMMAND heli_shield_gate_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(heli_shield_gate_native PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME katyusha_native_rack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/katyusha_native_rack_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(katyusha_native_rack PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME supportunit_allies_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/supportunit_allies_native_audit.py" "${EDF6_NATIVE_DLL}")
