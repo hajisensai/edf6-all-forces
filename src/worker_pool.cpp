@@ -15,6 +15,8 @@ constexpr int kHelpers[kLanes]={3,6,2};
 constexpr int kSpin=400;                 // pauses before the caller sleeps for the last pieces (about 10-20 us)
 
 // Slots are static: a worker may look at one whose batch ended long ago, and learns that from the gate alone.
+#pragma warning(push)
+#pragma warning(disable:4324)   // padded on purpose: two batches share no cache line
 struct alignas(64) Batch {
     // The high bit closes admission. Bits 8..15 are unused permits, bits 0..7 the workers inside.
     static constexpr unsigned closed=1u<<31,permit=1u<<8,active=permit-1;
@@ -48,7 +50,7 @@ struct alignas(64) Batch {
         unsigned to;
         do to=value-1+(back && !(value&closed) ? permit : 0);
         while(!gate.compare_exchange_weak(value,to));
-        if(to==closed)WakeByAddressSingle(&gate);
+        if((to&(closed|active))==closed)WakeByAddressSingle(&gate);
     }
     // Every index has been taken: no one else in, then the ones inside out.
     void Close() noexcept {
@@ -60,6 +62,7 @@ struct alignas(64) Batch {
         }
     }
 };
+#pragma warning(pop)
 
 Batch batches[kLanes][kSlots];
 // Idle workers. A worker counts itself, looks at the batches once more and sleeps; a caller opens its batch, then takes
