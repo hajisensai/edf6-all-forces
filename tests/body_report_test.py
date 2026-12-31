@@ -124,6 +124,16 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     check('距离有效样本 0/2' in result.stdout and '并集 20% 判定 未知' in result.stdout, result)
     result = run(log, LOG.replace('cut=1', 'cut=1 self_unknown=5'))
     check('self=6/15 (40.00%) 自身重叠未知 5 对' in result.stdout, result)
+    bad = 'PERF BURST CACHES refused total=43 walked=20 strangers=0\n'
+    for boundary in ('[12:00:00.001] EDF6VehicleCrew 1.2.3 loading (build abc, test)\n',
+                     '[12:00:00.002] MISSION start: per-object state dropped, resources preloaded\n'):
+        result = run(log, LOG + boundary + full + bad + boundary + LOG)
+        check(result.stdout.count('缓存总差 +5') == 2 and result.stdout.count('caches=未测') == 3, result)
+        check(result.stdout.count('缓存字段作废') == 1 and result.stdout.count('刚体普查（2 次）') == 3, result)
+        result = run(log, before + boundary + '[16:55:25.000]' + after)
+        check('没拍到结束' in result.stdout and '没拍到开始' in result.stdout and '缓存总差' not in result.stdout, result)
+    result = run(log, LOG.replace('phase=end', 'phase=end refused=1'))
+    check(result.stdout.count('caches=未测') == 2 and '缓存总差' not in result.stdout, result)
     empty = run(log, '')
     check(empty.returncode == 2, empty)
     check('没有 PERF BODIES' in empty.stderr, empty)

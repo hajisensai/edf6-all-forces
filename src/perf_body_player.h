@@ -8,6 +8,7 @@ constexpr ULONGLONG kPlayerHumanMs=2000;
 // weak identity, never a new reference made from a possibly reused address.
 struct CameraFix { ObjRef human; ULONGLONG at; };
 struct TimeFix { gameclock::Clock clock; ULONGLONG wall; bool paused; };
+std::uint32_t MissionForCensus() noexcept;
 CameraFix CameraForCensus() noexcept;
 TimeFix TimeForCensus() noexcept;
 bool PlayerPosition(float (&out)[3]) noexcept;

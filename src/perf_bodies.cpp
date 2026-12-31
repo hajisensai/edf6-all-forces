@@ -45,7 +45,8 @@ Sample sample{};
 Watch watch{};
 Seen seen{};
 double lastSample=-5000.;
-bool disabled=false;
+bool disabled=false,refused=false;
+std::uint32_t mission=0;
 
 Name Identify(unsigned id) noexcept {
     if(!id)return {"none","-"};
@@ -102,23 +103,19 @@ void Label(unsigned id,char (&out)[256]) noexcept {
     std::snprintf(out,sizeof out,"%s/%s#%08X",name.cls,name.sgo,Ref(id));
 }
 
-bool ReadCaches(const unsigned char* world,Caches& out) noexcept {
-    static bool refused=false;
+void ReadCaches(const unsigned char* world,Caches& out) noexcept {
+    if(refused)return;
     int total;
-    if(WalkCaches(world,owners,total,out))return true;
-    if(out.cut)return false;  // exhausted the snapshot budget, not a failed layout check
-    if(!refused) {
-        refused=true;
-        Log("PERF BURST CACHES refused total=%d walked=%u strangers=%u",total,out.walked,out.strangers);
-    }
-    return false;
+    if(WalkCaches(world,owners,total,out) || out.cut)return;
+    refused=true;
+    Log("PERF BURST CACHES refused total=%d walked=%u strangers=%u",total,out.walked,out.strangers);
 }
 
 void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const Caches& caches) noexcept {
     const char* phase=shot==Shot::begin ? "begin" : shot==Shot::hold ? "hold" : "end";
-    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u",
+    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u refused=%d",
         phase,cost.begin,seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
-        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || owners.overflow ? 1 : 0,hits.unknownSelf);
+        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || owners.overflow ? 1 : 0,hits.unknownSelf,refused ? 1 : 0);
     unsigned restActive=0;
     for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active)++restActive;
     for(const auto& c:hits.crowds) {
@@ -158,6 +155,12 @@ void Observe(const StepCost& cost) noexcept {
     const auto* scene=At<const unsigned char*>(image,0x20B2958);
     const auto* world=scene ? At<const unsigned char*>(scene,0x68) : nullptr;
     if(world && At<const void*>(world,0x20)!=image+0x18BC9C0)world=nullptr;
+    const auto current=MissionForCensus();
+    if(mission!=current) {
+        mission=current;
+        refused=false;
+        seen.worldId=0;
+    }
     if(seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
         watch.Reset();
         lastSample=-5000.;

@@ -36,6 +36,8 @@ CameraFix camera{};
 gameclock::Clock shared{};
 ULONGLONG wall=0;
 bool paused=false;
+std::uint32_t missionId=0;
+std::uint32_t MissionForCensus() noexcept { return missionId; }
 CameraFix CameraForCensus() noexcept { return camera; }
 TimeFix TimeForCensus() noexcept { return {shared,wall,paused}; }
 }
@@ -106,6 +108,24 @@ void CheckClock() {
     AfterStep({});
     Report();
     CHECK(crew::logText.find("player=0")!=std::string::npos);
+    const auto burst=[] {
+        crew::logText.clear();
+        for(unsigned i=0;i<3;++i)AfterStep({40.});
+    };
+    burst();
+    CHECK(crew::logText.find("CACHES refused")!=std::string::npos);
+    unsigned char manager[0x40]{};
+    Put(world,0x510,manager);
+    Put(manager,0x30,body); // valid empty stream
+    crew::logText.clear();
+    for(unsigned i=0;i<30;++i)AfterStep({3.});
+    CHECK(crew::logText.find("phase=end")!=std::string::npos);
+    CHECK(crew::logText.find("caches=-1")!=std::string::npos);
+    CHECK(crew::logText.find("refused=1")!=std::string::npos);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("caches=0")!=std::string::npos);
+    CHECK(crew::logText.find("refused=0")!=std::string::npos);
     Put(module,0x20B2958,std::uintptr_t{});
     AfterStep({});
 }

@@ -3,6 +3,7 @@ import _paths  # noqa: F401
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 import re
 import sys
@@ -120,7 +121,27 @@ def metrics(row, player):
     yield 'census_ms', float(row['census_ms'])
 
 
+def segments(lines):
+    number = 1
+    for line in lines:
+        if 'MISSION start:' in line or re.search(r'\bEDF6VehicleCrew \S+ loading\b', line):
+            number += 1
+        elif 'PERF BODIES ' in line or 'PERF BURST ' in line:
+            yield number, line
+
+
 def report(lines):
+    found = False
+    for number, rows in groupby(segments(lines), key=lambda item: item[0]):
+        print(f'日志第 {number} 段')
+        found |= report_segment(line for _, line in rows)
+    if not found:
+        print('没有 PERF BODIES 普查行，请检查 Debug=1 和 PerfProbe>=1。', file=sys.stderr)
+        return 2
+    return 0
+
+
+def report_segment(lines):
     sums, peaks = Counter(), Counter()
     classes = defaultdict(Counter)
     bursts = []
@@ -138,6 +159,7 @@ def report(lines):
             if tag == 'CACHES' and 'refused' in words:
                 refused = True
             elif not tag:
+                refused |= row.get('refused') == '1'
                 shot = Snapshot(prefix.strip(), row)
                 if row['phase'] == 'begin' or not bursts or bursts[-1][-1].data['phase'] == 'end':
                     bursts.append([])
@@ -169,38 +191,35 @@ def report(lines):
             for key, value in values:
                 sums[key] += value
                 peaks[key] = max(peaks[key], value)
-    if not samples:
-        print('没有 PERF BODIES 普查行，请检查 Debug=1 和 PerfProbe>=1。', file=sys.stderr)
-        return 2
-
-    print(f'刚体普查（{samples} 次）  平均 / 最大')
-    for key, value in sums.items():
-        divisor = valid if key.startswith(('reach.', 'stillreach.')) else samples
-        print(f'  {key} {value / divisor:.3f} / {peaks[key]:g}')
-    active = sums['active.moving']
-    still, distant, both = sums['still.moving'], sums['reach.beyond'], sums['stillreach.beyond']
-    union = valid_still + distant - both
-    print(f'活跃动态刚体累计 {active}，静止 {ratio(still, active)}（全部样本）')
-    print(f'距离有效样本 {valid}/{samples}，活跃动态刚体累计 {valid_active}，静止 {ratio(valid_still, valid_active)}，'
-          f'800 米外 {ratio(distant, valid_active)}，交集 {ratio(both, valid_active)}，并集 {ratio(union, valid_active)}')
-    verdict = ('达到' if 5 * union >= valid_active else '未达到') if valid_active else '未知'
-    print(f'并集 20% 判定 {verdict}')
-    print('活跃最多的 12 类（按各次日志中的活跃数累计）')
-    for (cls, sgo), stats in sorted(classes.items(), key=lambda item: (-item[1]['active'], item[0]))[:12]:
-        print(f"  {cls}/{sgo} active={stats['active']} peak={stats['peak']} "
-              f"bodies={stats['bodies']} still={stats['still']}")
+    if samples:
+        print(f'刚体普查（{samples} 次）  平均 / 最大')
+        for key, value in sums.items():
+            divisor = valid if key.startswith(('reach.', 'stillreach.')) else samples
+            print(f'  {key} {value / divisor:.3f} / {peaks[key]:g}')
+        active = sums['active.moving']
+        still, distant, both = sums['still.moving'], sums['reach.beyond'], sums['stillreach.beyond']
+        union = valid_still + distant - both
+        print(f'活跃动态刚体累计 {active}，静止 {ratio(still, active)}（全部样本）')
+        print(f'距离有效样本 {valid}/{samples}，活跃动态刚体累计 {valid_active}，静止 {ratio(valid_still, valid_active)}，'
+              f'800 米外 {ratio(distant, valid_active)}，交集 {ratio(both, valid_active)}，并集 {ratio(union, valid_active)}')
+        verdict = ('达到' if 5 * union >= valid_active else '未达到') if valid_active else '未知'
+        print(f'并集 20% 判定 {verdict}')
+        print('活跃最多的 12 类（按各次日志中的活跃数累计）')
+        for (cls, sgo), stats in sorted(classes.items(), key=lambda item: (-item[1]['active'], item[0]))[:12]:
+            print(f"  {cls}/{sgo} active={stats['active']} peak={stats['peak']} "
+                  f"bodies={stats['bodies']} still={stats['still']}")
     print(f'暴涨快照（{sum(map(len, bursts))} 次，共 {len(bursts)} 组）')
     print('caches 是包围盒相交并进入窄相的活跃刚体对，不能证明实际接触。commands 是事件命令条数，未按接触去重。')
     print('box_depth 仅表示包围盒重叠深度，cluster 是活跃动态盒的最大重叠连通块，截断时为下限。')
     print('seen_steps 从普查首次看见刚体起算，可能晚一个普查间隔。form=4 表示变形中。')
     if refused:
-        print('PERF BURST CACHES refused，缓存自检失败，本局缓存字段作废。')
+        print('PERF BURST CACHES refused，缓存自检失败，本段缓存字段作废。')
     for number, shots in enumerate(bursts, 1):
         if refused:
             for snapshot in shots:
                 snapshot.data['caches'] = '-1'
         show_burst(number, shots)
-    return 0
+    return samples > 0
 
 
 def main():

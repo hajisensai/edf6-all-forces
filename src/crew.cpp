@@ -155,6 +155,7 @@ namespace { gameframe::Clock frameClock; bool frameClockOk=false; std::uint32_t 
 namespace { stepfresh::Traversals traversals; }
 ULONGLONG GameFrame() noexcept { return frameClock.logical; }
 ULONGLONG WallMs() noexcept { return GetTickCount64(); }
+std::uint32_t perfbodies::MissionForCensus() noexcept { return missionCount; }
 SceneStep SceneStepNow() noexcept {
     gameframe::Step s{};
     if(!frameClockOk || !gameframe::ReadStep(image,s))return {};
