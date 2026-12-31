@@ -39,6 +39,11 @@ constexpr std::int32_t kFriendRelation=1;
 inline bool GameFriendlyFire(std::int32_t attackerTeam,std::int32_t targetTeam,const std::int32_t* row,int teams) noexcept {
     return attackerTeam!=-1 && targetTeam>=0 && targetTeam<teams && row && row[targetTeam]==kFriendRelation;
 }
+// A friendly hit that did not cost HP is not evidence against a target.
+// A damaging hit still has to clear any earlier hold for this pair.
+inline bool StockSkipsFriend(std::int32_t team,std::int32_t target,const std::int32_t* row,int teams,bool hurt) noexcept {
+    return !hurt && team>=0 && team<teams && GameFriendlyFire(team,target,row,teams);
+}
 // A neutral target of the player's team, whose relation row is `row` (of `teams`): no team (-1: the game skips its friend
 // test, and the 2026-11-30 log booked a team -1 soldier as friendly fire), a team outside the table, or relation 0 (the
 // default table's 3 / 5 / 6 against the others: neither friend 1 nor enemy 2, docs/re/swarm-team-re.md). An unreadable row

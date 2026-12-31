@@ -441,10 +441,20 @@ HealthSnapshot Read(const unsigned char* obj) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return HealthSnapshot{0.0f,false,false};
 }
-// The hit's attacker (GameDamageInfo +0x10, alive), and whether the hit took HP off a target alive before it, for
-// wastedfire.cpp (a hit that leaves the HP where it was: the game would not let it hurt).
+// Only the stock attacker's relation row can identify a friendly miss.
+// Enemy splash hitting other enemies is common in large battles.
 void NoteWasted(const unsigned char* obj,const HitInfo& a,const HealthSnapshot& b) noexcept {
-    if(!b.dead && a.attacker && std::isfinite(a.hp))WastedFireHit(a.attacker,obj,a.hp<b.hp);
+    if(b.dead || !a.attacker || !std::isfinite(a.hp))return;
+    const bool hurt=a.hp<b.hp;
+    std::uint32_t flags=0;
+    __try {
+        const auto* row=hurt ? nullptr : edf::Relations(image,a.team);
+        if(dmgstat::StockSkipsFriend(a.team,a.objTeam,row,kMostTeams,hurt))return;
+        if(!hurt && stepobj::Reads(obj,kObjectFlags+sizeof(flags)))flags=At<std::uint32_t>(obj,kObjectFlags);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        // The relation or flags were unreadable. Keep the original feedback.
+    }
+    WastedFireHit(a.attacker,obj,hurt,a.team,a.objTeam,flags);
 }
 // A hit with HP taken, for the tactical layer (the attacker alive):
 //  - an enemy's on this side (the attacker of a team hostile to the player's, the target not): the attacker ledger
