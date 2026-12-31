@@ -163,18 +163,47 @@ class StepReport(unittest.TestCase):
         _, args = bench._parse_args(['out', '--step', '22:A=0', '--step-stacks', '6'])
         marks = {}
 
-        def sample(folder, warm, cpu, stacks_s, interval, step, presentmon, busy):
-            self.assertEqual((folder, cpu, stacks_s), (str(self.root/'step-01'), 22, 6))
-            step['windows'] = dict(cpu=[1, 23], stacks=[23, 29])
-
         gate = Mock()
+        gate.started.pid = 43
         gate.writing.return_value = nullcontext()
+        events = []
+
+        def span(folder, pid, seconds, *_):
+            self.assertEqual((folder, pid, seconds), (str(self.root/'step-01'/'span-1'), 43, 22))
+            events.append('cpu')
+            return dict(wall=[1, 23], clean=[1, 23], cut=False)
+
+        def stacks_run(cmd, **kwargs):
+            self.assertEqual(cmd[1:], ['43', '6', '3', str(self.root/'step-01'/'stacks.txt')])
+            self.assertNotIn('timeout', kwargs)
+            events.append('stacks')
+            return Mock(returncode=0, stderr='ran 6012 ms\nwindow_us 24000000 30012000\n')
+
         with (patch.object(bench.perfrun, 'log_mark'), patch.object(bench.perfrun, 'wait_reload', return_value=None),
               patch.object(bench.drive, 'replace_placed'), patch.object(bench.drive, 'edit_ini'),
-              patch.object(bench.perfrun, 'sample', sample)):
-            bench.run_steps(args, self.root, None, None, gate, None, marks, Mock())
+              patch.object(bench.drive, 'game_pids', side_effect=AssertionError('never select by name')),
+              patch.object(bench.perfrun.time, 'sleep'), patch.object(bench.perfrun, '_span', span),
+              patch.object(bench.perfrun.subprocess, 'run', stacks_run)):
+            bench.run_steps(args, self.root, None, None, gate, None, marks, Mock(over=None))
+        self.assertEqual(events, ['cpu', 'stacks'])
         self.assertEqual(marks['windows']['cpu'], [1, 23])
-        self.assertEqual(marks['steps'][0]['windows']['stacks'], [23, 29])
+        self.assertEqual(marks['steps'][0]['windows']['stacks'], [24, 30.012])
+
+    def test_game_exits_or_sampler_truncates(self):
+        for alive, expected in [([False], 0), ([True, False], 0), ([True, True, False], 1), ([True]*3, 1)]:
+            started, marks = Mock(pid=17), {}
+            started.alive.side_effect = alive
+            with (patch.object(bench.drive, 'game_pids', return_value=[99, 17]),
+                  patch.object(bench.perfrun, '_span', return_value=dict(wall=[1, 23], clean=[1, 23], cut=False)) as span,
+                  patch.object(bench.perfrun.subprocess, 'run', return_value=Mock(
+                      returncode=6, stderr='window_us 25000000 26000000\nincomplete: target exited')) as run):
+                bench.perfrun.sample(str(self.root), 0, 22, 6, 3, marks, started=started)
+            self.assertEqual(span.call_count, expected)
+            self.assertEqual(run.call_count, int(all(alive)))
+            self.assertIn('error', marks)
+            if all(alive):
+                self.assertIn('target exited', marks['error'])
+                self.assertEqual(marks['windows']['stacks'], [25, 26])
 
 
 if __name__ == '__main__':

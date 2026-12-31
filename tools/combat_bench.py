@@ -239,7 +239,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
             print('Battle ready. Measuring', seconds, 'seconds', flush=True)
             trigger = threading.Thread(target=fire, daemon=True)
             trigger.start()
-            perfrun.sample(str(out), 0, seconds, stacks, 2, data, busy=busy)
+            perfrun.sample(str(out), 0, seconds, stacks, 2, data, started=gate.started, busy=busy)
             sampled.set()
             trigger.join()
             if 'cpu' in data.get('windows', {}):

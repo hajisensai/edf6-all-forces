@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import combined_arms_mission as ca
 import gen
@@ -88,7 +88,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
         marks = {}
         with patch('drive.game_pids', return_value=[1]), patch('perfrun.time.sleep'), tempfile.TemporaryDirectory() as d, \
                 patch('perfrun.subprocess.Popen', side_effect=RuntimeError('stop before sampling')):
-            perfrun.sample(d, 12, 218, 0, 3, marks, busy=busy)
+            perfrun.sample(d, 12, 218, 0, 3, marks, started=Mock(pid=1), busy=busy)
         self.assertIn('stop before sampling', marks['error'])
         self.assertEqual(busy.waited, 0.0)
 

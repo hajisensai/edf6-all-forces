@@ -670,7 +670,7 @@ def run_steps(args, out, game, log, gate, effective, marks, busy):
             raise RuntimeError(why)
         folder = out / f'step-{i + 1:02d}'
         folder.mkdir()
-        perfrun.sample(str(folder), STEP_WARM, seconds, args.step_stacks, 3, step, args.presentmon, busy=busy)
+        perfrun.sample(str(folder), STEP_WARM, seconds, args.step_stacks, 3, step, args.presentmon, started=gate.started, busy=busy)
         if step.get('error') or 'windows' not in step:
             raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
         # The budgets of the whole battle: from the first step's sample to the last one's.
@@ -1036,7 +1036,7 @@ def main():
                     time.sleep(args.warm)
                     run_steps(args, out, game, log, gate, effective, marks, busy)
                 else:
-                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
+                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, started=gate.started, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)

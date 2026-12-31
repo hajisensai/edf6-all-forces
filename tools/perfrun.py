@@ -133,6 +133,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import d3d_calls_collect as records
 import gamedir  # noqa: E402
+import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
 # a leg's clean window CONTENDED_BUSY busy with others on more than CONTENDED_OTHERS cores is flagged (contention)
 from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
@@ -255,11 +256,12 @@ def is_range(scenario: str) -> bool:
 
 
 def sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-           presentmon: str | None = None, *, busy: busy_gate.Busy | None = None) -> None:
+           presentmon: str | None = None, *, started: gamelaunch.Game | None,
+           busy: busy_gate.Busy | None = None) -> None:
     """The run's `during`: wait `warm`, then the clean window (rip_sampler interval 0 and typeperf side by side), then
     the stack window. A failure is kept in marks['error'] (and ends the stay, as any return does)."""
     try:
-        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, busy=busy)
+        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, started=started, busy=busy)
     except Exception as e:   # noqa: BLE001 - kept for the run's verdict; the run must still quit and restore
         marks['error'] = f'{type(e).__name__}: {e}'
 
@@ -288,6 +290,14 @@ def contention(run: dict, game_cpu_pct: float | None) -> str | None:
 
 SPAN_FILES = ('cpu.txt', 'gpu.csv', 'presentmon.csv', 'presentmon-console.log')
 SPAN_MIN = 2.0   # a stretch cut shorter than this has no whole second in it
+
+
+def _sampler_window(note: str) -> list[float] | None:
+    """Absolute times inside the sampler, excluding attach and cleanup, even on early exit."""
+    match = re.search(r'^window_us (\d+) (\d+)$', note, re.M)
+    if match and int(match[2]) >= int(match[1]):
+        return [int(v) / 1_000_000 for v in match.groups()]
+    return None
 
 
 def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_gate.Busy | None) -> dict:
@@ -319,15 +329,16 @@ def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_g
                 cut = time.time() - cut
                 with open(stop, 'w', encoding='utf-8'):
                     pass
-    end = time.time()
     after = machine_times()
-    # rip_sampler times its own `seconds` after attaching (SymInitialize first) and exits right after: the window is
-    # the last seconds before it returned, not from its start
-    ran = re.search(r'ran (\d+) ms', said or '')
-    begin = end - (int(ran[1]) / 1000 if ran else seconds)
-    span: dict = {'wall': [begin, end], 'clean': [begin, end if cut is None else min(cut, end)], 'cut': cut is not None}
-    if sampler.returncode:
-        span['error'] = f'rip_sampler (CPU window) exit {sampler.returncode}: {(said or "").strip()[-200:]}'
+    wall = _sampler_window(said)
+    span: dict = {'wall': wall, 'clean': None, 'cut': cut is not None}
+    requested = cut is not None and sampler.returncode == 6 and 'incomplete: stop requested' in said
+    if sampler.returncode and not requested:
+        span['error'] = f'rip_sampler (CPU window) exit {sampler.returncode}: {said.strip()[-200:]}'
+    elif not wall or (not requested and wall[1] <= wall[0]):
+        span['error'] = 'rip_sampler (CPU window) missing actual window'
+    else:
+        span['clean'] = [wall[0], wall[1] if cut is None else min(cut, wall[1])]
     if before and after and after[1] > before[1]:   # the sampler's attach (SymInitialize) in it too: a little long
         cores = os.cpu_count() or 1
         span['machine'] = {'cores': cores, 'busy_cores': round((after[0] - before[0]) / (after[1] - before[1]) * cores, 2)}
@@ -345,31 +356,32 @@ def _span(out: str, pid: int, seconds: int, presentmon: str | None, busy: busy_g
 
 
 def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-            presentmon: str | None = None, *, busy: busy_gate.Busy | None = None, pauses: int | None = None) -> None:
+            presentmon: str | None = None, *, started: gamelaunch.Game | None,
+            busy: busy_gate.Busy | None = None, pauses: int | None = None) -> None:
     """`busy`: the clean window's clock stands still while the machine is too busy: the window is then several stretches
     (marks['windows']['spans'], cpu_s in all), 'cpu' and the files the longest one. `pauses` (a --flip leg): busy.pauses when its pair
     began; any pause since then, and nothing is kept (marks['voided']), the pair is taken again."""
-    import drive
-    t0 = time.time()
-    pids = drive.game_pids()
-    if not pids:
-        marks['error'] = 'no game process'
+    if not started or not started.alive():
+        marks['error'] = 'the launched game is gone'
         return
-    pid = pids[0]
+    pid = started.pid
     marks['pid'] = pid
-    time.sleep(max(0.0, t0 + warm - time.time()))
+    time.sleep(max(0.0, warm))
     whole = pauses is not None
     spans: list[tuple[dict, str]] = []
     left = float(cpu_s)
     while left > 0.5:
         if busy and (busy.over or whole and busy.pauses != pauses or not busy.wait()):
             break
+        if not started.alive():
+            marks['error'] = 'the launched game exited before CPU sampling'
+            break
         folder = os.path.join(out, f'span-{len(spans) + 1}')
         span = _span(folder, pid, max(1, math.ceil(left)), presentmon, busy)
         spans.append((span, folder))
         if 'error' in span:
             marks['error'] = span['error']
-            return
+            break
         clean = span['clean'][1] - span['clean'][0]
         if clean >= SPAN_MIN or not span['cut']:
             left -= clean
@@ -388,8 +400,13 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
         for key in ('machine', 'presentmon'):
             if key in best:
                 marks[key] = best[key]
-    for _, folder in spans:
-        shutil.rmtree(folder, ignore_errors=True)
+    if 'target_s' in marks:
+        marks['cpu_samples'] = [s for s, _ in spans]
+    elif 'error' not in marks:
+        for _, folder in spans:
+            shutil.rmtree(folder, ignore_errors=True)
+    if 'error' in marks:
+        return
     if voided:
         marks['voided'] = True
         return
@@ -397,14 +414,19 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
         marks['ended'] = busy.over
         return
     if stacks_s > 0:
+        if not started.alive() or 'windows' not in marks:
+            marks['error'] = 'no live game or CPU window before stack sampling'
+            return
         r = subprocess.run([SAMPLER, str(pid), str(stacks_s), str(interval), os.path.join(out, 'stacks.txt')],
                            capture_output=True, text=True)
-        end = time.time()
-        if r.returncode:
-            marks['error'] = f'rip_sampler (stacks) exit {r.returncode}: {r.stderr.strip()[-200:]}'
-            return
-        marks['windows']['stacks'] = [end - stacks_s, end]
         marks['sampler_note'] = r.stderr.strip()[-200:]
+        window = _sampler_window(r.stderr)
+        if window:
+            marks['windows']['stacks'] = window
+        if r.returncode:
+            marks['error'] = f'rip_sampler (stacks) exit {r.returncode}: {marks["sampler_note"]}'
+        elif not window:
+            marks['error'] = 'rip_sampler (stacks) missing actual window'
 
 
 def busy_for(opts: dict) -> busy_gate.Busy:
@@ -716,7 +738,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
                 return
             marks['population_ready'] = time.time()
         sample(out, warm, opts['cpu'], opts['stacks'], opts['interval'], marks, opts.get('presentmon'),
-               busy=busy)
+               started=gate.started, busy=busy)
 
     loaded = loaded_plugins(game, dll)   # before the launch: the files the game is about to load
     kept = keep_symbols(dll, out)
@@ -978,7 +1000,7 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 ini_now = leg['ini']
                 _sample(dirs[i], warms[i] if leg['stay'] else max(state['settle'], warms[i] - (time.time() - fought)), opts['cpu'],
                         0 if opts.get('stops') else FLIP_STACKS if leg['stay'] else opts['stacks'], opts['interval'], marks,
-                        opts.get('presentmon'), busy=busy, **whole)
+                        opts.get('presentmon'), started=gate.started, busy=busy, **whole)
                 if again(marks):
                     continue
                 if busy.over:
@@ -1042,7 +1064,7 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 pair.update(pauses=busy.pauses, clock=busy.clock())
                 whole = {'pauses': busy.pauses}
             _sample(dirs[i], warms[i], opts['cpu'], 0 if opts.get('flip') and opts.get('stops') else opts['stacks'],
-                    opts['interval'], marks, opts.get('presentmon'), busy=busy, **whole)
+                    opts['interval'], marks, opts.get('presentmon'), started=gate.started, busy=busy, **whole)
             keys.join()
             if again(marks):
                 continue
