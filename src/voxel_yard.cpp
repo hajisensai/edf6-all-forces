@@ -262,7 +262,7 @@ struct Yard::Lump {                             // a block that fell
     void LaidAt(const Bounds& at) noexcept { if(!lay){lay=true;layAt=at;} }
     std::unique_ptr<Bearing> bearing;           // that question, while it is being asked
     // Guest: the host's last word, and how long to be there.
-    Pose target{};float left=0;bool told=false;
+    Pose target{};float left=0;bool told=false,descending=false;
     float struck=0;
     bool heldSaid=false;                        // that somebody in it keeps it soft
     double stillAt=0;                           // since when it has not moved: it is seen to lie, and nobody is stopped by it yet
@@ -1744,6 +1744,7 @@ void Yard::Poses(BuildingKey key,const std::vector<net::BodyPose>& poses) {
         const auto b=h->lumps.find(p.body);
         if(b==h->lumps.end())continue;
         b->second.target=Unpack(h->place.at.pose,p.pose);
+        b->second.descending=p.motion.linear[1]<0;
         b->second.left=net::kPoseSeconds;b->second.told=true;
     }
 }
@@ -2386,9 +2387,15 @@ void Yard::Move(House& h,float seconds) {
             continue;
         }
         if(!host && b.told) {
-            const float t=b.left>seconds ? seconds/b.left : 1.0f;
-            b.body->Follow(Between(b.body->Now(),b.target,t),seconds);
-            b.left-=seconds;
+            const Pose& at=b.body->Now();
+            Pose next=Between(at,b.target,b.left>seconds ? seconds/b.left : 1.0f);
+            // Stream-out planning can repeat the last height even with a
+            // downward speed. Leave one tick of the descent for that next
+            // word. Never lead the host, alter a turn, or delay Lie().
+            if(b.descending && seconds>0 && at.position[1]>b.target.position[1])
+                next.position[1]=at.position[1]+(b.target.position[1]-at.position[1])*(seconds/(b.left+seconds));
+            b.body->Follow(next,seconds);
+            b.left=(std::max)(0.f,b.left-seconds);
         }
         std::vector<Landing> landings;
         const double from=Ms();

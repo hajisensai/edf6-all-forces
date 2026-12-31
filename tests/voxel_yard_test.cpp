@@ -1636,8 +1636,77 @@ void Room_() {
     both(20);
     Check(guest.rows.size()==rows,"a guest's own shot says nothing");
 }
+// Track an uninterrupted fall across the exact tick on which the host loses its map object.
+// Use the serialized authority (whose position is on a 1/256 m lattice) and the guest's
+// actual draw table, not two evaluations of an interpolation helper.
+void StreamCurves() {
+    const Pose at=At(-40,12,0.6f);
+    for(const double reading:{testclock::kQuick,0.03,0.035})for(int phase=0;phase<6;++phase) {
+        Net w;Machine host(1,w),guest(2,w);
+        host.world.sites[9]={at,Office12()};host.In(9,at);guest.In(9,at);
+        const auto run=[&] {host.Tick();guest.Tick();};
+        for(int i=0;i<3;++i)run();
+        Foot(host,at);
+        for(int i=0;i<60 && !Moving(guest);++i)run();
+        Check(Moving(guest)>0,"the guest sees the moving blocks");
+        struct Sample {float host,guest=0;bool visible=false;};
+        std::map<BodyId,std::vector<Sample>> curves;
+        const int leaves=12+phase,ticks=leaves+19;
+        for(int frame=0;frame<ticks;++frame) {
+            if(frame==leaves){host.yard.Out(9);host.places.erase(9);host.port.stock=true;}
+            if(frame>=leaves)testclock::asked=reading;     // deterministic cost of planning landings
+            host.Tick();testclock::asked=testclock::kQuick;guest.Tick();
+            if(frame<leaves-8)continue;
+            std::vector<net::Bytes> bytes;
+            std::uint32_t seq=0;net::BuildingState state;
+            if(!host.yard.StateOf(9,&seq,&bytes) || !net::Unpack(bytes,&state))continue;
+            for(const auto& f:state.fallen)if(!f.lying) {
+                Sample sample{float(f.at.pose.position.y)/kUnit};
+                if(guest.screen.table)for(const DrawBuilding& building:*guest.screen.table)if(building.building==9)
+                    for(const DrawBody& shown:building.bodies)if(f.at.body==shown.body) {
+                        sample.guest=shown.offset[1];sample.visible=std::isfinite(sample.guest);
+                    }
+                curves[f.at.body].push_back(sample);
+            }
+        }
+        int moving=0,held=0,waiting=0;
+        float early=0,late=0,jump=0,up=0,lag=0;
+        bool bounded=true;
+        for(const auto& [id,c]:curves) {
+            // Only the host selects the curves. A guest stuck for the entire
+            // observation period must fail the test, not drop out of it.
+            if(c.size()!=27 || c[7].host<=c.back().host)continue;
+            ++moving;
+            Check(std::all_of(c.begin(),c.end(),[](const Sample& s){return s.visible;}),"the guest never loses a moving block");
+            float step=0;
+            for(std::size_t i=1;i<c.size();++i)step=(std::max)(step,c[i-1].host-c[i].host);
+            int still=0,paused=0;
+            for(std::size_t i=8;i<c.size();++i) {
+                paused=c[i-1].host==c[i].host ? paused+1:0;
+                waiting=(std::max)(waiting,paused);
+                still=c[i-1].guest-c[i].guest<0.0005f ? still+1:0;
+                held=(std::max)(held,still);
+                early=(std::max)(early,c[i].host-c[i].guest);
+                late=(std::max)(late,c[i].guest-c[i-8].host);
+                jump=(std::max)(jump,c[i-1].guest-c[i].guest);
+                up=(std::max)(up,c[i].guest-c[i-1].guest);
+                lag=(std::max)(lag,c[i].guest-c[i].host);
+                // A duplicated reply can leave a fraction of one tick's
+                // travel, never a catch-up jump faster than the actual fall.
+                bounded=bounded && c[i].guest-c[i-8].host<=step+1.f/kUnit && c[i-1].guest-c[i].guest<=step+1.f/kUnit;
+            }
+        }
+        std::printf("stream: clock=%.4f phase=%d curves=%d pending=%d held=%d ahead=%.4f late=%.4f biggest step=%.4f up=%.4f lag=%.4f\n",
+                    reading,phase,moving,waiting,held,early,late,jump,up,lag);
+        Check(moving>0 && (reading==testclock::kQuick || waiting>=6),"checked a real gap between distinct host targets");
+        Check(held<=1 && early<=1.f/kUnit && up<=1.f/kUnit && bounded,"no pause, overshoot, reversal or jump");
+        for(int frame=0;frame<700;++frame)run();
+        Check(!Moving(guest) && guest.Last(9)==host.Last(9),"same state once it comes to rest");
+    }
+}
 // The host's player is far off and has none of the building: its guests say what hits it, and it answers for it all the same.
 void Remote() {
+    StreamCurves();
     const Pose at=At(-40,12,0.6f);
     const auto lay=[](Machine& m) { std::vector<std::pair<float,float>> v;for(const auto& [k,b]:m.port.bodies)if(b.fell)v.emplace_back(b.pose.position[1],b.pose.position[0]);std::sort(v.begin(),v.end());return v; };
     // On a slower machine the host tells of a block's last fall just before it lays it: let go again, it goes on from where it lies, not from that.
