@@ -850,7 +850,11 @@ bool SkipMainPrepass(unsigned char* commander,unsigned command) noexcept {
     return true;
 }
 
-bool InstallUmbraLatentQueries() noexcept {
+bool RedirectCamera(unsigned site,UmbraSetPropsFn hook,bool& changed) noexcept {
+    return edf::RedirectCall(image+site,image+kUmbraSetPropsThunk,reinterpret_cast<void*>(hook),changed);
+}
+
+template<class Redirect> bool InstallUmbraLatentQueries(const Redirect& redirect) noexcept {
     constexpr unsigned char kThunkBytes[6]{0xFF,0x25,0x66,0x07,0x48,0x00};
     if(!edf::Readable(image+kUmbraSetPropsThunk,sizeof(kThunkBytes)) ||
        std::memcmp(image+kUmbraSetPropsThunk,kThunkBytes,sizeof(kThunkBytes))!=0)return false;
@@ -863,9 +867,7 @@ bool InstallUmbraLatentQueries() noexcept {
     for(const unsigned site:kUmbraSetPropsCalls) {
         bool changed=false;
         const auto hook=site==kMainSetPropsCall ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
-        if(edf::RedirectCall(image+site,image+kUmbraSetPropsThunk,
-                             reinterpret_cast<void*>(hook),changed) && changed)
-            ++patched;
+        if(redirect(site,hook,changed) && changed)++patched;
     }
     if(patched!=sizeof(kUmbraSetPropsCalls)/sizeof(kUmbraSetPropsCalls[0]))return false;
     umbraLatentInstalled.store(true,std::memory_order_release);
@@ -1018,9 +1020,9 @@ const char* InstallSceneViews() noexcept {
 
 // The latent-query optimization has its own lifetime. Even a redirect which
 // wrote successfully but failed to restore protection must leave mode 0 active.
-unsigned InstallSceneOcclusion() noexcept {
+template<class Redirect> unsigned InstallSceneOcclusion(const Redirect& redirect) noexcept {
     const bool query=InstallOcclusionQueryFastPath();
-    const bool cameras=InstallUmbraLatentQueries();
+    const bool cameras=InstallUmbraLatentQueries(redirect);
     const bool billboard=InstallBillboardPass0Dedup();
     const char* const failure=!query ? "query" : !cameras ? "camera properties" :
                               !billboard ? "billboard draw" : InstallSceneViews();
@@ -1412,7 +1414,7 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallEmptyBodySignalGate();
     installed+=InstallEarlyProxyBodyPrefetch();
     installed+=InstallLockConeFastPath();
-    installed+=InstallSceneOcclusion();
+    installed+=InstallSceneOcclusion(RedirectCamera);
     installed+=InstallBulletCollectorFastPath();
     installed+=InstallClingContactFastPath();
     return installed;

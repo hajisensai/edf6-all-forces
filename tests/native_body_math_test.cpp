@@ -966,10 +966,63 @@ bool Skipped(unsigned char* commander,unsigned command,const std::function<void(
     dispatching=&call;
     edf::At<decltype(&WorldCommand)>(image,0x1AE5290)(commander,command);
     dispatching=previous;
+    SceneCheck(call.calls<=1);
     return call.calls==0;
 }
 
+bool RemapAfterRefusal(const char* path) {
+    for(auto& edge:scenedraw::viewEdges)edge.store(nullptr);
+    scenedraw::onSkip.store(nullptr);
+    umbraLatentInstalled.store(false);
+    batchReady.store(false);
+    if(!FreeLibrary(reinterpret_cast<HMODULE>(image)))return false;
+    image=reinterpret_cast<unsigned char*>(LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES));
+    return image!=nullptr;
+}
+
+bool QueuedQuery(bool quick);
+bool CameraWriteFailure(bool afterWrite) {
+    if(!InstallViewFixture())return false;
+    bool injected=false;
+    const auto redirect=[&](unsigned site,UmbraSetPropsFn hook,bool& changed) noexcept {
+        if(site!=cameraSites[2])return RedirectCamera(site,hook,changed);
+        // The signature sweep has passed. Model both outcomes of RedirectCall:
+        // no write, or a real write followed by a failed protection restore.
+        if(afterWrite && !RedirectCamera(site,hook,changed))return false;
+        injected=changed==afterWrite;
+        return false;
+    };
+    const unsigned before=sceneRefusals;
+    const auto installed=InstallSceneOcclusion(redirect);
+    if(!SceneCheck(injected && installed==2 && sceneRefusals==before+1 &&
+                   !sceneReady.load() && !UmbraLatentQueriesActive()))return false;
+    auto** const slot=reinterpret_cast<void**>(image+0x1756888);
+    if(!edf::PatchVtableSlot(slot,*slot,reinterpret_cast<void*>(&CaptureProperties)))return false;
+    const auto stock=reinterpret_cast<UmbraSetPropsFn>(image+kUmbraSetPropsThunk);
+    for(int mode:{1,2,3}) {
+        testConfig.sceneOcclusion=mode;
+        for(unsigned i=0;i<=2;++i) {
+            const auto call=Redirected<UmbraSetPropsFn>(cameraSites[i]);
+            const bool written=i<2 || afterWrite;
+            if(!SceneCheck((call!=stock)==written))return false;
+            unsigned props=0;
+            call(&props,0x0B);
+            // Mode zero keeps occlusion and the independent latent-query bits
+            // at redirected sites. The untouched third call forwards verbatim.
+            if(!SceneCheck(props==(written ? 0x8Fu : 0x0Bu)))return false;
+        }
+        unsigned char commander[0x100]{};
+        if(!RunView(nullptr,commander,[&] {
+            SceneCheck(EffectiveSceneOcclusion()==0 && !Skipped(commander,4) && !ReplacePrepass(1));
+            SceneCheck(!Skipped(commander,6,[] {QueuedQuery(false);}));
+        }))return false;
+    }
+    return !sceneFailures;
+}
+
 bool SceneInstallFailures(const char* path) {
+    for(bool afterWrite:{false,true})
+        if(!CameraWriteFailure(afterWrite) || !RemapAfterRefusal(path))return false;
     // Fresh private mapping per failure. Include actual redirects after all
     // cameras have succeeded, as well as the three view registration failures.
     constexpr unsigned failures[]{
@@ -987,7 +1040,7 @@ bool SceneInstallFailures(const char* path) {
             if(!edf::PatchCode(image+site,&original,&bad,1))return false;
         }
         const unsigned before=sceneRefusals;
-        const auto installed=InstallSceneOcclusion();
+        const auto installed=InstallSceneOcclusion(RedirectCamera);
         if(!SceneCheck(installed<4 && sceneRefusals==before+1 && !sceneReady.load())) {
             std::printf("failed to refuse site %X\n",site);
             return false;
@@ -1011,13 +1064,7 @@ bool SceneInstallFailures(const char* path) {
             Redirected<UmbraSetPropsFn>(0x11B6B14)(&props,0x0B);
             if(!SceneCheck(props==0x8F))return false;
         }
-        for(auto& edge:scenedraw::viewEdges)edge.store(nullptr);
-        scenedraw::onSkip.store(nullptr);
-        umbraLatentInstalled.store(false);
-        batchReady.store(false);
-        if(!FreeLibrary(reinterpret_cast<HMODULE>(image)))return false;
-        image=reinterpret_cast<unsigned char*>(LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES));
-        if(!image)return false;
+        if(!RemapAfterRefusal(path))return false;
     }
     if(!InstallViewFixture())return false;
     testConfig.sceneOcclusion=0;
@@ -1036,7 +1083,6 @@ void __fastcall FakeRecord(void* camera,void* dst,void* src) {
     testConfig.sceneOcclusion=testConfig.sceneOcclusion==2 ? 0 : 2;
     Redirected<CopyViewFn>(0x11B6DDA)(static_cast<unsigned char*>(dst),static_cast<unsigned char*>(src));
 }
-bool QueuedQuery(bool quick);
 struct FlushContext {void** vtable; unsigned calls=0;};
 void STDMETHODCALLTYPE CountFlush(FlushContext* ctx) {++ctx->calls;}
 
