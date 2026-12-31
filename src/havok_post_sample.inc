@@ -9,6 +9,9 @@ struct Burst {
     unsigned count=0,ranges=0,largest=0;
     postsample::Sample sample{};
     Body bodies[postsample::kSamples][2]{};
+    postsample::Tally pairs{};
+    Body pairBodies[postsample::kTopPairs][2]{};
+    bool counted=false;
 };
 Burst peak{};
 std::atomic<unsigned> largestSeen{0};
@@ -24,6 +27,27 @@ void Describe(void* stream,const unsigned char* world,unsigned id,Body& out) noe
     if(s.motion>=0x100000u)return;
     ClassifySlowMotion(stream,s);
     out.shape=s.shape;out.owner=s.ownerTag;out.table=s.ownerTable;out.mark=s.mark;out.part=s.part;
+}
+
+// Physics workers may reach the dispatcher concurrently. Never wait on
+// another range walk and never leave the scratch busy after a bad read.
+void CountPairs(Burst& data,void* stream,const unsigned char* world,const unsigned char* range) noexcept {
+    static std::atomic_flag busy=ATOMIC_FLAG_INIT;
+    if(busy.test_and_set(std::memory_order_acquire))return;
+    __try {
+        static postsample::PairCount* bins=nullptr;
+        if(!bins)bins=new(std::nothrow) postsample::PairCount[postsample::kTallySlots];
+        if(!bins)return;
+        data.pairs=postsample::TallyPairs(range,bins);
+        for(unsigned i=0;i<postsample::kTopPairs && data.pairs.top[i].n;++i) {
+            const auto& pair=data.pairs.top[i];
+            Describe(stream,world,pair.a,data.pairBodies[i][0]);
+            Describe(stream,world,pair.b,data.pairBodies[i][1]);
+        }
+        data.counted=true;
+    } __finally {
+        busy.clear(std::memory_order_release);
+    }
 }
 
 // Called only on extreme post-collide bursts, before the dispatcher
@@ -54,6 +78,8 @@ __declspec(noinline) void Collect(void* store,void* stream,void* dispatcher,cons
             if(!command.Pair())continue;
             for(unsigned side=0;side<2;++side)Describe(stream,world,command.ids[side],data.bodies[i][side]);
         }
+        __try {CountPairs(data,stream,world,chosen);}
+        __except(EXCEPTION_EXECUTE_HANDLER) {data.counted=false;}
     } __except(EXCEPTION_EXECUTE_HANDLER){return;}
     AcquireSRWLockExclusive(&longLock);
     if(total>peak.count){peak=data;largestSeen.store(total,std::memory_order_relaxed);}
@@ -62,6 +88,17 @@ __declspec(noinline) void Collect(void* store,void* stream,void* dispatcher,cons
 
 void Report(const Burst& data) noexcept {
     if(!data.count)return;
+    Log("PERF PHYSBURST TALLY qpc=%lld largest=%u counted=%d walked=%u dropped=%u",
+        data.time,data.largest,int(data.counted),data.pairs.walked,data.pairs.dropped);
+    for(unsigned i=0;data.counted && i<postsample::kTopPairs && data.pairs.top[i].n;++i) {
+        const auto& pair=data.pairs.top[i];
+        const auto& a=data.pairBodies[i][0];
+        const auto& b=data.pairBodies[i][1];
+        Log("PERF PHYSBURST PAIR qpc=%lld n=%u of=%u ids=%X,%X shape=%u,%u part=%d,%d mark=%.0f,%.0f "
+            "owner=%08X,%08X layer=%u,%u flags=%X,%X",
+            data.time,pair.n,data.largest,pair.a,pair.b,a.shape,b.shape,a.part,b.part,a.mark,b.mark,
+            a.owner,b.owner,a.filter&31u,b.filter&31u,a.flags,b.flags);
+    }
     for(unsigned i=0;i<data.sample.count;++i) {
         const auto& c=data.sample.selected[i];
         const auto& a=data.bodies[i][0];

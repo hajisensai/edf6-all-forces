@@ -1,4 +1,5 @@
 #include "perf_bodies.h"
+#include "havok_post_sample.h"
 #include "perf_body_player.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -47,6 +48,45 @@ namespace {
 using namespace crew::perfbodies;
 unsigned checks;
 #define CHECK(expr) do { ++checks; if(!(expr)){std::fprintf(stderr,"FAIL %s:%d %s\n",__func__,__LINE__,#expr);std::exit(1);} } while(false)
+
+void CheckCommandPairs() {
+    namespace ps=crew::perfprobe::postsample;
+    using edf::Put;
+    unsigned char blocks[2][0xF00]{},range[16]{};
+    ps::PairCount bins[ps::kTallySlots]{};
+    Put(range,0,blocks[0]);Put(range,8,std::uint16_t{16});
+    Put(range,10,std::uint16_t{5});Put(range,12,13u);
+    Put(blocks[0],8,blocks[1]);Put(blocks[1],0,std::uint16_t{10});
+    const auto add=[](unsigned char* record,unsigned a,unsigned b,unsigned type=0) {
+        Put(record,0,std::uint16_t{16});record[3]=4;
+        Put(record,4,static_cast<std::uint16_t>(type));Put(record,8,a);Put(record,12,b);
+    };
+    for(unsigned i=0;i<5;++i)add(blocks[0]+0x30+16*i,i%2?8u:0u,i%2?0u:8u);
+    for(unsigned i=0;i<8;++i)add(blocks[1]+0x20+16*i,i<3?0xFF000002u:2u,14u,i==7?12u:1u);
+    blocks[1][0x20+6*16+3]=3;
+    const auto result=ps::TallyPairs(range,bins);
+    CHECK(result.walked==13 && !result.dropped);
+    CHECK(result.top[0].n==5 && !result.top[0].a && result.top[0].b==8);
+    CHECK(result.top[1].n==3 && result.top[1].a==2 && result.top[1].b==14);
+    CHECK(result.top[2].n==3 && result.top[2].a==14 && result.top[2].b==0xFF000002u);
+    CHECK(!result.top[3].n);
+    Put(blocks[1],0x30,std::uint16_t{17});
+    auto partial=ps::TallyPairs(range,bins);
+    CHECK(partial.walked==6 && partial.top[0].n==5 && partial.top[1].n==1);
+    Put(blocks[1],0x30,std::uint16_t{0xEE0});
+    CHECK(ps::TallyPairs(range,bins).walked==6);
+    Put(blocks[0],8,blocks[0]);
+    CHECK(ps::TallyPairs(range,bins).walked==5);
+    Put(range,8,std::uint16_t{3});
+    CHECK(!ps::TallyPairs(range,bins).walked && !ps::TallyPairs(nullptr,bins).walked);
+
+    std::fill_n(bins,ps::kTallySlots,ps::PairCount{});
+    unsigned used=0;
+    ps::Tally full{};
+    for(unsigned i=0;i<ps::kTallySlots+3;++i)ps::CountPair(bins,used,full,12,40+i);
+    ps::CountPair(bins,used,full,40,12);
+    CHECK(used==ps::kTallySlots && full.dropped==3 && bins[0].n==2);
+}
 
 void CheckClock() {
     using edf::Put;
@@ -651,6 +691,7 @@ void CheckRead() {
 }  // namespace
 
 int main() {
+    CheckCommandPairs();
     CheckClock();
     CheckTally();
     CheckSweep();
