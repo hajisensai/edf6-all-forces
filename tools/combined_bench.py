@@ -731,7 +731,7 @@ _STEP_PATTERNS = {
     'visible': re.compile(r'\] PERF VISIBLE .*?view 0 ([\d.]+)'),
     'passes': re.compile(r'\] PERF RENDER .*?submits a frame by pass ([\d.]+) ([\d.]+)'),
     'queries': re.compile(r'\] PERF GPU a frame: occlusion query reads ([\d.]+) \([^)]*\), [\d.]+ ms \(waiting ([\d.]+)'),
-    'gpu': re.compile(r'\] PERF GPU CHECK .*?\bprocess=([\d.]+)'),
+    'gpu': re.compile(r'\] PERF GPU CHECK .*?\bprocess=([\d.]+|\?)'),
     'occl': re.compile(r'\bOCCL .*?\btested=(\d+).*?\bhidden=(\d+)'),
 }
 
@@ -745,7 +745,7 @@ def _step_rows(log):
         for kind, pattern in _STEP_PATTERNS.items():
             if m := pattern.search(line):
                 number = int if kind == 'flush' else float
-                values = tuple(number(v) if v is not None else None for v in m.groups())
+                values = tuple(number(v) if v not in (None, '?') else None for v in m.groups())
                 if kind == 'limit':
                     fields = dict(re.findall(r'\b(before|fence)=([\d.]+)', line))
                     values += tuple(float(fields[k]) if k in fields else None for k in ('before', 'fence'))
@@ -756,15 +756,19 @@ def _step_rows(log):
 def _weighted(rows, weight, value):
     samples = [(r[weight], r[value]) for r in rows if r[value] is not None]
     total = sum(w for w, v in samples)
-    return round(sum(w*v for w, v in samples)/total, 4) if total else None
+    return sum(w*v for w, v in samples)/total if total else None
 
 
 def _average(values):
-    return round(mean(values), 4) if values else None
+    return mean(values) if values else None
 
 
 def _table_row(*cells):
-    return '| ' + ' | '.join('' if cell is None else str(cell) for cell in cells) + ' |'
+    def display(cell):
+        if isinstance(cell, float):
+            return str(round(cell, 4))
+        return '' if cell is None else str(cell)
+    return '| ' + ' | '.join(map(display, cells)) + ' |'
 
 
 def _paired_table(steps):
@@ -789,14 +793,14 @@ def _paired_table(steps):
             by_ini[ini] = values
         baseline = by_ini[settings[0]]
         for ini, values in by_ini.items():
-            delta = [round(v-b, 4) if v is not None and b is not None else None for v, b in zip(values, baseline)]
-            unclear = None not in delta and delta[0]*delta[1] < 0
+            delta = [v-b if v is not None and b is not None else None for v, b in zip(values, baseline)]
+            unclear = None not in delta and (delta[0] < 0 < delta[1] or delta[1] < 0 < delta[0])
             lines.append(_table_row(' '.join(ini), label, *values, *delta, 'unclear' if unclear else ''))
     return lines
 
 
 def steps_table(out, marks):
-    """Use only whole five-second rows in each clean CPU window."""
+    """Use whole reporting periods inside each clean CPU window."""
     rows = list(_step_rows((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')))
     steps = marks.get('steps', [])
     reported = list(steps)
@@ -804,18 +808,29 @@ def steps_table(out, marks):
     for i, step in enumerate(steps, 1):
         if 'windows' not in step:
             continue
-        begin, end = step['windows']['cpu']
+        spans = _relative_spans(step)
+        base = perfrun.tod(step['windows']['cpu'][0])
         inside = {kind: [] for kind in _STEP_PATTERNS}
+        previous_gpu = None
         for timestamp, kind, values in rows:
-            if 5.1 <= (timestamp - perfrun.tod(begin)) % 86400 <= end - begin:
+            elapsed = (timestamp-base+43200) % 86400 - 43200
+            # GPU CHECK has an independent clock. Even an unavailable result starts the next period.
+            if kind == 'gpu':
+                previous, previous_gpu = previous_gpu, elapsed
+                if values[0] is None:
+                    continue
+            else:
+                previous = elapsed - 5.1
+            if _period(spans, previous, elapsed) is not None:
                 inside[kind].append(values)
         lim, flu = inside['limit'], inside['flush']
-        n, seen, views = sum(v[0] for v in lim), sum(v[2] for v in lim), sum(v[0] for v in flu)
+        n = sum(v[0] for v in lim)
         step['frames'] = int(n)
-        step['frame_ms'] = round(sum(v[0]*v[1] for v in lim)/n, 4) if n else None
-        step['views_wall_ms'] = round(sum(v[2]*v[3] for v in lim)/seen, 4) if seen else None
-        step['submits'] = round(sum(v[2] for v in flu)/views, 2) if views else None
-        step['requests'] = round(sum(v[1] for v in flu)/views, 2) if views else None
+        step['frame_ms'] = _weighted(lim, 0, 1)
+        step['views_wall_ms'] = _weighted(lim, 2, 3)
+        views = sum(v[0] for v in flu)
+        step['submits'] = sum(v[2] for v in flu)/views if views else None
+        step['requests'] = sum(v[1] for v in flu)/views if views else None
         step['views_cpu_ms'] = _weighted(lim, 2, 4)
         step['before'] = _weighted(lim, 0, 5)
         step['fence'] = _weighted(lim, 0, 6)
@@ -829,7 +844,11 @@ def steps_table(out, marks):
         # Keep the frame count in run.json while distinguishing missing rows from measured zeroes.
         if not lim:
             reported[i-1] = dict(step, frames=None)
-        lines.append(_table_row(i, ' '.join(step['ini']), *(reported[i-1][key] for key in _STEP_COLUMNS)))
+        cells = []
+        for key in _STEP_COLUMNS:
+            value = reported[i-1][key]
+            cells.append(round(value, 2) if key in ('submits', 'requests') and value is not None else value)
+        lines.append(_table_row(i, ' '.join(step['ini']), *cells))
     lines.extend(_paired_table(reported))
     for i, step in enumerate(steps, 1):
         path = out / f'step-{i:02d}' / 'stacks.txt'

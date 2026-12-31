@@ -136,6 +136,35 @@ class StepReport(unittest.TestCase):
         self.assertNotIn('EDF.dll', table)
         self.assertNotIn('Step 2 render stacks', table)
 
+    def test_paused_step_and_gpu_periods(self):
+        start = time.mktime((2026, 12, 30, 23, 59, 55, 0, 0, -1))
+        step = dict(ini=['A=1'], windows=dict(cpu=[start, start+15],
+                    spans=[[start, start+11], [start+20, start+31]]))
+        (self.root/'vehiclecrew.log').write_text("""[23:59:54.200] PERF GPU CHECK process=99
+[23:59:57.200] PERF GPU CHECK process=99
+[23:59:59.200] PERF GPU CHECK process=2
+[00:00:01.000] PERF LIMIT step=1 n=10 crossed=0 ms=8 before=6 views=3/10/4
+[00:00:07.200] PERF GPU CHECK process=99
+[00:00:08.000] PERF LIMIT step=2 n=100 crossed=0 ms=100 before=6 views=3/10/4
+[00:00:16.000] PERF LIMIT step=3 n=100 crossed=0 ms=100 before=6 views=3/10/4
+[00:00:20.500] PERF GPU CHECK process=99
+[00:00:21.000] PERF LIMIT step=4 n=30 crossed=0 ms=12 before=6 views=3/10/4
+[00:00:22.500] PERF GPU CHECK process=6
+""", encoding='utf8')
+        with redirect_stdout(io.StringIO()):
+            bench.steps_table(self.root, dict(steps=[step]))
+        self.assertEqual((step['frames'], step['frame_ms'], step['gpu_process_ms']), (40, 11, 4))
+
+    def test_unrounded_direction(self):
+        table = self.table('ABBA', """[00:00:01.000] PERF LIMIT step=1 n=100 crossed=0 ms=10 before=3 views=100/10/10
+[00:00:16.000] PERF LIMIT step=1 n=100 crossed=0 ms=10 before=3 views=100/10.0001/10.0001
+[00:00:20.500] PERF LIMIT step=1 n=200 crossed=0 ms=10 before=3 views=200/10/10
+[00:00:31.000] PERF LIMIT step=1 n=100 crossed=0 ms=10 before=3 views=100/9/9
+[00:00:46.000] PERF LIMIT step=1 n=100 crossed=0 ms=10 before=3 views=100/10/10
+""")
+        for column in ('views wall ms', 'views CPU ms'):
+            self.assertIn(f'| Mode=B | {column} | 10.0 | 9.0 | 9.5 | 0.0 | -1.0 | -0.5 | unclear |', table)
+
     def test_pairs(self):
         log = '\n'.join(f'[00:00:{1+i*15:02}.000] PERF LIMIT step=1 n=1 crossed=0 ms=5 before=3 fence=2 views=1/{wall}/{cpu}'
                         for i, (wall, cpu) in enumerate([(10, 6), (13, 5), (9, 4), (10, 8)]))
