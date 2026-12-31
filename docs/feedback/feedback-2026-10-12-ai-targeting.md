@@ -26,9 +26,10 @@
 新增 `src/wasted_fire.h`（纯逻辑）+ `src/wastedfire.cpp`（接线），对外 `WastedFire(shooter,target)`：
 
 1. **确定的门**：目标是 UfoCarrier、`+0x380` 无 `0x800`、`+0xD85 == 0` → 谁都不打（不选为目标、扳机拿掉）。这与游戏自己的判定同一字段，不是猜。
-2. **按射手的反馈**：伤害钩子（`damagestats.cpp DamageHook`，原本只给统计页用，现在无论统计开关都喂这一份）把每次结算的「攻击者、目标、HP 是否下降」交给 `WastedFireHit`。同一射手对同一目标**连续 4 发命中都没掉血** → 这个射手对这个目标停火 6 s，到期再试（舱门可能开了、它可能走到了船底）；期间任何一发打疼立刻解除；超过 15 s 没再打中则重新计数。这覆盖舱门开着但站位打不到核心的射手，也适用于其它任何「打中不掉血」的情况，不按敌人种类写特例。
+2. **按射手的反馈**：伤害钩子（`damagestats.cpp DamageHook`，原本只给统计页用，现在无论统计开关都喂这一份）将有攻击者的结算按「攻击者、目标、HP 是否下降」交给 `WastedFireHit`。同一射手对同一目标**连续 4 发命中都没掉血** → 这个射手对这个目标停火 6 s，到期再试（舱门可能开了、它可能走到了船底）；期间任何一发打疼立刻解除；超过 15 s 没再打中则重新计数。这覆盖舱门开着但站位打不到核心的射手，也适用于其它任何「打中不掉血」的情况，不按敌人种类写特例。
 3. **接到所有 AI 选目标 / 开火处**：`npc_logic.h PickTarget` 加 `usable` 谓词；`npcai.cpp` 的步兵选目标、标记目标、`Veto`（含原版 AI 自己的目标）、炮手 `GunnerVisit` 与标记、`DriverPayloadAim`；`heli.cpp ForEachTarget`；`jet_combat.cpp VisitTarget`（地图集火的明确命令仍保留）；`ground.cpp Consider`。
-4. 日志：开始停火时一行 `WASTEDFIRE <射手>: 4 hits on <目标> hurt nothing: its fire at it held 6 s`；关舱的船第一次被跳过时一行 `WASTEDFIRE ship <p>: its hatch's damage window shut`。
+4. 游戏判定为友方且没有扣血的命中不计入停火反馈，包括敌军之间的误伤。只要扣血就照常解除该射手对该目标的停火。阵营未知、关系不可读、中立或敌对时保留原有判定。
+5. `WASTEDFIRE … hurt nothing` 日志按目标合并。同一目标每 3 秒最多一行，所有目标合计每秒最多 4 行。行尾列出攻击方和目标阵营、目标标志位、从上一条日志起该目标省略的停火次数。日志限流不影响停火或解除。
 
 ### 关于「金色飞船」是哪一种
 

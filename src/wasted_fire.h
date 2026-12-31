@@ -1,6 +1,6 @@
 // Shots that cannot hurt their target (the user, 2026-10-12: 「ai还会无脑攻击金色飞船浪费子弹，应该只有能打到弱点的时候才开火」;
 // docs/feedback/feedback-2026-10-12-ai-targeting.md). Pure logic, no game state: wastedfire.cpp feeds it every hit the damage
-// function settles (damagestats.cpp DamageHook) and the AI asks it before it picks a target or pulls a trigger;
+// function settles except friendly misses (damagestats.cpp DamageHook). The AI asks it before it fires;
 // tools/wasted_fire_check.cpp tests it offline.
 //
 // The game decides per hit whether it hurts: 0x547C30 asks the target's slot 16 about the hit and leaves its HP alone
@@ -123,5 +123,32 @@ inline bool Pass(Gate& g,const void* shooter,int kind,std::uint64_t ms,int* quie
     k->quiet=0;k->loggedAt=ms;k->logged=true;
     return true;
 }
+// Track only emitted holds. A burst of suppressed targets cannot evict
+// a recent line. The last four entries enforce the cap even across a
+// second boundary. The ring covers at least the whole hit memory.
+struct HeldGate {
+    static_assert(kKeys>=kPerSecond*(wastedfire::kForgetMs/1000+1));
+    struct Line { const void* target; std::uint64_t at; unsigned quiet; };
+    Line lines[kKeys]{};
+    int next=0;
+
+    bool Pass(const void* target,std::uint64_t ms,unsigned& quiet) noexcept {
+        const Line& fourth=lines[(next+kKeys-kPerSecond)%kKeys];
+        const bool full=fourth.target && ms-fourth.at<1000;
+        quiet=0;
+        for(int i=1;i<=kKeys;++i) {
+            Line& prev=lines[(next+kKeys-i)%kKeys];
+            if(!prev.target)break;
+            if(prev.target!=target)continue;
+            if(full || ms-prev.at<kEveryMs){++prev.quiet;return false;}
+            quiet=prev.quiet;
+            break;
+        }
+        if(full)return false;
+        lines[next]=Line{target,ms,0};
+        next=(next+1)%kKeys;
+        return true;
+    }
+};
 }  // namespace planlog
 }  // namespace crew

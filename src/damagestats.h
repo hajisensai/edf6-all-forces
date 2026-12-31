@@ -45,11 +45,12 @@ void DamageStatsWheel(int notches) noexcept;
 void DamageStatsPad(int tabStep,bool flipScope) noexcept;
 void DamageStatsShow(bool shown) noexcept;
 
-// wastedfire.cpp (wasted_fire.h): fire that cannot hurt its target. The damage hook reports every hit it settles with an
-// attacker (WastedFireHit: whether it took HP off); the AI asks WastedFire before it picks a target or fires. True when
+// wastedfire.cpp (wasted_fire.h): fire that cannot hurt its target. The damage hook excludes friendly hits that
+// did not take HP off. The AI asks WastedFire before it picks a target or fires. True when
 // the game is not letting the target be hurt at all (a teleportation ship with its hatch's damage window shut), or when
 // this shooter's last hits on it all hurt nothing (wasted_fire.h). Game thread.
-void WastedFireHit(const void* shooter,const void* target,bool hurt) noexcept;
+void WastedFireHit(const void* shooter,const void* target,bool hurt,
+                   std::int32_t shooterTeam=-1,std::int32_t targetTeam=-1,std::uint32_t flags=0) noexcept;
 bool WastedFire(const void* shooter,const void* target) noexcept;
 // The trigger's question (hit_predict.h): true unless a round fired now from `from` (null: the shooter's eye) at `speed`
 // m/s dropping `gravity` m/s^2 (0: a straight line) would be taken by the target when it gets there: shut now (also while

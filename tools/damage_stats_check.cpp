@@ -296,6 +296,18 @@ void GameFriend() {
     Check(!GameFriendlyFire(0,3,rel[0],7) && !GameFriendlyFire(0,5,rel[0],7),"on a neutral team (relation 0): not friendly fire");
     Check(!GameFriendlyFire(-1,2,rel[0],7) && !GameFriendlyFire(0,-1,rel[0],7),"no team on either side: no test, full damage");
     Check(!GameFriendlyFire(0,7,rel[0],7) && !GameFriendlyFire(0,2,nullptr,7),"a team past the table, an unread row: not friendly");
+
+    Check(StockSkipsFriend(1,1,rel[1],7,false),"enemy splash on another enemy: do not start a hold");
+    Check(StockSkipsFriend(0,2,rel[0],7,false),"allies on different teams still count as friends");
+    Check(!StockSkipsFriend(1,1,rel[1],7,true),"actual friendly damage still clears a hold");
+    Check(!StockSkipsFriend(0,1,rel[0],7,false) && !StockSkipsFriend(0,3,rel[0],7,false),
+          "hostile and neutral misses still give feedback");
+    Check(!StockSkipsFriend(-1,2,rel[0],7,false) && !StockSkipsFriend(0,-1,rel[0],7,false) &&
+          !StockSkipsFriend(1,1,nullptr,7,false),"unknown source, target or relation row: no filtering");
+    Check(!StockSkipsFriend(7,2,rel[0],7,false) && !StockSkipsFriend(0,7,rel[0],7,false),
+          "out-of-range teams cannot establish friendship");
+    rel[0][2]=2;
+    Check(!StockSkipsFriend(0,2,rel[0],7,false),"the current relation row wins after a team change");
 }
 
 // A neutral target (team -1, or relation 0: the 2026-11-30 log booked a team -1 soldier as friendly fire): its own group, no
