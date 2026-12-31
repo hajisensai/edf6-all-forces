@@ -1410,7 +1410,9 @@ def options(argv: list[str]) -> tuple[str, dict]:
             opts['difficulty'] = leg['difficulty']
         opts['ini'] += leg['ini']
     opts['legs'] = legs
-    if opts['dll'] == 'installed':
+    # Recovery only uses the originals saved alongside the lease. The
+    # build that placed the files can already have been moved or removed.
+    if opts['restore'] or opts['dll'] == 'installed':
         opts['dll'] = None
     elif opts['dll']:
         opts['dll'] = os.path.abspath(opts['dll'])
@@ -1551,14 +1553,7 @@ def rotation(out: str, run: dict, stops: dict[str, float]) -> int:
     if not os.path.isfile(log):
         return 1
     with open(log, encoding='utf-8', errors='replace') as rows:
-        text, code = step_ab_report.report(rows, stops, step_ab_report.pauses_of(run))
-    if run.get('error'):
-        text += f'the run failed: {run["error"]}\n'
-        code = code or 1
-    held = run.get('population')
-    if held and not held['held']:
-        text = f'本局判定作废，敌人数没保持住: mean {held["mean"]:.0f} of {held["want"]}\n\n' + text
-        code = 1
+        text, code = step_ab_report.report_run(rows, stops, run)
     if (run.get('busy') or {}).get('pauses'):
         text += '\n' + paused_text(run['busy'])
     with open(os.path.join(out, 'rotation.md'), 'w', encoding='utf-8') as f:

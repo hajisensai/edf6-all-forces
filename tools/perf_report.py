@@ -31,6 +31,7 @@ import struct
 import sys
 import time
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import perf_standard
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -1600,27 +1601,38 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     return text
 
 
+def _table_data(directory: str, filename: str) -> dict | None:
+    """An interrupted launch may have left a missing or partially written file."""
+    try:
+        with open(os.path.join(directory, filename), encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def ab_table(run_dirs: list[str]) -> str:
     rows = []
     modes = set()
+    unusable = []
     for d in run_dirs:
-        try:
-            with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
-                run = json.load(f)
-        except OSError:
-            run = {}
+        run = _table_data(d, 'run.json') or {}
         modes.add(run.get('d3dCalls', 0))
         turret = run.get('turret_sha256')
         turret = f'{turret[:8]} ({run.get("turret_source", "?")})' if turret else run.get('turret_source', '?')
+        name = os.path.basename(os.path.normpath(d))
         if 'cpu' not in run.get('windows', {}):
-            rows.append((run.get('variant', '?'), os.path.basename(d), {}, None, {}, turret))
+            rows.append((run.get('variant', '?'), name, {}, None, {}, turret))
             continue
+        if why := perf_standard.unfit(run):
+            unusable.append(f'- unusable: {name}: {why}')
+            name += ' (unusable)'
         cw = tuple(run['windows']['cpu'])
         fs = frame_summary(read_perf(os.path.join(d, 'vehiclecrew.log'), cw))
         cpu = read_cpu(os.path.join(d, 'cpu.txt')) if os.path.exists(os.path.join(d, 'cpu.txt')) else {}
         secs = sampled_s(run)
         objs = read_objects(os.path.join(d, 'vehiclecrew.log'), cw)
-        rows.append((run.get('variant', '?'), os.path.basename(d), fs, cpu.get('total', 0) / 10 / secs if cpu else None,
+        rows.append((run.get('variant', '?'), name, fs, cpu.get('total', 0) / 10 / secs if cpu else None,
                      objs, turret))
     out = ['| variant | run | mean ms | steps a frame | over 20 ms | over 33 ms | worst of 5 s (median) | process CPU '
            '(% of a core) | living objects | AutoTurret |', '|---|---|---|---|---|---|---|---|---|---|']
@@ -1635,6 +1647,8 @@ def ab_table(run_dirs: list[str]) -> str:
         spf = f'{fs["steps_per_frame"]:.2f}' if fs['steps_per_frame'] is not None else 'n/a (counted steps)'
         out.append(f'| {v} | {name} | {fs["mean_ms"]:.2f} | {spf} | {o20} | {fs["over33"]} | {fs["worst_median_ms"]:.1f} | '
                    f'{c or 0:.0f} | {objects_text(objs)} | {turret} |')
+    if unusable:
+        out.extend(['', *unusable])
     return '\n'.join(out) + '\n'
 
 
@@ -1712,36 +1726,82 @@ def flip_table(run_dirs: list[str], flip: list[str]) -> str:
     """summary.md's A/B of perfrun --flip (one launch, the variants' windows by turns): a row a scenario and column,
     A's and B's means over their windows (metrics.json) and B as a share of A. Windows of one launch, the same
     population, the halves interleaved: a change of the machine or the fight over the run falls on both."""
-    groups: dict[str, dict[str, list[dict]]] = {}
+    # Keep the round from the folder name even when a leg is missing.
+    # Pairing by position after filtering would shift every later pair.
+    groups = {}
+    occurrences = collections.Counter()
+    missing, left = [], []
+
+    def add(key, number, variant, metrics, why):
+        pair = groups.setdefault(key, {}).setdefault(number, {})
+        if variant in pair:
+            why = f'duplicate {variant} run folder'
+        pair[variant] = metrics, why
+
     for d in run_dirs:
-        try:
-            with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
-                run = json.load(f)
-            with open(os.path.join(d, 'metrics.json'), encoding='utf-8') as f:
-                m = json.load(f)
-        except (OSError, ValueError):
+        name = os.path.basename(os.path.normpath(d))
+        label = re.fullmatch(r'(.+)-([AB])(\d+)(?:-(\d+))?', name)
+        run = _table_data(d, 'run.json')
+        if not run:
+            missing.append((name, label))
             continue
-        if run.get('variant') in ('A', 'B'):
-            groups.setdefault(run.get('scenario', '?'), {}).setdefault(run['variant'], []).append(m)
+        variant = run.get('variant')
+        if variant not in ('A', 'B'):
+            continue
+        key = run.get('scenario', '?'), run.get('group') or 0
+        occurrences[key, variant] += 1
+        number = int(label[3]) if label else occurrences[key, variant]
+        metrics = _table_data(d, 'metrics.json')
+        problems = [perf_standard.unfit(run)]
+        if not metrics:
+            problems.append('no metrics')
+        if label and label[2] != variant:
+            problems.append('variant does not match the run folder')
+        add(key, number, variant, metrics, '; '.join(filter(None, problems)))
+
+    # A missing run.json has no group. leg_names appends -2, -3, ... for
+    # repeated occurrences of the same scenario, independently of the round.
+    for name, label in missing:
+        if label:
+            keys = sorted(key for key in groups if key[0].replace(':', '_') == label[1])
+            index = int(label[4] or 1) - 1
+            if 0 <= index < len(keys):
+                add(keys[index], int(label[3]), label[2], None, 'no run.json')
+                continue
+        left.append(f'- left out: 未知 {name}: no run.json')
     out = [f'## A/B in one launch (B: {"; ".join(flip)})', '',
            '| scenario | windows A / B | enemies A / B | ' + ' | '.join(c for c, _ in SCALING_COLUMNS) + ' |',
            '|' + '---|' * (3 + len(SCALING_COLUMNS))]
-    for scenario, by in groups.items():
-        a, b = by.get('A', []), by.get('B', [])
+    for (scenario, group), rounds in groups.items():
+        scenario = perf_standard.group_name(scenario, group)
+        included = []
+        for number, pair in sorted(rounds.items()):
+            reasons = [pair[v][1] if v in pair else f'no {v} run folder' for v in 'AB']
+            if any(reasons):
+                left.append(f"- left out: {scenario} pair {number}: " + '; '.join(filter(None, reasons)))
+                continue
+            included.append((pair['A'][0], pair['B'][0]))
 
-        def mean(ms: list[dict], get) -> float | None:
-            vs = [v for v in (get(m) for m in ms) if v is not None]
-            return statistics.mean(vs) if vs else None
-        enemies = [mean(ms, lambda m: ((m.get('objects') or {}).get('enemies') or [None])[0]) for ms in (a, b)]
+        def means(get):
+            # Optional counters must also come from the same rounds.
+            values = [(get(a), get(b)) for a, b in included]
+            both = [(x, y) for x, y in values if x is not None and y is not None]
+            if not both:
+                return None, None
+            return tuple(statistics.mean(side) for side in zip(*both))
+
+        enemies = means(lambda m: ((m.get('objects') or {}).get('enemies') or [None])[0])
         cells = []
         for _, get in SCALING_COLUMNS:
-            va, vb = mean(a, get), mean(b, get)
+            va, vb = means(get)
             if va is None or vb is None:
                 cells.append('')
             else:
                 cells.append(f'{va:.2f} / {vb:.2f}' + (f' ({vb / va * 100:.0f}%)' if va else ''))
-        pop = ' / '.join('' if e is None else f'{e:.0f}' for e in enemies)
-        out.append(f'| {scenario} | {len(a)} / {len(b)} | {pop} | ' + ' | '.join(cells) + ' |')
+        pop = ' / '.join('' if e is None else f'{e:.0f}' for e in enemies) if included else ''
+        out.append(f'| {scenario} | {len(included)} / {len(included)} | {pop} | ' + ' | '.join(cells) + ' |')
+    if left:
+        out.extend(['', *left])
     return '\n'.join(out) + '\n'
 
 
