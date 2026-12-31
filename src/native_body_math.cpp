@@ -1024,7 +1024,10 @@ unsigned InstallSceneOcclusion() noexcept {
     const char* const failure=!query ? "query" : !cameras ? "camera properties" :
                               !billboard ? "billboard draw" : InstallSceneViews();
     if(failure)Log("SceneOcclusion disabled: %s",failure);
-    else sceneReady.store(true,std::memory_order_release);
+    else {
+        sceneReady.store(true,std::memory_order_release);
+        Log("SceneOcclusion ready");
+    }
     return query+cameras+billboard+(failure==nullptr);
 }
 

@@ -77,6 +77,8 @@ int wmain(int argc,wchar_t** argv) {
     Has(log,measuring ? "STEPAB installed" : "STEPAB off");
     Has(log,"UNITSTEP installed");
     Has(log,"WHEELPROBE installed");
+    Has(log,"SceneOcclusion ready");
+    HasNot(log,"SceneOcclusion disabled");
     HasNot(log,"UNITSTEP off");   // its seats register at the first mission, with the gunners' inputs (npcai.cpp EnsureInputs)
     Has(log,"SOUNDASYNC installed: 48 sites, 3 entries");
     // The whole step's two ends and the sleep are the plugin's, whoever chained over them.
