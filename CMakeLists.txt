@@ -276,7 +276,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/runeblade_melee.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/weapon_equip.cpp src/mission_armor_floor.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp src/render_arrays.cpp)
 # The measurement probes (src/perf_probe.h: frame anchor, SLOW FRAME, the frame split, Present, the online channels).
-target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/nan_watch.cpp src/cling_hit.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/perf_standard.cpp src/nan_watch.cpp src/cling_hit.cpp)
 target_compile_definitions(EDF6VehicleCrew PRIVATE EDF_RENDER_COVERAGE=1)
 target_sources(EDF6VehicleCrew PRIVATE src/render_coverage.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_rate.cpp src/frame_rate_view.cpp src/frame_rate_objects.cpp src/frame_rate_tick_pose.cpp src/render_record.cpp src/swap_flip.cpp)
@@ -2268,6 +2268,8 @@ add_test(NAME d3d_calls_collect COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_
 set_tests_properties(perfrun d3d_calls_collect PROPERTIES TIMEOUT 170)
 add_test(NAME d3d_calls_report COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/d3d_calls_report_test.py")
 set_tests_properties(d3d_calls_report PROPERTIES TIMEOUT 170)
+add_test(NAME perf_standard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/perf_standard_test.py")
+add_test(NAME busy_gate COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/busy_gate_test.py")
 add_test(NAME test_domains COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_domains_test.py")
 add_test(NAME testpool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/testpool_test.py")
 # pylib/srcscan.py: the source guards' one C++ reader (comments, literals, definitions, calls), on synthetic sources.
@@ -2568,6 +2570,14 @@ add_test(NAME npc_gunners_online COMMAND npc_gunners_online_test)
 add_executable(rip_sampler EXCLUDE_FROM_ALL tools/rip_sampler.cpp)
 target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
+# perf_ruler: the ruler's standard state on this machine and a stand-in for the game (tools/perf_ruler.cpp; read by
+# tools/perf_standard.py); never shipped: cmake --build build --target perf_ruler
+add_executable(perf_ruler EXCLUDE_FROM_ALL tools/perf_ruler.cpp src/perf_standard.cpp)
+target_include_directories(perf_ruler PRIVATE src)
+target_link_libraries(perf_ruler PRIVATE edf6common)
+set_target_properties(perf_ruler PROPERTIES CXX_STANDARD 20)   # std::atomic wait, the stand-in's two threads
+target_compile_options(perf_ruler PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks perf_ruler)   # built in CI so it keeps compiling; never run there
 
 # Optional companion of the locally built land battleship mission.
 add_library(EDF6LandBattleship MODULE native/land_battleship.cpp)

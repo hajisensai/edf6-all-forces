@@ -64,7 +64,7 @@ std::uint64_t CpuOf(HANDLE t) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 5) { std::fprintf(stderr, "usage: rip_sampler <pid> <seconds> <interval_ms> <out>\n"); return 2; }
+    if (argc < 5) { std::fprintf(stderr, "usage: rip_sampler <pid> <seconds> <interval_ms> <out> [stop_file]\n"); return 2; }
     const DWORD pid = std::strtoul(argv[1], nullptr, 10);
     const DWORD seconds = std::strtoul(argv[2], nullptr, 10);
     const DWORD interval = std::strtoul(argv[3], nullptr, 10);
@@ -82,11 +82,14 @@ int main(int argc, char** argv) {
 
     std::map<DWORD, std::pair<HANDLE, std::uint64_t>> threads;
     timeBeginPeriod(1);
-    const ULONGLONG stop = GetTickCount64() + seconds * 1000ull;
+    const ULONGLONG start = GetTickCount64();
+    const ULONGLONG stop = start + seconds * 1000ull;
     ULONGLONG nextEnum = 0, nextMem = 0;
     unsigned long samples = 0;
     while (GetTickCount64() < stop) {
         const ULONGLONG now = GetTickCount64();
+        // the caller ends the window early (tools/perfrun.py: the machine got too busy), its totals still written
+        if (argc > 5 && GetFileAttributesA(argv[5]) != INVALID_FILE_ATTRIBUTES) break;
         if (now >= nextEnum) {
             nextEnum = now + 1000;
             HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -134,6 +137,7 @@ int main(int argc, char** argv) {
         }
         Sleep(interval);
     }
+    const ULONGLONG ran = GetTickCount64() - start;
     timeEndPeriod(1);
     std::uint64_t total = 0;
     for (auto& [tid, th] : threads) {
@@ -145,7 +149,7 @@ int main(int argc, char** argv) {
     for (auto& [tid, th] : threads) CloseHandle(th.first);
     SymCleanup(proc);
     CloseHandle(proc);
-    std::fprintf(stderr, "samples %lu\n", samples);
+    std::fprintf(stderr, "ran %llu ms\nsamples %lu\n", ran, samples);
     std::fclose(out);
     return 0;
 }

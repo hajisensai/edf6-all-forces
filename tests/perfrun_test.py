@@ -35,6 +35,7 @@ import tempfile
 import time
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import busy_gate  # noqa: E402
 import gen  # noqa: E402
 import perf_report  # noqa: E402
 import perfrun  # noqa: E402
@@ -870,7 +871,7 @@ def one_run_mission_ready() -> None:
         def ready(*args):
             events.append('mission running')
 
-        def sampled(out, warm, cpu, stacks, interval, marks, pm):
+        def sampled(out, warm, cpu, stacks, interval, marks, pm, **_):
             events.append('warm-up')
             marks['windows'] = {'cpu': [1, 2]}
 
@@ -1627,7 +1628,7 @@ def legs_run() -> None:
                 auto.append(f'[ 1.0 s] NEXT {n} entered: the mission runs (row {row}, difficulty {d}, mode {mode}, '
                             f'content id {content})')
 
-        def fake_sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon=None):
+        def fake_sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon=None, **_):
             calls.append(('sample', os.path.basename(out), warm))
             now = time.time()
             n = 0 if enter[0] == 'ended' else enemies['range']
@@ -1789,7 +1790,6 @@ def contention_run() -> None:
     check(perfrun.contention(m, 1500.0) is None, 'the game itself on 15 cores: not contended')
     check(perfrun.contention({'machine': {'cores': 16, 'busy_cores': 8.0}}, 100.0) is None, 'cores to spare: not')
     check(perfrun.contention({}, 100.0) is None, 'no machine numbers: not known, not flagged')
-    check(perfrun.wait_quiet(limit=0) < 1.0, 'wait_quiet: no wait past its limit')
     t = perfrun.machine_times()
     check(t is None or (t[1] >= t[0] >= 0), 'machine_times: busy within all')
 
@@ -1836,7 +1836,7 @@ def flip_run() -> None:
             running.clear()
             return 0
 
-        def fake_sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon=None):
+        def fake_sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon=None, **_):
             calls.append(('sample', os.path.basename(out), warm, cpu_s, stacks_s))
             marks['pid'] = 1
             marks['windows'] = {'cpu': [time.time() - cpu_s, time.time()]}
@@ -2016,6 +2016,7 @@ def loadtime_rows() -> None:
         check(rc == 0 and 'none.log: no LOADTIME rows' in out.getvalue(), 'perf_report --loadtime prints each log')
 
 
+busy_gate.probe_of = lambda *_: busy_gate.Load   # this machine's own load is not these tests' (tests/busy_gate_test.py)
 scenario_files()
 log_turnover()
 both_plugins()
