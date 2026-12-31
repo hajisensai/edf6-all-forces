@@ -11,6 +11,7 @@
 #pragma once
 #include "edf/layout.h"
 #include "edf/npc_grid.h"
+#include "edf/walk_trail.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -29,19 +30,34 @@ constexpr std::int32_t kEnemyRelation=2,kMaxTeam=64;
 
 struct Point { const void* object; std::int32_t team; float aim[3]; };
 
+// The registry's nodes with their targets and objects as the last walk met them (edf/walk_trail.h): one for all of the
+// game thread's walks, which follow the same list.
+using Trail=edf::WalkTrail<3>;
+// What the walks below read of the element some way on: the node, the target's bytes, the object's death and side.
+inline void FetchAhead(const Trail& trail,std::uint64_t n) noexcept {
+    trail.Ahead(static_cast<std::size_t>(n),[](const Trail::Row& row) noexcept {
+        edf::Fetch(row.link[0]);
+        edf::Fetch(row.link[1]);edf::Fetch(row.link[1],kTargetLockable);
+        edf::Fetch(row.link[2],edf::kDead);edf::Fetch(row.link[2],edf::kTeam);
+    });
+}
+
 // f(object, team, aim) for each valid, lockable lock point on the circular list at `head` whose object is alive, is not
 // `self`, and whose team is in the table and, with a `relation` (the side's row of the team table), an enemy of the
 // side (null: any team), its aim finite; in list order. At most `nodes` nodes: the registry's own count (its +0x10), so
 // a list that does not close on its head still ends. The returned count includes the node where the visitor sets *stop.
+// `trail`: the game thread's walks only.
 template<class F> inline std::uint64_t WalkTeams(const unsigned char* head,const std::int32_t* relation,const void* self,F&& f,
-                                                 std::uint64_t nodes=~0ull,const bool* stop=nullptr) noexcept {
+                                                 std::uint64_t nodes=~0ull,const bool* stop=nullptr,Trail* trail=nullptr) noexcept {
     using edf::At;
     std::uint64_t n=0;
     for(auto node=At<const unsigned char*>(head,0);node!=head && n<nodes;node=At<const unsigned char*>(node,0),++n) {
+        if(trail)FetchAhead(*trail,n);
         const auto target=At<const unsigned char*>(node,kNodeTarget);
-        if(!target || target[0]!=0 || !target[kTargetValid] || !target[kTargetLockable])continue;
-        const auto object=At<const unsigned char*>(target,kTargetObject);
-        if(!object || object==self || object[edf::kDead])continue;
+        const auto object=target && target[0]==0 ? At<const unsigned char*>(target,kTargetObject) : nullptr;
+        if(trail)trail->Met(static_cast<std::size_t>(n),{{node,target,object}});
+        if(!object || !target[kTargetValid] || !target[kTargetLockable])continue;
+        if(object==self || object[edf::kDead])continue;
         const auto other=At<std::int32_t>(object,edf::kTeam);
         if(other<0 || other>=kMaxTeam || (relation && relation[other]!=kEnemyRelation))continue;
         const float* a=reinterpret_cast<const float*>(target+kTargetAim);
@@ -60,11 +76,11 @@ template<class F> inline std::uint64_t Walk(const unsigned char* head,const std:
 // The walk with no `self`, copied: what every seat of the side starts from this frame (with no `relation`: every
 // team's points). Returns the nodes walked.
 inline std::uint64_t Collect(const unsigned char* head,const std::int32_t* relation,std::vector<Point>& out,
-                             std::uint64_t nodes=~0ull) {
+                             std::uint64_t nodes=~0ull,Trail* trail=nullptr) {
     out.clear();
     return WalkTeams(head,relation,nullptr,[&](const void* object,std::int32_t team,const float* aim) {
         Point p{object,team,{}};std::memcpy(p.aim,aim,12);out.push_back(p);
-    },nodes);
+    },nodes,nullptr,trail);
 }
 
 // The copy as `self`'s walk would give it: without `self`, and without one that has died since the copy was taken.

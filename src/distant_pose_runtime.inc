@@ -291,7 +291,7 @@ bool Submit(unsigned char* skeleton,const unsigned char* records,const float* po
     const float* shown=nullptr;
     __try {
         auto& cache=*registry;
-        if(uploading.load(std::memory_order_acquire) || !active.load(std::memory_order_relaxed))return false;
+        if(uploading.load(std::memory_order_acquire) || !active.load(std::memory_order_relaxed))__leave;   // shown stays null: refused below
         Row* const set=cache.Bucket(skeleton);
         ++cache.stats.draws;
         for(unsigned i=0;i<kWays;++i) {

@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <intrin.h>
 #include <vector>
 
 namespace npc::grid {
@@ -142,6 +143,20 @@ public:
                 return;
             }
         }
+        // The cells give their points out of order: a bit for each one kept, read back from the lowest. Nothing is sorted.
+        if(count<=kMarked) {
+            std::uint64_t marks[kMarked/64]{};   // on the stack: the soldiers' workers ask at the same time
+            int found=0;
+            Around(c,r,[&](int i){ if(keep(i)){marks[i>>6]|=1ull<<(i&63);++found;} });
+            found=(std::min)(found,most);
+            for(int word=0;found>0;++word)
+                for(std::uint64_t left=marks[word];left && found>0;left&=left-1,--found) {
+                    unsigned long bit=0;
+                    _BitScanForward64(&bit,left);
+                    out.push_back(word*64+static_cast<int>(bit));
+                }
+            return;
+        }
         Around(c,r,[&](int i){ if(keep(i))out.push_back(i); });
         if(out.size()>static_cast<std::size_t>(most)) {
             std::nth_element(out.begin(),out.begin()+most,out.end());
@@ -222,6 +237,7 @@ public:
     static bool Regular(float x,float z) noexcept { return std::fabs(x)<=kFar && std::fabs(z)<=kFar; }   // NaN: false
 
 private:
+    static constexpr int kMarked=8192;   // points FirstAround orders by marks (1 KB); a larger side is sorted
     int count=0,nx=0,nz=0;
     float minX=0.0f,minZ=0.0f,cell=16.0f,inv=1.0f/16.0f,scanRadius=0.0f;
     int oddCount=0;

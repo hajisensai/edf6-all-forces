@@ -146,9 +146,9 @@ void Received(unsigned char* v,const void* block,std::size_t size) noexcept {
         AcquireSRWLockExclusive(&lock);
         __try {
             Seen* const s=Take(v);
-            if(!s || s->spec!=w.spec)return;
+            if(!s || s->spec!=w.spec)__leave;
             auto* const gate=gates.For({s->ref.obj,s->ref.ctrl,0},&Live);
-            if(!gate || !gate->Admit(w.head,true,false,-1))return;
+            if(!gate || !gate->Admit(w.head,true,false,-1))__leave;
             const ULONGLONG now=GameMs();
             s->st=vshield::FromWire(w.shield,w.quietMs,now);
             s->stepAt=now;

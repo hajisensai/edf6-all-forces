@@ -302,7 +302,7 @@ bool Cancel(const NativeLease& lease,unsigned ordinal,Gun& gun) noexcept {
     if(!Readable(current.object+0x38,4,true) || !Readable(battery+0x2C0,0x2C,true))return false;
     bool pinned=false,done=false;
     __try {
-        pinned=Pin(current);if(!pinned)return false;
+        pinned=Pin(current);if(!pinned)__leave;
         // -1 is the constructor's unscheduled state; this adapter only starts an
         // idle gun and owns the delay it scheduled. Native Stop clears pending,
         // charge/fire, effects and firing SE. Cached persistent beam deletion is
@@ -366,12 +366,12 @@ bool ExecuteWalkingGun(const NativeLease& lease,unsigned ordinal,std::uint64_t s
         for(float value:point)if(!std::isfinite(value))return false;
         const Ref pinnedRoot=root->ref;bool rootPinned=false,gunPinned=false;
         __try {
-            rootPinned=Pin(pinnedRoot);if(!rootPinned)return false;
-            gunPinned=Pin(ref);if(!gunPinned)return false;
-            Ref current{};if(!Resolve(lease,ordinal,&current) || current.object!=ref.object || current.control!=ref.control || Busy(ref) || Active(ref))return false;
+            rootPinned=Pin(pinnedRoot);if(!rootPinned)__leave;
+            gunPinned=Pin(ref);if(!gunPinned)__leave;
+            Ref current{};if(!Resolve(lease,ordinal,&current) || current.object!=ref.object || current.control!=ref.control || Busy(ref) || Active(ref))__leave;
             std::memcpy(gun.point,point,sizeof(point));gun.seed=seed;gun.owned=true;gun.inFlight=true;
             if(!SetSeed(lease,seed) || !Resolve(lease,ordinal,&current) || current.object!=ref.object || current.control!=ref.control ||
-               !EnemyControlTargetActive(root->ref.object)){gun.owned=false;return false;}
+               !EnemyControlTargetActive(root->ref.object)){gun.owned=false;__leave;}
             // The native gun's own aiming random stream is separate from root
             // +3E8. A semantic accepted seed therefore also enters this stream.
             Put<std::uint64_t>(ref.object,0x80,seed);
@@ -400,22 +400,23 @@ bool RestoreWalkingGunControl(const NativeLease& lease) noexcept {
         auto* root=Find(Reference(lease));if(!root)return true;
         if(root->restoring)return false;
         for(const auto& gun:root->guns)if(gun.inFlight)return false;
-        const Ref pinnedRoot=root->ref;bool pinned=false;
+        const Ref pinnedRoot=root->ref;bool pinned=false,done=false;
         __try {
             root->restoring=true;
-            if(!Readable(pinnedRoot.control,16))return false;
+            if(!Readable(pinnedRoot.control,16))__leave;
             if(At<LONG>(pinnedRoot.control,8)>0) {
-                if(!Current(pinnedRoot,false) || !Pin(pinnedRoot))return false;
+                if(!Current(pinnedRoot,false) || !Pin(pinnedRoot))__leave;
                 pinned=true;
             }
             for(unsigned i=0;i<kMaxGuns;++i) {
                 auto& gun=root->guns[i];
-                if(!Cancel(lease,i,gun) || !Release(gun.ref))return false;
+                if(!Cancel(lease,i,gun) || !Release(gun.ref))__leave;
                 gun={};
             }
-            if(!Release(root->ref))return false;
-            *root={};return true;
+            if(!Release(root->ref))__leave;
+            *root={};done=true;
         } __finally {root->restoring=false;if(pinned)Unpin(pinnedRoot);}
+        return done;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool WalkingGunAimPoint(const void* control,float out[3]) noexcept {
@@ -552,20 +553,20 @@ bool ApplyWalkingGunAcceptedControl(const NativeLease& lease,unsigned ordinal,un
         if(gun.inFlight)return false;
         const Ref pinnedRoot=root->ref;bool rootPinned=false,gunPinned=false,result=false;
         __try {
-            rootPinned=Pin(pinnedRoot);if(!rootPinned)return false;
-            gunPinned=Pin(ref);if(!gunPinned)return false;
+            rootPinned=Pin(pinnedRoot);if(!rootPinned)__leave;
+            gunPinned=Pin(ref);if(!gunPinned)__leave;
             gun.inFlight=true;
             // Authority has already admitted this transition. A guest's delayed
             // visual battery state cannot veto it or schedule a second emitter.
             // Native cancellation removes that older local charge/burst first.
             gun.owned=true;
-            if(!Cancel(lease,ordinal,gun)){root->faulted=true;return false;}
+            if(!Cancel(lease,ordinal,gun)){root->faulted=true;__leave;}
             if(phase==1){gun.owned=false;result=true;}
             else {
-                if(!Readable(ref.object,0x90,true) || !SetSeed(lease,seed))return false;
+                if(!Readable(ref.object,0x90,true) || !SetSeed(lease,seed))__leave;
                 Ref still{};
                 if(!Resolve(lease,ordinal,&still) || still.object!=ref.object || still.control!=ref.control ||
-                   !EnemyControlTargetActive(root->ref.object)){root->faulted=true;return false;}
+                   !EnemyControlTargetActive(root->ref.object)){root->faulted=true;__leave;}
                 std::memcpy(gun.point,point,sizeof(gun.point));gun.inFlight=true;
                 Put<std::uint64_t>(ref.object,0x80,seed);
                 reinterpret_cast<StartFn>(image+kStart)(ref.object);

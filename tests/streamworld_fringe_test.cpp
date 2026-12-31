@@ -385,9 +385,67 @@ void BoundaryBlasts() {
               "both halves keep the same event, without stacking the crater");
     }
 }
+// The cut kept at each height sample against every event of the ledger, bit for bit: bowls, openings, banks and
+// repeated breaches, wider than a subcell or not, over block seams and out of the host's order.
+double EveryEvent(const sw::Edits& edits,double x,double z) {
+    std::int64_t sum=0,mouth=0;double bank=0;
+    for(const auto& kv:edits.All()) {
+        const auto& e=kv.second;
+        const double dx=x-e.x,dz=z-e.z,t=std::sqrt(dx*dx+dz*dz)/e.radius;
+        if(!(t<1.))continue;
+        const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+        if(e.shape&sw::kRidge){bank=(std::max)(bank,sw::RidgeHeight(d));continue;}
+        const auto q=static_cast<std::int64_t>(std::llround(d*65536.));
+        if(e.shape&sw::kReuse)mouth=(std::max)(mouth,q);else sum+=q;
+    }
+    const auto cut=sum+mouth;
+    return !cut && bank>0 ? -bank : static_cast<double>(cut)/65536.;
+}
+void KeptSamples() {
+    std::uint32_t state=0x12345678u;
+    const auto random=[&](double low,double high){state^=state<<13;state^=state>>17;state^=state<<5;return low+(high-low)*(state/4294967296.);};
+    std::vector<sw::Event> events;
+    constexpr std::uint8_t shapes[]={0,0,0,sw::kOpening,sw::kRidge,sw::kOpening|sw::kReuse};
+    for(std::uint32_t n=1;n<=300;++n) {
+        const double radius=n%37==0 ? random(64.5,180.) : n%11==0 ? 64. : random(1.5,24.);
+        sw::Event e{n,shapes[n%6],random(-90.,90.),random(-80.,100.),radius,random(.1,radius*.4)};
+        if(n%5==0){e.x=std::floor(e.x/4.)*4.;e.z=std::floor(e.z/64.)*64.;}   // centres on the samples and the seams
+        events.push_back(e);
+    }
+    for(std::size_t n=0;n+3<events.size();n+=4)std::swap(events[n],events[n+3]);
+    sw::Edits edits;
+    sw::GroundState before;std::vector<double> shown,grid;
+    for(std::size_t n=0;n<events.size();++n) {
+        if(n==150){before=edits;before.BlockDepths({-1,-1},shown);}
+        Check(edits.Apply(events[n]),"every event applies once");
+    }
+    before.BlockDepths({-1,-1},grid);
+    Check(grid==shown,"a reader's view keeps the samples it was given");
+    unsigned dug=0;
+    for(const sw::BlockKey key:{sw::BlockKey{-1,-1},{0,-1},{-1,0},{0,0}}) {
+        edits.BlockDepths(key,grid);
+        const double ox=sw::BlockOriginX(key),oz=sw::BlockOriginZ(key);
+        for(int j=-1;j<=sw::kSamples;++j)for(int i=-1;i<=sw::kSamples;++i) {
+            const double x=ox+i*sw::kCell,z=oz+j*sw::kCell,want=EveryEvent(edits,x,z);
+            const double kept=grid[static_cast<std::size_t>(j+1)*(sw::kSamples+2)+(i+1)];
+            if(edits.Dig(x,z)!=want || kept!=want)Check(false,"kept sample against the ledger");
+            dug+=want!=0.;
+        }
+    }
+    Check(dug>1000,"the ground was dug");
+    for(int n=0;n<4000;++n) {
+        const double x=random(-260.,260.),z=random(-260.,260.);
+        if(edits.Dig(x,z)!=EveryEvent(edits,x,z))Check(false,"between the samples: the events themselves");
+    }
+    const auto native=std::make_shared<fg::Landscape>(City());
+    edits.SetBase(native);
+    Check(native->Native(0,0) && edits.Dig(0,0)==0. && edits.Dig(1.5,0)==0.,"the original map's own ground keeps its craters");
+    edits.Clear();
+    Check(edits.Dig(0,0)==0. && edits.Dig(-4,8)==0.,"cleared with the ledger");
+}
 }
 int main() {
-    Inputs();Rim();Buildings();Seams();EditsAndUploads();Biomes();Geographical();BoundaryBlasts();
+    Inputs();Rim();Buildings();Seams();EditsAndUploads();KeptSamples();Biomes();Geographical();BoundaryBlasts();
     std::printf("streaming outskirts: %u checks passed\n",checks);
     return 0;
 }

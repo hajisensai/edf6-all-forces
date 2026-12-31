@@ -290,7 +290,7 @@ void* InvokeUnit(void* manager,const float* matrix,void* factory,void* descripto
         if(sample->expected)for(unsigned i=0;i<6;++i)Put<std::uint32_t>(actual,actualOffsets[i],sample->expected->actual[i]);
         for(unsigned i=0;i<6;++i)sample->actual[i]=At<std::uint32_t>(actual,actualOffsets[i]);
         float speed=0,power=0;std::memcpy(&speed,sample->actual+1,4);std::memcpy(&power,sample->actual+3,4);
-        if(!std::isfinite(speed) || !std::isfinite(power)){Fault(stream);return nullptr;}
+        if(!std::isfinite(speed) || !std::isfinite(power)){Fault(stream);__leave;}
         result=InvokeOriginalNativeUnitFactory(manager,matrix,factory,input);
         sample->created=result!=nullptr;
         if(sample->created && sample->captured && !stream->offline) {
@@ -339,7 +339,7 @@ void __fastcall Shot(void* holder,const float* matrix,std::uint64_t* seed) {
         if(!Strong(root)){stream->faulted=true;return;}
         bool held=false,entered=false;
         __try {
-            held=Strong(part);if(!held){stream->faulted=true;return;}
+            held=Strong(part);if(!held){stream->faulted=true;__leave;}
             ++stream->nativeInFlight;entered=true;
             const auto before=At<std::uint32_t>(holder,0x34);
             SampleScope scope=Scope(stream,holder);scope.manual=DeiroiGunManual(lease,key);scope.captured=&event;
@@ -436,9 +436,9 @@ void __fastcall MainTransition(void* machine,const void* callback,void* data) {
         if(Current(stream->root) && (!stream->authority || stream->quiescing || stream->faulted))return;
         ++stream->nativeInFlight;
         __try {Fn<MainSetFn>(0x3211C0)(machine,callback,data);
-        if(!stream->authority || stream->offline || !Current(stream->root) || stream->faulted)return;
+        if(!stream->authority || stream->offline || !Current(stream->root) || stream->faulted)__leave;
         const unsigned phase=callback==image+0x31CB60 ? 6u : callback==image+0x31CDB0 ? 7u : 0u;
-        if(!phase){stream->faulted=true;return;}
+        if(!phase){stream->faulted=true;__leave;}
         deiroi_wire::Event event{};event.kind=deiroi_wire::Kind::control;event.key=key;event.phase=static_cast<unsigned char>(phase);
         event.seed=At<std::uint64_t>(actor,0x3E8);Push(*stream,event);
         } __finally {--stream->nativeInFlight;}
@@ -750,7 +750,7 @@ bool QuiesceDeiroiAcceptedActions(const NativeLease& lease) noexcept {
     __try {
         auto* stream=Find(lease);if(!stream)return true;
         stream->quiescing=true;if(stream->nativeInFlight || DeiroiNativeTransitionActive(lease))return false;
-        ++stream->nativeInFlight;
+        bool done=false;++stream->nativeInFlight;
         __try {
         using SetFn=void(__fastcall*)(void*,const Desc*,void*);
         using IsFn=bool(__fastcall*)(void*,const Desc*);
@@ -758,24 +758,25 @@ bool QuiesceDeiroiAcceptedActions(const NativeLease& lease) noexcept {
         for(auto& part:stream->parts)if(part.strong && Current(part.ref)) {
             if((part.key>>16)==32) {
                 void* actor=nullptr;void* holder=nullptr;
-                if(!ResolveDeiroiControlledHolderKey(lease,part.key,&actor,&holder) || actor!=part.ref.object || holder!=part.holder)return false;
+                if(!ResolveDeiroiControlledHolderKey(lease,part.key,&actor,&holder) || actor!=part.ref.object || holder!=part.holder)__leave;
                 auto* machine=static_cast<unsigned char*>(holder)-0x50;
                 if(At<const void*>(machine,0x18)==image+0x31CB60) {
                     Fn<MainSetFn>(0x3211C0)(machine,image+0x31CDB0,nullptr);
                     if(stream->authority && !stream->offline && !stream->faulted) {
                         deiroi_wire::Event event{};event.kind=deiroi_wire::Kind::control;event.key=part.key;event.phase=7;
-                        event.seed=At<std::uint64_t>(actor,0x3E8);if(!Push(*stream,event))return false;
+                        event.seed=At<std::uint64_t>(actor,0x3E8);if(!Push(*stream,event))__leave;
                     }
                 }
                 continue;
             }
-            void* actual=nullptr;if(!ResolveDeiroiRetainedGunKey(lease,part.key,&actual) || actual!=part.ref.object)return false;
+            void* actual=nullptr;if(!ResolveDeiroiRetainedGunKey(lease,part.key,&actual) || actual!=part.ref.object)__leave;
             bool running=false;
             for(unsigned callback:active){Desc state{image+callback};running=running || Fn<IsFn>(0x32A890)(part.ref.object+kMachine,&state);}
             if(running){Desc idle{image+0x32D0C0};Fn<SetFn>(0x32C310)(part.ref.object+kMachine,&idle,nullptr);}
         }
-        return ReleaseTargets(*stream);
+        done=ReleaseTargets(*stream);
         } __finally {--stream->nativeInFlight;}
+        return done;
     } __except(EXCEPTION_EXECUTE_HANDLER) {if(auto* stream=Find(lease))stream->faulted=true;return false;}
 }
 bool DeiroiAcceptedQuiescing(const void* root) noexcept {

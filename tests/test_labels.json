@@ -14141,6 +14141,21 @@
    ],
    "scripts": []
   },
+  "vm_prune": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/vm_prune_test.py"
+   ]
+  },
   "voxel_bake": {
    "labels": [
     "autoturret-tools",
