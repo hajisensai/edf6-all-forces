@@ -584,11 +584,53 @@ int main() {
         from=object_net::fakeSends;
         check(NpcPayloadSelect(v,0,400,true)==weapons[0][1],"the NPC picks the AA store against an aircraft");
         check(seat_net::LastPick(from,&sent) && sent.holder==1 && (sent.flags&seat_net::kNpc),"...and sends it, flagged as an NPC's");
+        // A fresh room has no copy of the old send. Do not suppress its first
+        // publication because the same vehicle reused its AA choice.
+        from=object_net::fakeSends;
+        ++plugin_net::fakeRoomGeneration;now+=16;
+        check(NpcPayloadSelect(v,0,400,true)==weapons[0][1] && seat_net::LastPick(from,&sent),
+              "same holder republished immediately to the new room");
         ResetPayload();authority=false;   // the copy: this machine does not run that NPC
         sent.head.sender=0x99;object_net::fakeHandler(v,&sent,sizeof(sent));
         for(int i=0;i<3;++i)weapons[0][i][kWeaponTrigger]=0;
         now+=16;PayloadFrame(v);PullHook(holders0[0]);
         check(weapons[0][1][kWeaponTrigger]==1 && !weapons[0][0][kWeaponTrigger],"the host's NPC pick: the copy's pull lands on the store");
+        // Keep the same vehicle and rider throughout. No expiry timer
+        // should have to elapse before the new authority owns the seat.
+        auto stockPull=[&](const char* why) {
+            weapons[0][0][kWeaponTrigger]=weapons[0][1][kWeaponTrigger]=0;
+            PullHook(holders0[0]);
+            check(weapons[0][0][kWeaponTrigger] && !weapons[0][1][kWeaponTrigger],why);
+            weapons[0][0][kWeaponTrigger]=0;
+        };
+        const Pick formerHost=sent;
+        authority=true;now+=16;PayloadFrame(v);
+        object_net::fakeHandler(v,&formerHost,sizeof(formerHost));
+        stockPull("promoted NPC owner ignores late remote pick");
+        authority=false;now+=16;PayloadFrame(v);
+        stockPull("demotion cannot revive a choice from before the takeover");
+        object_net::fakeHandler(v,&formerHost,sizeof(formerHost));
+        now+=16;PayloadFrame(v);
+        stockPull("duplicate former-host pick stays rejected across same-room takeover");
+        ++sent.head.sequence;
+        object_net::fakeHandler(v,&sent,sizeof(sent));now+=16;PayloadFrame(v);PullHook(holders0[0]);
+        check(weapons[0][1][kWeaponTrigger] && !weapons[0][0][kWeaponTrigger],"a fresh authority update still applies");
+        object_net::fakeController=37;
+        stockPull("foreign controller change rejects the cached redirect before the next frame");
+        now+=16;PayloadFrame(v);stockPull("another remote rider does not inherit the old pick");
+        ++sent.head.sequence;object_net::fakeHandler(v,&sent,sizeof(sent));
+        now+=16;PayloadFrame(v);stockPull("late former-controller pick is not for this rider");
+        sent.head.controller=37;object_net::fakeHandler(v,&sent,sizeof(sent));
+        now+=16;PayloadFrame(v);PullHook(holders0[0]);
+        check(weapons[0][1][kWeaponTrigger] && !weapons[0][0][kWeaponTrigger],"the matching fresh controller controls the copy");
+        ++plugin_net::fakeRoomGeneration;
+        stockPull("room change drops a cached redirect even before the next seat frame");
+        now+=16;PayloadFrame(v);
+        stockPull("the next frame cannot rebuild the previous room's remote pick");
+        object_net::fakeController=-1;sent.head.controller=-1;
+        sent.head.sender=0xAA;sent.head.sequence=1;
+        object_net::fakeHandler(v,&sent,sizeof(sent));now+=16;PayloadFrame(v);PullHook(holders0[0]);
+        check(weapons[0][1][kWeaponTrigger] && !weapons[0][0][kWeaponTrigger],"new room accepts its first seat update");
         fakeSession=false;now+=16;PayloadFrame(v);weapons[0][1][kWeaponTrigger]=0;PullHook(holders0[0]);
         check(weapons[0][0][kWeaponTrigger]==1 && !weapons[0][1][kWeaponTrigger],"the session left: remote picks dropped");
         seat[kSeatPad]=0;Put<std::uint16_t>(v,0x128,0);authority=true;
