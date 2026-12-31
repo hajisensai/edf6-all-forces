@@ -39,6 +39,7 @@ guards!(
     streamworld_landing_guard,
     streamworld_parked_guard,
     streamworld_props_voxel_guard,
+    terrain_landing_guard,
     unit_step_guard,
 );
 

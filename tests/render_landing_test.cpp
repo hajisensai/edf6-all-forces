@@ -185,9 +185,128 @@ void Frames() {
     CHECK(!drawErrors && publications==1500 && presented==3000);
     old.Free(frames+3,3);CHECK(!old.Size());
 }
+
+void BlockPair() {
+    using namespace crew::landing;
+    unsigned char key{},narrow=1,wide=9,temporary=12;
+    const Target stock{&narrow,1,true};
+    Target record=stock;
+    Draws updates;
+    std::atomic<unsigned> issued{0},observed{0};
+    unsigned disagreement=0;
+    constexpr unsigned pairs=1000;
+    std::thread render([&] {
+        for(unsigned frame=1;frame<=pairs*2;++frame) {
+            while(issued.load(std::memory_order_acquire)<frame)std::this_thread::yield();
+            const auto before=(frame%2)?1u:9u;
+            if(record.count!=before || record.count!=*record.geometry)++disagreement;
+            observed.store(frame,std::memory_order_release);
+        }
+    });
+    unsigned applied=0;
+    const auto apply=[&](unsigned char* k,const Draw& update) {
+        CHECK(update.next.mesh && k==&key);
+        PointRecord(record.count,update.next,
+            [&](unsigned char* geometry) {
+                CHECK(record.count<=*geometry);
+                record.geometry=geometry;
+            },
+            [&](std::uint32_t n) {
+                CHECK(n<=*record.geometry);
+                record.count=n;
+            });
+        ++applied;
+    };
+    for(unsigned frame=1;frame<=pairs*2;++frame) {
+        updates.Stage(&key,{&temporary,12,true},stock,1);
+        const Target next=(frame%2)?Target{&wide,9,true}:stock;
+        updates.Stage(&key,next,stock,1);
+        issued.store(frame,std::memory_order_release);
+        while(observed.load(std::memory_order_acquire)<frame)std::this_thread::yield();
+        updates.Land(apply);
+        CHECK(record.count==next.count && record.geometry==next.geometry && updates.Empty());
+    }
+    render.join();
+    CHECK(disagreement==0 && applied==2*pairs);
+}
+
+void Bounds() {
+    using namespace crew::landing;
+    // A rotated, translated model. Keep the two spare box lanes.
+    const float world[]={0,0,1,0, 0,1,0,0, -1,0,0,0, 21,5,-3,1};
+    const float authored[]={0,0,0,17, 1,2,3,19};
+    const float start[]={0,0,1,0, 0,2,0,0, -3,0,0,0, 21,5,-3,1};
+    float box[8],obb[16];
+    std::memcpy(box,authored,sizeof box);std::memcpy(obb,start,sizeof obb);
+    const float inside[]={0,1,-3},low[]={-5,-10,-1},high[]={2,1,4},last[]={6,7,1};
+    obb[2]=2;
+    CHECK(GrowBox(box,obb,world,inside,inside)==Grow::kSame);
+    CHECK(GrowBox(box,obb,world,low,high)==Grow::kMismatch);
+    CHECK(obb[2]==2 && !std::memcmp(box,authored,sizeof box));
+    obb[2]=1;
+    CHECK(!std::memcmp(obb,start,sizeof obb));
+    CHECK(GrowBox(box,obb,world,low,high)==Grow::kGrown);
+    CHECK(GrowBox(box,obb,world,last,last)==Grow::kGrown);
+    CHECK(box[0]==.5f && box[1]==-1.5f && box[2]==.5f && box[3]==17);
+    CHECK(box[4]==5.5f && box[5]==8.5f && box[6]==3.5f && box[7]==19);
+    CHECK(obb[2]==5.5f && obb[5]==8.5f && obb[8]==-3.5f);
+    CHECK(obb[12]==20.5f && obb[13]==3.5f && obb[14]==-2.5f && obb[15]==1);
+
+    // Superseding the geometry must not discard the first expansion.
+    unsigned char native{},one{},two{};
+    const Target stock{&native,0,false};
+    Draws staged;
+    auto& first=staged.Stage(&native,{&one,0,false},stock,12);
+    first.Include(low);first.Include(high);
+    staged.Stage(&native,{&two,0,false},stock,12).Include(last);
+    unsigned landed=0;
+    staged.Land([&](unsigned char* owner,const Draw& change) {
+        CHECK(owner==&native && change.leaf==12 && change.next.geometry==&two && change.bounds);
+        float result[8],rotated[16];
+        std::memcpy(result,authored,sizeof result);std::memcpy(rotated,start,sizeof rotated);
+        CHECK(GrowBox(result,rotated,world,change.lo,change.hi)==Grow::kGrown);
+        CHECK(!std::memcmp(result,box,sizeof result) && !std::memcmp(rotated,obb,sizeof rotated));
+        ++landed;
+    });
+    CHECK(staged.Empty() && landed==1);
+}
+
+void LeaveBeforeLanding() {
+    using namespace crew::landing;
+    Draws staged;
+    unsigned char oldGeometry{},nativeGeometry{},other{},at=99;
+    const Target restore{&nativeGeometry,4,true};
+    auto* live=&oldGeometry;
+    unsigned count=12,writes=0;
+    auto point=[&](unsigned char* record,Target state) {
+        CHECK(record==&at);
+        *record=42;live=state.geometry;count=state.count;++writes;
+    };
+    // Already absent from the placement's published map. The owner may
+    // go away before the queued stock tuple is installed.
+    staged.Stage(&at,restore,restore,1);
+    staged.Stage(&other,{&oldGeometry,0,false},{&other,0,false},2);
+    staged.Cancel(&other);
+    staged.LeaveNow(point);
+    CHECK(writes==1 && at==42 && live==&nativeGeometry && count==4 && staged.Empty());
+    at=0xCC;
+    staged.Land([&](unsigned char* record,const Draw& change){point(record,change.next);});
+    CHECK(at==0xCC && writes==1);
+    // Reuse the very same address. A canceled publication can never win.
+    staged.Stage(&at,{&other,6,true},restore,8);
+    staged.LeaveNow(point);
+    CHECK(live==&nativeGeometry && count==4 && writes==2);
+    Retirement<Image> old;
+    auto item=std::make_unique<Image>(1);
+    auto alive=item->alive;
+    old.Hold(item);
+    CHECK(old.HasHeld() && staged.Empty());
+    old.Landed(501);old.Free(503,3);CHECK(alive.use_count()==2);
+    old.Free(504,3);CHECK(alive.use_count()==1);
+}
 }
 int main() {
-    Chain();Ownership();Copies();Frames();
+    Chain();Ownership();Copies();Frames();BlockPair();Bounds();LeaveBeforeLanding();
     std::printf("render landing: %u checks, %u failures\n",checks,failures);
     return failures?1:0;
 }
