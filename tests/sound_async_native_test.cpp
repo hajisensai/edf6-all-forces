@@ -32,6 +32,7 @@ DWORD WINAPI WaitWorker(DWORD count,const HANDLE* handles,BOOL all,DWORD timeout
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
+#include <limits>
 #include <set>
 
 namespace crew {
@@ -806,6 +807,78 @@ void __fastcall VRVolume(void* player,float value) {
     vrExpected.push_back({0x102151C,Player(player),0,Bits(value*0.5f)});
     Native<void(*)(void*,float)>(0xFE8008)(player,value*0.5f);
 }
+// Let the actual game choose the nearest listener and transform the
+// emitter. The recorder stops the raw NaN before CRI can consume it.
+void SpatialInputs(bool guarded,bool async) {
+    Begin(async);
+    const auto parameter=Native<void(*)(void*,float)>(0xFE765C);
+    const auto interior=Native<void(*)(void*,float)>(0xFE7688);
+    const auto spatial=Native<void(*)(void*,void*,const Position*,float)>(0x7ACD20);
+    auto* const player=f.players[0];
+    Put(f.system,0x68,std::size_t{1});
+    for (unsigned i=0;i<4;++i) Put(f.listeners[0],0x10+20*i,1.f);
+    const auto drain=[&]() {
+        if (async) engine->Drain();
+        Rows result;
+        Lock lock(mutex);
+        result.swap(rec.trace.playback);
+        return result;
+    };
+    const float nan=std::numeric_limits<float>::quiet_NaN(),inf=std::numeric_limits<float>::infinity();
+    constexpr float gain=0.75f;
+    Position src{3,0,4};
+    spatial(f.system,player,&src,gain);
+    const auto valid=drain();
+    Check(valid.size()==3 && valid[0]==Row{0x102151C,0,0,Bits(gain)} &&
+          valid[1]==Row{0x102151C,0,6,Bits(1.f)} && valid[2].a==5,
+          "normal volume, interior and angle");
+    static Rows baseline;
+    if (!guarded) baseline=valid;
+    else Compare(baseline,valid,"identical 3D input");
+
+    Position invalid{nan,0,4};
+    spatial(f.system,player,&invalid,gain);
+    Compare(Rows{{0x102151C,0,5,0},{0x102151C,0,6,0},{0x102151C,0,0,0}},drain(),
+            "non-finite emitter is not selected by the stock nearest-listener test");
+
+    Put(f.listeners[0],0x10,nan);
+    spatial(f.system,player,&src,gain);
+    const auto bad=drain();
+    if (!guarded) {
+        Check(bad.size()==3 && bad[2].a==5 && (unsigned(bad[2].b)&0x7FFFFFFFu)>0x7F800000u,
+              "non-finite listener transform reaches the original angle setter");
+    } else {
+        Check(bad.size()==4 && bad[0]==valid[0] && bad[1]==valid[1] &&
+              bad[2]==Row{0x102151C,0,6,0} && bad[3]==Row{0x102151C,0,5,0},
+              "no direction for invalid transform, valid gain preserved");
+        for (float value:{nan,inf,-inf}) {
+            parameter(player,value);
+            Compare(Rows{{0x102151C,0,6,0},{0x102151C,0,5,0}},drain(),"invalid direction");
+            interior(player,value);
+            Compare(Rows{{0x102151C,0,6,0}},drain(),"invalid pan radius");
+        }
+        for (float value:{-180.f,-90.5f,-0.f,0.f,45.375f,180.f}) {
+            parameter(player,value);
+            Compare(Rows{{0x102151C,0,5,Bits(value)}},drain(),"finite angle forwarded unchanged");
+        }
+        // Exercise the original mode-0 wrap and stereo gain matrix on the
+        // resolved, finite values only. Never run the unguarded bad case.
+        alignas(16) Byte matrix[0x108]{},pan[0x30]{};
+        Put(matrix,0,1);Put(matrix,4,2);
+        Put(pan,0,unsigned(bad[3].b));Put(pan,4,unsigned(bad[2].b));Put(pan,8,unsigned(bad[0].b));
+        Put(pan,0x2C,1.f);
+        alignas(16) Byte neutral[sizeof matrix]{};
+        std::memcpy(neutral,matrix,sizeof matrix);
+        const auto mix=Native<void(*)(void*,const void*)>(0x101F1EC);
+        mix(matrix,pan);
+        Put(pan,0,-90.f);Put(pan,4,0.f);Put(pan,8,gain);
+        mix(neutral,pan);
+        const auto left=At<float>(matrix,8),right=At<float>(matrix,12);
+        Check(left==gain && right==gain && !std::memcmp(matrix,neutral,sizeof matrix),
+              "stock stereo matrix matches a nondirectional emitter at the same volume");
+    }
+    f.Free();
+}
 void VR() {
     Begin(true);
     bool changed=false;
@@ -919,6 +992,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto status=At<std::array<Byte,12>>(image,0xFE24DC);
     const auto parameter=At<std::array<Byte,12>>(image,0x102151C);
     Recorders();
+    SpatialInputs(false,false);
     constexpr unsigned seeds[]={1729,9031};
     const auto first=Scenario(seeds[0],false,false);
     const auto second=Scenario(seeds[1],true,false);
@@ -936,6 +1010,7 @@ int wmain(int argc,wchar_t** argv) {
     failThread=true;
     Check(!Active() && !armed && !opened && !SoundReady(),"creation failure leaves sound out of the rotation");
     failThread=false;
+    SpatialInputs(true,false);
     armed=true;  // restore the installation for the successful launch
     Compare(first,Scenario(seeds[0],false,true));
     // Both fixtures reuse the same addresses, but each scenario measures cold misses.
@@ -951,6 +1026,10 @@ int wmain(int argc,wchar_t** argv) {
     Rotation();
     Blocked(false);
     Blocked(true);
+    SpatialInputs(true,true);
+    engine->SetInline(true);
+    SpatialInputs(true,true);
+    engine->SetInline(false);
     VR();
     Unload(0);
     ReloadACB(5);
