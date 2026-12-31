@@ -1,7 +1,9 @@
 //! A ground ray cannot take the streaming lock. Every pool state change must publish its parked ID.
-use crate::{re, repo::{Repo, Res}};
+use crate::{re, repo::{Repo, Res}, srcscan::Src};
 
-pub const READS: &[&str] = &["src/streamworld.cpp"];
+pub const READS: &[&str] = &[
+    "src/streamworld.cpp", "src/heli.cpp", "src/crew.cpp", "src/ant_burrow.cpp", "src/mech_worm.cpp",
+];
 
 pub fn run(repo: &Repo) -> Res {
     let src = repo.src(READS[0])?;
@@ -17,5 +19,30 @@ pub fn run(repo: &Repo) -> Res {
         repo.expect(note.is_match(scope), format!("{}:{line} missing NoteParked after pool state change", READS[0]));
         count += 1;
     }
-    repo.need(count > 0, "no streamed block state changes found")
+    repo.need(count > 0, "no streamed block state changes found")?;
+
+    // Match calls only inside the definitions, with comments and literals masked.
+    let heli = repo.src("src/heli.cpp")?;
+    let hit = Src::from_code(heli.body_re(re!(r"\bfloat\s+GroundHit\s*\(")).into());
+    repo.expect(re!(r"\bStreamWorldParkedBody\s*\(").is_match(&hit.mask),
+                "heli.cpp: GroundHit must filter parked bodies with StreamWorldParkedBody");
+
+    let crew = repo.src("src/crew.cpp")?;
+    let sample = Src::from_code(crew.body_re(re!(r"\bSample\s+SampleUnderground\s*\(")).into());
+    let ready = re!(r"\bStreamWorldRouteReady\s*\(").find(&sample.mask);
+    let ray = re!(r"\bMapGroundRay\s*\(").find(&sample.mask);
+    repo.expect(matches!((ready, ray), (Some(a), Some(b)) if a.start() < b.start()),
+                "crew.cpp: SampleUnderground must call StreamWorldRouteReady before the first MapGroundRay");
+
+    let ants = repo.src("src/ant_burrow.cpp")?;
+    let trace = Src::from_code(ants.body_re(re!(r"\bvoid\s+SurfaceTrace\s*\(")).into());
+    let opening = re!(r"\bTerrainMeltAt\s*\((?:[^,;]+,){3}\s*true\s*,\s*false\s*,[^,;]+,\s*true\s*\)");
+    repo.expect(opening.is_match(&trace.mask),
+                "ant_burrow.cpp: SurfaceTrace must set reuse=true on the opening");
+
+    let worm = repo.src("src/mech_worm.cpp")?;
+    let calls = re!(r"\bTerrainMeltAt\s*\(").find_iter(&worm.mask).count();
+    let incremental = re!(r"\bTerrainMeltAt\s*\((?:[^,;]+,){5}[^,;]+\)\s*;");
+    repo.need(calls > 0 && incremental.find_iter(&worm.mask).count() == calls,
+              "mech_worm.cpp: every TerrainMeltAt call must omit the seventh argument (incremental depth)")
 }

@@ -12800,6 +12800,7 @@
   "streamworld_parked_guard": {
    "labels": [
     "guards",
+    "plugin-air",
     "plugin-core"
    ],
    "scripts": []
