@@ -149,7 +149,7 @@ class FakeWorld:
     def monotonic(self):
         return self.clock
 
-    def run(self, timeout: float = 90.0, on_window=None):
+    def run(self, timeout: float = 90.0, on_window=None, env_extra=None):
         with patch.object(gamelaunch, 'processes', side_effect=self.processes), \
              patch.object(gamelaunch, 'windows', side_effect=self.windows), \
              patch.object(gamelaunch, 'steam_log_pending', return_value=None), \
@@ -162,7 +162,7 @@ class FakeWorld:
              patch('modfiles.steam_running_app', return_value=0), \
              patch.object(gamelaunch.os, 'startfile', create=True) as startfile:
             try:
-                return gamelaunch.launch(GAME, timeout, on_window=on_window, say=lambda s: None)
+                return gamelaunch.launch(GAME, timeout, on_window=on_window, say=lambda s: None, env_extra=env_extra)
             finally:
                 startfile.assert_not_called()   # never a steam:// URL
 
@@ -176,7 +176,10 @@ class LaunchTest(unittest.TestCase):
     def test_starts_launchgame_from_the_folder_and_returns_at_the_window(self):
         shown = []
         world = FakeWorld([([LAUNCHER], []), ([LAUNCHER, OURS], []), ([OURS], [MAIN])], launcher_exits_at=2)
-        game = world.run(on_window=shown.append)
+        before = os.environ.get('EDF6_AUTOPILOT_RUN')
+        game = world.run(on_window=shown.append, env_extra={'EDF6_AUTOPILOT_RUN': 'test'})
+        self.assertEqual(os.environ.get('EDF6_AUTOPILOT_RUN'), before)
+        self.assertEqual(world.popen.call_args.kwargs['env']['EDF6_AUTOPILOT_RUN'], 'test')
         self.assertEqual((game.pid, game.hwnd, game.launcher), (200, 0xABC, 100))
         self.assertEqual(shown, [0xABC])
         self.assertEqual(world.abandoned, [])

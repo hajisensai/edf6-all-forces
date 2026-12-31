@@ -289,7 +289,7 @@ def abandon(game: str, pid: int | None, launcher: int | None, say: Callable[[str
 
 
 def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None] | None = None,
-           say: Callable[[str], None] = print) -> Game:
+           say: Callable[[str], None] = print, env_extra: dict[str, str] | None = None) -> Game:
     """Start the game from GAME (LaunchGame.exe, as Steam does) and return once its main window is there (`on_window`
     called with it at once, e.g. to move it off screen). LaunchFailed when it cannot, with what this launch started
     closed again (abandon)."""
@@ -306,7 +306,10 @@ def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None]
     exe = os.path.join(game, LAUNCHER)
     if not os.path.isfile(exe):
         raise LaunchFailed(f'no {exe}: the install is broken')
-    started = subprocess.Popen([exe], cwd=game, env=environment(), stdin=subprocess.DEVNULL,
+    env = environment()
+    if env_extra:
+        env.update(env_extra)
+    started = subprocess.Popen([exe], cwd=game, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     launcher = started.pid
     pid: int | None = None

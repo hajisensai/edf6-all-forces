@@ -14,7 +14,7 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                                                      left stick, look_*: its right stick)
   python tests/autopilot/drive.py shot FILE.png      the game window's picture (PrintWindow, never the screen)
   python tests/autopilot/drive.py mem [N]            the plugin's last N MEM rows
-  python tests/autopilot/drive.py cmd TEXT           one command to the plugin: mem, quit <pid>, mission ROW|RM015|M001|range|edf41:ROW|edf41mp01:ROW|edf41mp02:ROW|edf5:ROW [0-4],
+  python tests/autopilot/drive.py cmd TEXT           one command to the plugin: mem, quit, mission ROW|RM015|M001|range|edf41:ROW|edf41mp01:ROW|edf41mp02:ROW|edf5:ROW [0-4],
                                                      cycle N [STAY] [reboot],
                                                      next MISSION [0-4] [reboot] (leave the mission now and enter
                                                      MISSION in the same launch: tools/perfrun.py's legs)
@@ -305,7 +305,7 @@ def process_name(pid: int) -> str:
         kernel.CloseHandle(handle)
 
 
-SESSION_EXTS = ('.dll', '.keys', '.log', '.cmd', '.keys.tmp', '.cmd.tmp', '.audible')
+SESSION_EXTS = ('.dll', '.keys', '.log', '.cmd', '.keys.tmp', '.cmd.tmp', '.audible', '.run', '.run.tmp-edf6')
 AUDIBLE = '.audible'   # beside the DLL: the plugin does not mute (its default, without the file, is silence)
 MUTED = 'AUDIO muted peak='   # the plugin's row (audio_mute.cpp Watch)
 LOADOUT = 'EDF6TestRange.loadout.ini'   # EDF6VehicleCrew's forced loadout (src/loadout.cpp), next to the plugins
@@ -366,6 +366,8 @@ def install(game: str, binary: str | None = None, *, audible: bool = False) -> N
     if MUTED.encode() not in payload:
         raise RuntimeError(f'{src} was built before the test runs were muted: '
                            'cmake --build build --target EDF6Autopilot')
+    if b'EDF6_AUTOPILOT_RUN' not in payload:
+        raise RuntimeError(f'{src} lacks the run token check: rebuild EDF6Autopilot')
     marker = os.path.join(directory, NAME + '.session.json')
     # No files from a previous/manual installation may be adopted or overwritten.
     if os.path.lexists(placed_dir(game)):
@@ -375,22 +377,37 @@ def install(game: str, binary: str | None = None, *, audible: bool = False) -> N
         if os.path.lexists(os.path.join(directory, NAME + ext)):
             raise RuntimeError('Existing autopilot files must be preserved: ' + NAME + ext +
                                ' (a run that left it: python tests/autopilot/drive.py restore)')
+    token = os.urandom(16).hex()
     with open(marker, 'x', encoding='utf-8') as f:
-        json.dump({'sha256': hashlib.sha256(payload).hexdigest()}, f)
+        json.dump({'sha256': hashlib.sha256(payload).hexdigest(), 'run': token}, f)
     created = False
+    published = False
+    run_path = os.path.join(directory, NAME + '.run')
     dll = os.path.join(directory, NAME + '.dll')
     try:
         with open(dll, 'xb') as f:
             created = True
             f.write(payload)
+        modfiles.atomic_write(run_path, token.encode('ascii'))
+        published = True
         if audible:
             open(os.path.join(directory, NAME + AUDIBLE), 'x').close()
     except BaseException:
+        if published:
+            os.remove(run_path)
         if created:
             os.remove(dll)
         os.remove(marker)
         raise
     print('installed', os.path.join(directory, NAME + '.dll'))
+
+
+def run_token(game: str) -> str:
+    with open(os.path.join(plugins(game), NAME + '.session.json'), encoding='utf-8') as f:
+        token = json.load(f).get('run')
+    if not isinstance(token, str) or not re.fullmatch('[0-9a-fA-F]{32}', token):
+        raise RuntimeError('missing or invalid autopilot run token')
+    return token
 
 
 def uninstall(game: str) -> None:
@@ -792,7 +809,10 @@ def launch(game: str) -> gamelaunch.Game:
     def off_screen(hwnd: int) -> None:
         hide(hwnd)
         user32.SetForegroundWindow(before)
-    started = gamelaunch.launch(game, on_window=off_screen)
+    token = run_token(game)
+    if modfiles.read(os.path.join(plugins(game), NAME + '.run')) != token.encode('ascii'):
+        raise RuntimeError('autopilot run token does not match the installed session')
+    started = gamelaunch.launch(game, on_window=off_screen, env_extra={'EDF6_AUTOPILOT_RUN': token})
     global priority
     priority = set_priority(started.pid)
     print(f'EDF6.exe {started.pid} at {priority} priority')
@@ -882,10 +902,11 @@ def key(game: str, spec: str, ms: int, gate: Gate | None = None) -> None:
     if not os.path.isfile(os.path.join(plugins(game), NAME + '.session.json')) or not game_pids():
         # A keys file written with no session would be left behind and block the next install.
         raise RuntimeError('no autopilot session with the game running: no keys written')
+    token = run_token(game)
     path = os.path.join(plugins(game), NAME + '.keys')
     def write(text: str) -> None:
         with open(path + '.tmp', 'w') as f:
-            f.write(text)
+            f.write(token + ' ' + text if text else token)
         replace_open(path + '.tmp', path)
     def release() -> None:
         if gate is None:
@@ -973,9 +994,10 @@ def command(game: str, text: str, gate: Gate | None = None) -> None:
         with gate.writing():
             command(game, text)
         return
+    token = run_token(game)
     path = os.path.join(plugins(game), NAME + '.cmd')
     with open(path + '.tmp', 'w') as f:
-        f.write(text)
+        f.write('\n'.join(f'{token} {line}' for line in text.splitlines() if line))
     # The plugin's poll holds the command file open (FILE_SHARE_DELETE) as the keys file's: os.replace refuses it
     # then (WinError 5, PR #364), the POSIX rename takes and the poll reads the new file the next time.
     replace_open(path + '.tmp', path)
@@ -986,7 +1008,7 @@ def quit_game(game: str, pid: int | None) -> bool:
     if pid is None or active != [pid]:
         print(f'quit not sent: launched pid={pid}, running={active}')
         return False
-    command(game, f'quit {pid}')
+    command(game, 'quit')
     return True
 
 

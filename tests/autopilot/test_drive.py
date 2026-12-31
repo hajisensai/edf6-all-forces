@@ -172,7 +172,7 @@ class MixedFlightTest(unittest.TestCase):
 class DriverTest(unittest.TestCase):
     def test_install_explicit_probe_snapshot(self):
         snapshot = self.root / 'pinned.dll'
-        snapshot.write_bytes(b'known probe ' + drive.MUTED.encode())
+        snapshot.write_bytes(b'known probe ' + drive.MUTED.encode() + b' EDF6_AUTOPILOT_RUN')
         drive.install(self.game, str(snapshot))
         installed = self.plugins / (drive.NAME + '.dll')
         self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
@@ -188,7 +188,7 @@ class DriverTest(unittest.TestCase):
         self.plugins.mkdir(parents=True)
         src = self.root / 'build' / 'tools'
         src.mkdir(parents=True)
-        (src / (drive.NAME + '.dll')).write_bytes(b'test plugin ' + drive.MUTED.encode())
+        (src / (drive.NAME + '.dll')).write_bytes(b'test plugin ' + drive.MUTED.encode() + b' EDF6_AUTOPILOT_RUN')
         self.root_patch = patch.object(drive, 'ROOT', str(self.root))
         self.root_patch.start()
         self.addCleanup(self.root_patch.stop)
@@ -521,7 +521,7 @@ class DriverTest(unittest.TestCase):
             return drive.gamelaunch.Game(7, 1, 2)
 
         def command(game, text, gate=None):
-            if text == 'quit 7':
+            if text == 'quit':
                 self.pids.return_value = []
 
         out = io.StringIO()
@@ -672,7 +672,7 @@ class DriverTest(unittest.TestCase):
 
         def command(_game, text):
             sent.append(text)
-            if text == 'quit 42':
+            if text == 'quit':
                 quit_at.append(clock[0] - 1000.0)
 
         def sleep(s):
@@ -754,7 +754,7 @@ class DriverTest(unittest.TestCase):
             return drive.gamelaunch.Game(7, 1, 2)
 
         def command(game, text, gate=None):
-            if text == 'quit 7':
+            if text == 'quit':
                 self.pids.return_value = []
 
         output = io.StringIO()
@@ -931,7 +931,7 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(len(output.getvalue().splitlines()), 4)
             gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, 42))
             self.assertTrue(gate.quit_sent)
-            send.assert_called_once_with(self.game, 'quit 42')
+            send.assert_called_once_with(self.game, 'quit')
 
     def test_missing_launch_pid_times_out_without_quit(self):
         def launch(game):
@@ -1577,6 +1577,41 @@ class DriverTest(unittest.TestCase):
                 drive.run(self.game, 'RM015', 1, 0, str(self.root / 'missing' / 'log'))
         self.assertEqual(list(self.plugins.iterdir()), [])
 
+    def test_run_token_and_inputs(self):
+        with patch.object(drive.os, 'urandom', return_value=bytes(range(16))) as random:
+            drive.install(self.game)
+        random.assert_called_once_with(16)
+        token = bytes(range(16)).hex()
+        self.assertEqual(self.path('.run').read_bytes(), token.encode())
+        self.assertEqual(json.loads(self.path('.session.json').read_bytes())['run'], token)
+        drive.command(self.game, 'mission RM015 1\nmem\r\nrunning')
+        self.assertEqual(self.path('.cmd').read_text().splitlines(),
+                         [token + ' ' + line for line in ('mission RM015 1', 'mem', 'running')])
+        self.pids.return_value = [123]
+        states = []
+        with patch.object(drive.time, 'sleep', side_effect=lambda _: states.append(self.path('.keys').read_text())):
+            drive.key(self.game, 'enter', 100)
+        self.assertEqual(states, [token + ' 0d', token])
+        self.pids.return_value = []
+        drive.uninstall(self.game)
+        self.assertFalse(self.path('.run').exists())
+        drive.install(self.game)
+        self.assertNotEqual(self.path('.run').read_text(), token)
+
+    def test_failed_run_write(self):
+        with patch.object(drive.modfiles, 'atomic_write', side_effect=OSError('disk full')) as write:
+            with self.assertRaises(OSError):
+                drive.install(self.game)
+        self.assertEqual(Path(write.call_args.args[0]), self.path('.run'))
+        self.assertEqual(list(self.plugins.iterdir()), [])
+
+    def test_untagged_plugin_refused(self):
+        old = self.root / 'old.dll'
+        old.write_bytes(drive.MUTED.encode())
+        with self.assertRaisesRegex(RuntimeError, 'run token'):
+            drive.install(self.game, str(old))
+        self.assertEqual(list(self.plugins.iterdir()), [])
+
     def test_keys_need_a_running_session(self):
         with self.assertRaises(RuntimeError):
             drive.key(self.game, 'enter', 150)
@@ -1588,7 +1623,7 @@ class DriverTest(unittest.TestCase):
         with patch.object(drive.time, 'sleep', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 drive.key(self.game, 'enter', 150)
-        self.assertEqual(self.path('.keys').read_text(), '')
+        self.assertEqual(self.path('.keys').read_text(), self.path('.run').read_text())
 
     def test_handle_apis_are_pointer_sized(self):
         for lib, name in ((drive.user32, 'GetForegroundWindow'), (drive.user32, 'GetDC'),
@@ -1624,7 +1659,9 @@ class DriverTest(unittest.TestCase):
         u.GetForegroundWindow.return_value = 77
         seen = []
 
-        def fake(game, on_window=None):
+        drive.install(self.game)
+        def fake(game, on_window=None, env_extra=None):
+            self.assertEqual(env_extra, {'EDF6_AUTOPILOT_RUN': self.path('.run').read_text()})
             seen.append(game)
             on_window(123)
             return drive.gamelaunch.Game(9, 123, 8)
@@ -1798,14 +1835,16 @@ class DuringRaceTest(DriverTest):
             attempted.set()
 
         def on_command(text):
-            if text == 'quit 42':
+            if text == 'quit':
                 quitted.set()
                 attempted.wait(10)   # the `next` tried while the game still runs, before anything is put back
-                seen.append(self.path('.cmd').read_text())
+                wire = self.path('.cmd').read_text()
+                self.assertTrue(wire.startswith(self.path('.run').read_text() + ' '))
+                seen.append(wire.split(' ', 1)[1])
 
         rc = self.session(during, seconds=0, pids=lambda: [] if seen else [42], on_command=on_command)
         self.assertEqual(said, ['next refused'])
-        self.assertEqual(seen, ['quit 42'], 'the plugin still reads quit')
+        self.assertEqual(seen, ['quit'], 'the plugin still reads quit')
         self.assertEqual(rc, 0)
         self.assertEqual(list(self.plugins.iterdir()), [])
 
@@ -1845,11 +1884,12 @@ class DuringRaceTest(DriverTest):
 
     def test_quit_written_only_on_first_transition(self):
         gate = drive.Gate()
+        drive.install(self.game)
         self.pids.return_value = [42]
         quit_game = Mock(side_effect=lambda: drive.quit_game(self.game, 42))
         gate.end(drive.Gate.QUITTING, quit_game)
         quit_game.assert_called_once_with()
-        self.assertEqual(self.path('.cmd').read_bytes(), b'quit 42')
+        self.assertEqual(self.path('.cmd').read_bytes(), self.path('.run').read_bytes() + b' quit')
         self.path('.cmd').unlink()  # consumed by the plugin
         gate.end(drive.Gate.QUITTING, quit_game)
         gate.end(drive.Gate.CLOSED, quit_game)

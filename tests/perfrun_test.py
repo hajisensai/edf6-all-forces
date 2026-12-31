@@ -856,7 +856,7 @@ def drive_during() -> None:
             low_memory()
             check(gate.quit_sent == sent, 'low memory quit must still own the only game')
             if sent:
-                command.assert_called_once_with('scratch', 'quit 42')
+                command.assert_called_once_with('scratch', 'quit')
             else:
                 command.assert_not_called()
     src = inspect.getsource(drive._session)   # drive.run's launch and stay
