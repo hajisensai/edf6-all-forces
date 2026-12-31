@@ -14,7 +14,7 @@ What it does, in order:
      or for --write-labels the configure / test_domains.py --write / configure here. The lease is renewed every
      4 minutes and given back at the end (`release`), also on Ctrl+C; the host turns the VM off when no lease is left
      and reaps a lease not renewed for 15 minutes (a killed run).
-  3. Pushes the snapshot and origin/main to the build machine's repository, checks the snapshot out in the worktree
+  3. Removes the worktrees no check has used for days (pylib/vm_prune.py), pushes the snapshot and origin/main to the build machine's repository, checks the snapshot out in the worktree
      named after this one (its build/ stays: incremental builds and the compile cache), and runs check.py there with
      the configured environment (the game folders). Its output streams here; its exit code is this one's.
   4. Copies the remote build/check-*.log into build/remote/ here.
@@ -45,7 +45,7 @@ import threading
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
-from build_vm import BUSY, CONFIG, RENEW_S, ROOT, SSH_OPTS, _git, ssh
+from build_vm import BUSY, CONFIG, RENEW_S, ROOT, SSH_OPTS, _git, prune, ssh
 
 LABELS = ('tests/test_labels.json', 'cmake/test_labels.cmake')
 
@@ -140,6 +140,7 @@ def main(argv: list[str]) -> int:
         q = shlex.quote
         if ssh(vm, f'test -d {q(repo)} || git init -q --bare {q(repo)}').returncode:
             return 2
+        prune(vm, cfg['worktrees'], name)
         push = subprocess.run(['git', '-C', ROOT, 'push', '-q', '--force', f'{vm}:{repo}',
                                f'{snap}:refs/heads/rc/{name}', 'refs/remotes/origin/main:refs/remotes/origin/main'])
         if push.returncode:

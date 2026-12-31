@@ -123,6 +123,7 @@ def execute(args, run_samples, *, steel=False):
                              f'{{ git -C {q(wt)} rev-parse --verify HEAD 2>/dev/null || echo first; }}',
                          check=True, capture_output=True, text=True).stdout.strip()
         try:
+            rc.prune(vm, cfg['worktrees'], name)
             if current != revision:
                 subprocess.run(['git', '-C', ROOT, 'push', '-q', f'{vm}:{repo}',
                                 f'{revision}:refs/heads/rc/{name}/{revision}'], check=True)
