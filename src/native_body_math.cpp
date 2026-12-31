@@ -12,8 +12,10 @@
 //     and inlines stock hknpWorld body-property lookups.
 // 10. Cling contact callback (0x6DAC10) deduplicates the double 0x11AD2E0 lookup and inlines stock hknpWorld property reads.
 #include "native_body_math.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "scene_draw/view_events.h"
 #include <d3d11.h>
 #include <intrin.h>
 #include <algorithm>
@@ -718,6 +720,8 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
     if(hr==S_OK)return true;
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     if(!wait)return false;
+    const int occlusion=Cfg().sceneOcclusion;
+    if(occlusion==1){*outPixels=100;return true;}
 
     const ULONGLONG waitBudgetMs=umbraLatentInstalled.load(std::memory_order_relaxed) ? 2ull : 1000ull;
     const ULONGLONG deadline=GetTickCount64()+waitBudgetMs;
@@ -755,12 +759,28 @@ bool InstallOcclusionQueryFastPath() noexcept {
 //     CONSERVATIVE_LATENT_QUERIES (0x84) whenever occlusion culling (0x02) is active lets Umbra read previous-frame
 //     queries with zero GPU stall while conservative expansion suppresses fast-camera pop-in.
 constexpr unsigned kUmbraSetPropsThunk=0x12D611C;
-constexpr unsigned kUmbraSetPropsCalls[]={0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526};
+constexpr unsigned kMainSetPropsCall=0x11B6B14;
+constexpr unsigned kUmbraSetPropsCalls[]={0x11B6800,kMainSetPropsCall,0x11B6FF9,0x11B71C4,0x11D4526};
 using UmbraSetPropsFn=void(__fastcall*)(void*,unsigned);
 
 void __fastcall SetUmbraCameraPropertiesFast(void* camera,unsigned props) noexcept {
     if(props&0x02u)props|=0x84u;
     reinterpret_cast<UmbraSetPropsFn>(image+kUmbraSetPropsThunk)(camera,props);
+}
+
+void __fastcall SetMainCameraPropertiesFast(void* camera,unsigned props) noexcept {
+    const int occlusion=Cfg().sceneOcclusion;
+    if(occlusion>=2)props&=~0x86u;
+    SetUmbraCameraPropertiesFast(camera,props);
+}
+
+bool SkipMainPrepass(unsigned char* commander,unsigned command) noexcept {
+    if(command!=4)return false;
+    const int occlusion=Cfg().sceneOcclusion;
+    if(occlusion<2 || edf::At<int>(commander,0xE4)!=0)return false;
+    // The skipped draw normally empties this list before the next collection.
+    edf::Put(commander,0x70,std::uint64_t{0});
+    return true;
 }
 
 bool InstallUmbraLatentQueries() noexcept {
@@ -775,11 +795,13 @@ bool InstallUmbraLatentQueries() noexcept {
     unsigned patched=0;
     for(const unsigned site:kUmbraSetPropsCalls) {
         bool changed=false;
+        const auto hook=site==kMainSetPropsCall ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
         if(edf::RedirectCall(image+site,image+kUmbraSetPropsThunk,
-                             reinterpret_cast<void*>(&SetUmbraCameraPropertiesFast),changed) && changed)
+                             reinterpret_cast<void*>(hook),changed) && changed)
             ++patched;
     }
     if(patched!=sizeof(kUmbraSetPropsCalls)/sizeof(kUmbraSetPropsCalls[0]))return false;
+    scenedraw::onSkip.store(&SkipMainPrepass,std::memory_order_release);
     umbraLatentInstalled.store(true,std::memory_order_release);
     return true;
 }
@@ -819,7 +841,10 @@ void __fastcall BillboardDrawSlot02Fast(unsigned char* self,void* renderCtx,unsi
         if(edf::At<std::uint64_t>(self,0x28)==0)return;
         if(deferredBillboards.Push(self))return;
     } else if(pass==1u) {
-        if(deferredBillboards.Take(self)) {
+        // Without pass 0 there is no deferred entry to refresh the camera-facing vertices.
+        const bool deferred=deferredBillboards.Take(self);
+        const int occlusion=Cfg().sceneOcclusion;
+        if(deferred || occlusion>=2) {
             auto* const begin=edf::At<unsigned char*>(self,0x18);
             const auto count=edf::At<std::uint64_t>(self,0x28);
             const auto cs=reinterpret_cast<BillboardCsFn>(image+kBillboardCsFn);

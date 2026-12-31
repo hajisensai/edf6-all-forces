@@ -10,7 +10,12 @@
 #include <random>
 #include <vector>
 
-namespace crew { unsigned char* image=nullptr; void Log(const char*,...) noexcept {} }
+namespace crew {
+unsigned char* image=nullptr;
+void Log(const char*,...) noexcept {}
+Config testConfig{};
+const Config& Cfg() noexcept {return testConfig;}
+}
 
 namespace {
 using namespace crew;
@@ -895,6 +900,59 @@ bool LockConeCases() {
     return valid && r1 && r2;
 }
 
+unsigned sceneChecks=0;
+bool SceneCheck(bool ok) {
+    ++sceneChecks;
+    if(!ok)std::printf("scene occlusion check %u failed (mode %d)\n",sceneChecks,testConfig.sceneOcclusion);
+    return ok;
+}
+
+void __fastcall CaptureProperties(void* camera,unsigned props) {
+    *static_cast<unsigned*>(camera)=props;
+}
+
+bool CameraPropertyCases() {
+    auto** const slot=reinterpret_cast<void**>(image+0x1756888);
+    void* const saved=*slot;
+    void* const capture=reinterpret_cast<void*>(&CaptureProperties);
+    if(!edf::PatchVtableSlot(slot,saved,capture))return false;
+    bool valid=true;
+    for(int mode=0;mode<=3;++mode) {
+        testConfig.sceneOcclusion=mode;
+        for(unsigned input:{0x0Bu,0x09u,0x8Fu}) {
+            unsigned props=0;
+            SetMainCameraPropertiesFast(&props,input);
+            valid&=SceneCheck(props==(mode>=2 || input==0x09u ? 0x09u : 0x8Fu));
+        }
+        unsigned props=0;
+        SetUmbraCameraPropertiesFast(&props,0x0B);
+        valid&=SceneCheck(props==0x8F);
+    }
+    testConfig.sceneOcclusion=0;
+    return edf::PatchVtableSlot(slot,capture,saved) && valid;
+}
+
+bool PrepassCases() {
+    if(!SceneCheck(scenedraw::onSkip.load()==&SkipMainPrepass))return false;
+    for(int mode=0;mode<=3;++mode) {
+        testConfig.sceneOcclusion=mode;
+        for(int type=0;type<=2;++type) {
+            for(unsigned command:{0u,1u,2u,3u,4u,5u,6u,9u}) {
+                std::array<unsigned char,0x300> commander;
+                commander.fill(0xA5);
+                edf::Put(commander.data(),0xE4,type);
+                auto expected=commander;
+                const bool skip=type==0 && command==4 && mode>=2;
+                if(skip)std::memset(expected.data()+0x70,0,8);
+                if(!SceneCheck(scenedraw::SkipCommand(commander.data(),command)==skip) ||
+                   !SceneCheck(commander==expected))return false;
+            }
+        }
+    }
+    testConfig.sceneOcclusion=0;
+    return true;
+}
+
 struct FakeQueryContext {
     const void* const* vtable;
     std::vector<HRESULT> results;
@@ -956,20 +1014,80 @@ bool OcclusionQueryCases() {
     //    returns true with conservatively visible pixel count (100 > 0xA).
     fakeCtx.results={S_FALSE};fakeCtx.seenFlags.clear();fakeCtx.index=0;fakeCtx.stickyLast=true;pixels=0;
     if(!UmbraLatentQueriesActive() || !fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=100ull)return false;
+    testConfig.sceneOcclusion=1;
+    fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=0;
+    if(!SceneCheck(fast(renderer,queryWrap,renderCtx,&pixels,1) && pixels==100ull) ||
+       !SceneCheck(fakeCtx.seenFlags==std::vector<UINT>{D3D11_ASYNC_GETDATA_DONOTFLUSH}))return false;
+    fakeCtx.seenFlags.clear();pixels=77;
+    if(!SceneCheck(!fast(renderer,queryWrap,renderCtx,&pixels,0) && pixels==77 && fakeCtx.seenFlags.size()==1))return false;
     fakeCtx.stickyLast=false;
+    for(HRESULT err:{DXGI_ERROR_DEVICE_REMOVED,DXGI_ERROR_DEVICE_HUNG,DXGI_ERROR_DEVICE_RESET}) {
+        fakeCtx.results={err};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=555;
+        if(!SceneCheck(!fast(renderer,queryWrap,renderCtx,&pixels,1) && pixels==0 && fakeCtx.seenFlags.size()==1))return false;
+    }
+    for(int mode:{2,3}) {
+        testConfig.sceneOcclusion=mode;
+        fakeCtx.results={S_FALSE,S_OK};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=0;
+        if(!SceneCheck(fast(renderer,queryWrap,renderCtx,&pixels,1) && pixels==98765 &&
+                       fakeCtx.seenFlags==std::vector<UINT>{D3D11_ASYNC_GETDATA_DONOTFLUSH,0u}))return false;
+    }
+    testConfig.sceneOcclusion=0;
 
     // 6. Verify Umbra setProperties sites and Billboard vtable slot were redirected.
     for(const unsigned site:kUmbraSetPropsCalls) {
         const auto* const dst=reinterpret_cast<const unsigned char*>(Redirected<UmbraSetPropsFn>(site));
         if(dst==image+kUmbraSetPropsThunk)return false;
-        const bool direct=dst==reinterpret_cast<const unsigned char*>(&SetUmbraCameraPropertiesFast);
+        const auto target=site==0x11B6B14 ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
+        const bool direct=dst==reinterpret_cast<const unsigned char*>(target);
         const bool viaThunk=dst[0]==0x48 && dst[1]==0xB8 && dst[10]==0xFF && dst[11]==0xE0 &&
-                            edf::At<const void*>(dst,2)==reinterpret_cast<const void*>(&SetUmbraCameraPropertiesFast);
-        if(!direct && !viaThunk)return false;
+                            edf::At<const void*>(dst,2)==reinterpret_cast<const void*>(target);
+        if(!SceneCheck(direct || viaThunk))return false;
     }
     if(*reinterpret_cast<void* const*>(image+kBillboardDrawSlot)!=reinterpret_cast<const void*>(&BillboardDrawSlot02Fast))
         return false;
     return edf::At<LONG>(renderer,0x29F0)==0;
+}
+
+struct BillboardCalls {
+    std::vector<unsigned char*> groups;
+    std::vector<unsigned> passes;
+};
+
+void __fastcall CaptureCompute(unsigned char* group,void* ctx,void*) {
+    static_cast<BillboardCalls*>(ctx)->groups.push_back(group);
+}
+
+void __fastcall CaptureDraw(unsigned char*,void* ctx,unsigned pass,void*) {
+    static_cast<BillboardCalls*>(ctx)->passes.push_back(pass);
+}
+
+bool BillboardCases() {
+    // Run last on the private mapping: neither original entry can run without a live GPU context.
+    void* unused=nullptr;
+    if(!edf::DetourEntry(image+kBillboardCsFn,image+kBillboardCsFn,14,reinterpret_cast<void*>(&CaptureCompute),&unused) ||
+       !edf::DetourEntry(image+kBillboardDrawFn,image+kBillboardDrawFn,15,reinterpret_cast<void*>(&CaptureDraw),&unused))
+        return false;
+    const auto draw=edf::At<BillboardDrawFn>(image,kBillboardDrawSlot);
+    unsigned char self[0x30]{},groups[3*0xA0]{};
+    edf::Put(self,0x18,groups);
+    edf::Put(self,0x28,std::uint64_t{3});
+    edf::Put(groups,0x38,std::uint64_t{1});
+    edf::Put(groups,2*0xA0+0x38,std::uint64_t{4});
+    const std::vector<unsigned char*> nonempty{groups,groups+2*0xA0};
+    const auto check=[&](int mode,bool prepass,bool expectCompute) {
+        BillboardCalls calls;
+        if(prepass) {
+            testConfig.sceneOcclusion=0;
+            draw(self,&calls,0,nullptr);
+            if(!SceneCheck(calls.groups.empty() && calls.passes.empty()))return false;
+        }
+        testConfig.sceneOcclusion=mode;
+        draw(self,&calls,1,nullptr);
+        return SceneCheck(calls.passes==std::vector<unsigned>{1}) &&
+               SceneCheck(expectCompute ? calls.groups==nonempty : calls.groups.empty());
+    };
+    return check(0,false,false) && check(1,false,false) && check(2,false,true) && check(3,false,true) &&
+           check(0,true,true) && check(2,true,true) && check(0,false,false);
 }
 
 bool PropMapAndFastPathsCases() {
@@ -1103,6 +1221,11 @@ int main(int argc,char** argv) {
         std::puts("FAIL: bullet collector / cling property fast path mismatch");
         return 1;
     }
+    if(!CameraPropertyCases() || !PrepassCases() || !BillboardCases()) {
+        std::puts("FAIL: camera properties, prepass or billboard dispatch mismatch");
+        return 1;
+    }
+    std::printf("scene occlusion: %u checks ok\n",sceneChecks);
     std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate, quaternion skip, lock cone, occlusion query, bullet collector and cling ok");
     return 0;
 }
