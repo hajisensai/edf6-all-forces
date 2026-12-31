@@ -71,10 +71,9 @@ public:
     // The host's blast on one piece: numbered, applied, sent.
     bool Boom(std::uint32_t instance,float x,float z,float radius,float depth) {
         Spot& p=pieces[instance];
-        const Event e{node_.NextSeq(instance),instance,{x,0.0f,z},radius,1000.0f,depth};
-        if(!Dig1(p,e))return false;
-        node_.Dug(e,p.applied);
-        return true;
+        const Event e{0,instance,{x,0.0f,z},radius,1000.0f,depth};
+        return node_.HostDig(e,p.applied,[&](const Depths& d){p.depths=d;},
+                            [&](const Event& event){return Dig1(p,event);});
     }
     // The tick: every placed piece brought to the ledger.
     void Tick() {
@@ -584,6 +583,152 @@ static void TestRestartSameMap() {
     CHECK(a.Hash(0)==host.Hash(0) && a.pieces[0].applied.seq==1 && a.pieces[2].depths.empty());
 }
 
+// A role handoff is not a mission start. Exercise exactly the terrain
+// callbacks that the transport invokes: transient reset, joins, packets,
+// and the first numbered blast of the new authority.
+static void TestHostHandoff() {
+    Machine old(1,true),next(2,false),observer(3,false);
+    Setup({&old,&next,&observer});
+    CHECK(old.Boom(0,20,20,8,.6f));
+    CHECK(old.Boom(0,26,22,6,.4f));
+    CHECK(old.Boom(1,52,41,8,.5f));
+    Pump();
+    const auto key=old.node_.Book().Of();
+    const auto epoch=next.node_.Book().Epoch();
+    const auto h0=old.Hash(0),h1=old.Hash(1);
+    CHECK(key.run!=1 && next.Hash(0)==h0 && observer.Hash(1)==h1);
+    // Do not splice together snapshot fragments from two different
+    // senders, even though both advertise this same map and run.
+    Depths partial;
+    for(unsigned i=0;i<=kSnapshotRows;++i)partial[i]={2,13};
+    const auto parts=EncodeSnapshot(key,2,7,partial);
+    CHECK(parts.size()==2);
+    if(parts.size()!=2)return;
+    observer.node_.Receive(1,parts.front().data(),parts.front().size());
+    const auto stale=EncodeEvent(key,Event{3,0,{5,0,5},3,1000,.25f});
+    for(auto* m:room)m->node_.RoomReset();
+    old.host_=false;old.hostPeer=2;old.peers={2};
+    next.host_=true;next.peers={1,3};
+    observer.hostPeer=2;observer.peers={2};
+    observer.node_.Receive(2,parts.back().data(),parts.back().size());
+    CHECK(observer.node_.Book().Head(2)==0 && !observer.node_.Counts().snapshots);
+    CHECK(next.node_.RoundDue() && !old.node_.RoundDue());
+    CHECK(!old.Boom(1,41,32,6,.4f) && wires.empty());
+    // Old-host broadcasts cannot write into either side of the handoff.
+    for(auto* m:{&next,&observer}) {
+        const auto dropped=m->node_.Counts().dropped;
+        m->node_.Receive(1,stale.data(),stale.size());
+        CHECK(m->node_.Counts().dropped==dropped+1 && m->node_.Book().Head(0)==2);
+    }
+    CHECK(next.node_.NextSeq(0)==3);
+    CHECK(next.node_.Book().Of()==key && next.node_.Book().Epoch()==epoch);
+    CHECK(next.node_.Book().Head(1)==1);
+    CHECK(next.Boom(0,62,64,6,.5f));
+    Pump();
+    CHECK(next.Hash(0)!=h0 && next.pieces[0].applied.seq==3);
+    for(auto* m:room) {
+        CHECK(m->node_.Book().Of()==key && m->Hash(0)==next.Hash(0));
+        CHECK(m->Hash(1)==h1 && m->node_.Book().Head(1)==1);
+    }
+    Machine late(4,false);
+    late.hostPeer=2;late.pieces[0];late.pieces[1];room.push_back(&late);
+    late.node_.Mission(789);
+    next.node_.Joined(4);
+    Pump();
+    CHECK(late.node_.Book().Of()==key && late.Hash(0)==next.Hash(0) && late.Hash(1)==h1);
+    CHECK(next.node_.HashRound()==2 && !next.node_.RoundDue());
+    Pump();
+    // A fresh mission in another room, on exactly the same map. The
+    // previous key must not bring a single crater back into the new one.
+    for(auto* m:room)m->node_.RoomReset();
+    observer.node_.Mission(234);observer.Tick();
+    const auto oldFromCurrent=EncodeEvent(key,Event{1,0,{7,0,7},3,1000,.25f});
+    observer.node_.Receive(2,oldFromCurrent.data(),oldFromCurrent.size());
+    observer.Tick();
+    CHECK(!observer.node_.Book().Of().run && observer.pieces[0].depths.empty());
+    next.node_.Mission(key.run);
+    next.Tick();wires.clear();
+    CHECK(next.node_.Book().Of()!=key && next.node_.NextSeq(0)==1 && next.pieces[1].depths.empty());
+}
+
+// The final event of the previous host can be in the ledger before the
+// next game-thread Bring. Use run 1 so even the old default host key
+// matches; losing the first crater here is an independent ordering bug.
+static void TestHandoffBeforeTick() {
+    Machine old(1,true),next(2,false);
+    Setup({&old,&next});Pump();
+    old.node_.Mission(1);next.node_.Mission(720);Pump();
+    CHECK(old.node_.Book().Of().run==1 && old.Boom(0,14,14,6,.5f));
+    CHECK(wires.size()==1);
+    if(wires.empty())return;
+    const auto msg=wires.front();wires.clear();
+    next.node_.Receive(msg.from,msg.bytes.data(),msg.bytes.size());
+    CHECK(next.node_.Book().Head(0)==1 && next.pieces[0].depths.empty());
+    old.node_.RoomReset();next.node_.RoomReset();
+    old.host_=false;old.hostPeer=2;next.host_=true;
+    CHECK(next.Boom(0,66,66,6,.5f));
+    Pump();
+    CHECK(next.node_.Book().Head(0)==2 && next.pieces[0].applied.seq==2);
+    CHECK(next.Hash(0)==old.Hash(0) && DepthOf(next.pieces[0].depths,14,14)>0.f);
+    CHECK(DepthOf(next.pieces[0].depths,66,66)>0.f);
+}
+
+static void TestHandoffDuringPreload() {
+    Machine old(1,true),next(2,false);
+    next.data=0;
+    Setup({&old,&next});
+    CHECK(old.Boom(0,24,16,6,.4f));
+    Pump();
+    const auto key=old.node_.Book().Of();
+    CHECK(next.node_.Book().Of()==key && next.pieces[0].depths.empty());
+    next.node_.RoomReset();next.host_=true;
+    next.node_.Joined(1);
+    CHECK(!next.node_.RoundDue() && next.node_.HashRound()==0);
+    CHECK(wires.empty() && next.node_.Book().Of()==key && next.node_.Book().Head(0)==1);
+    wires.clear();
+    next.data=kData;next.Tick();
+    CHECK(next.node_.RoundDue());
+    CHECK(next.node_.Book().Of()==key && next.Hash(0)==old.Hash(0));
+}
+
+static void TestPromotedCheckpoint() {
+    Machine old(1,true),next(2,false),late(3,false);
+    Setup({&old,&next});Pump();
+    CHECK(old.Boom(0,13,33,12,.5f));
+    const auto key=old.node_.Book().Of();
+    wires.clear();
+    const auto grid=EncodeSnapshot(key,0,1,old.pieces[0].depths);
+    CHECK(grid.size()>1);
+    for(const auto& packet:grid)next.node_.Receive(1,packet.data(),packet.size());
+    CHECK(next.node_.Book().Head(0)==1 && next.pieces[0].depths.empty());
+    next.node_.RoomReset();old.node_.RoomReset();
+    old.host_=false;old.hostPeer=2;next.host_=true;
+    // Joining is the new host's first operation, before any local blast.
+    room.push_back(&late);late.hostPeer=2;late.pieces[0];late.node_.Mission(415);
+    wires.clear();   // rely on Joined alone, not a second replay from the hello
+    next.peers.push_back(3);next.node_.Joined(3);
+    CHECK(next.node_.Book().Of()==key && next.node_.Counts().joinSnapshots==1);
+    CHECK(next.Boom(0,57,27,8,.45f));
+    Pump();
+    CHECK(DepthOf(next.pieces[0].depths,13,33)>0.f && old.Hash(0)==next.Hash(0));
+    CHECK(next.Hash(0)==late.Hash(0) && late.pieces[0].applied.seq==2);
+}
+
+static void TestHostToGuestRestart() {
+    Machine m(1,true);
+    Setup({&m});
+    CHECK(m.Boom(0,20,20,8,.6f));
+    const auto previous=m.node_.Book().Of();
+    m.node_.RoomReset();m.host_=false;m.hostPeer=2;
+    m.node_.Mission(777);m.Tick();
+    const auto old=EncodeEvent(previous,Event{1,0,{8,0,8},6,1000,.25f});
+    m.node_.Receive(2,old.data(),old.size());
+    m.Tick();
+    CHECK(m.node_.Left()==previous && m.node_.Book().Of()!=previous);
+    CHECK(m.pieces[0].depths.empty());
+    wires.clear();
+}
+
 int main() {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     std::puts("wire");TestWire();
@@ -595,6 +740,8 @@ int main() {
     std::puts("join");TestJoin();
     std::puts("repair");TestRepair();
     std::puts("checkpoints");TestCheckpoints();
+    std::puts("host handoff");TestHostHandoff();TestHostToGuestRestart();
+    std::puts("handoff before first tick");TestHandoffBeforeTick();TestHandoffDuringPreload();TestPromotedCheckpoint();
     std::puts("new run");TestNewRun();
     std::puts("restart same map");TestRestartSameMap();
     if(g_fail){std::printf("%d failed\n",g_fail);return 1;}

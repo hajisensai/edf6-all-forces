@@ -84,7 +84,92 @@ bool Agree(const Machine& a,const Machine& b) {
 }
 }  // namespace
 
+static void TestHostHandoff() {
+    Machine old(1,true),next(2,false),observer(3,false),late(4,false);
+    machines={&old,&next,&observer};wires.clear();
+    old.peers={2,3};old.room.Start(8521);next.room.Start(0);observer.room.Start(0);
+    Deliver();
+    const unsigned char state[]={5,6};
+    CHECK(old.room.Dig(0,1,2,5,1)==1);
+    CHECK(old.room.PostState(StateChannel::objects,2,3,state,sizeof state)==2);
+    CHECK(old.room.Shift({1,-32768.,32768.}));
+    Deliver();
+    const auto key=old.room.Key();
+    const auto origin=old.origin;
+    CHECK(Agree(old,next) && Agree(old,observer));
+    CHECK(next.states.count(2) && observer.origin==origin);
+    // Discard peer-specific replay and partial tables on a transport
+    // change, keeping the world that this mission is still playing.
+    Edits pending;
+    for(unsigned i=1;i<=kTableRows+1;++i) {
+        Event event;event.seq=10+i;event.radius=5;event.depth=2;event.x=7*i;
+        CHECK(pending.Apply(event));
+    }
+    const auto fragments=EncodeTable(key,pending);
+    CHECK(fragments.size()==2);
+    if(fragments.size()!=2)return;
+    observer.room.Receive(1,fragments.front().data(),fragments.front().size());
+    old.blockedPeer=3;old.room.Joined(3);
+    CHECK(old.room.Pending()==1);
+    for(auto* m:machines)m->room.RoomReset();
+    old.host_=false;old.hostPeer=2;old.peers={2};old.blockedPeer=0;
+    next.host_=true;next.peers={1,3};
+    observer.hostPeer=2;observer.peers={2};
+    CHECK(!old.room.Pending() && !old.room.RoundDue() && next.room.RoundDue());
+    const auto droppedPart=observer.room.Counts().dropped;
+    observer.room.Receive(2,fragments.back().data(),fragments.back().size());
+    CHECK(observer.room.Counts().dropped==droppedPart+1 && Agree(observer,next));
+    const Bytes stale=EncodeShift(key,{2,32768.,0.});
+    for(auto* m:{&next,&observer}) {
+        const auto dropped=m->room.Counts().dropped;
+        m->room.Receive(1,stale.data(),stale.size());
+        CHECK(m->room.Counts().dropped==dropped+1 && m->origin==origin);
+    }
+    // A new host sending live traffic before any replay must not erase
+    // the previous digs, state or shifted origin on its peers.
+    CHECK(next.room.Dig(1,40,20,9,2)==3);
+    CHECK(next.room.Key()==key);
+    Deliver();
+    for(auto* m:machines) {
+        CHECK(Agree(*m,next) && m->room.Key()==key && m->room.Table().Head()==3);
+        CHECK(m->origin==origin && m->room.Where()==origin);
+        CHECK(m->states.count(2) && m->room.StatesIn(BlockOf(2,3)).size()==1);
+    }
+    CHECK(old.room.PostState(StateChannel::objects,12,3,state,sizeof state)==0);
+    Deliver();
+    CHECK(next.states.count(4) && observer.states.count(4));
+    late.hostPeer=2;machines.push_back(&late);
+    late.room.Start(0);next.room.Joined(4);Deliver();
+    CHECK(Agree(next,late) && late.origin==origin && late.room.Key()==key && late.states.size()==2);
+    next.room.HashRound();Deliver();
+    CHECK(!next.room.RoundDue() && observer.room.Key()==key && Agree(next,observer));
+    // A different room starting a new mission on the same map.
+    for(auto* m:machines)m->room.RoomReset();
+    observer.room.Start(0);observer.origin={};
+    observer.room.Receive(2,stale.data(),stale.size());
+    CHECK(observer.room.Left()==key && !observer.room.Key().run && !observer.origin.epoch);
+    CHECK(!observer.game.Count() && observer.states.empty() && !observer.room.Where().epoch);
+    next.room.Start(key.run);
+    CHECK(next.room.Key()!=key && !next.game.Count() && !next.room.Where().epoch && next.states.empty());
+    CHECK(next.room.Dig(0,5,6,8,1)==1);
+    wires.clear();
+}
+
+static void TestHostToGuestRestart() {
+    Machine m(1,true);
+    machines={&m};wires.clear();
+    m.room.Start(567);CHECK(m.room.Dig(0,1,2,5,1)==1);
+    const auto previous=m.room.Key();
+    m.room.RoomReset();m.host_=false;m.hostPeer=2;
+    m.room.Start(0);
+    const auto old=EncodeShift(previous,{1,32768.,0.});
+    m.room.Receive(2,old.data(),old.size());
+    CHECK(m.room.Left()==previous && !m.room.Key().run && !m.origin.epoch);
+    wires.clear();
+}
+
 int main() {
+    TestHostHandoff();TestHostToGuestRestart();
     // the wire
     {
         static_assert(terraindig::net::kVersion==10,"TDIG v10");

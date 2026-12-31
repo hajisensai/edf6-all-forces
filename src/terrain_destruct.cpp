@@ -2235,6 +2235,13 @@ void Joined(std::uint32_t peer) noexcept {
 }
 void NetReset() noexcept { node.RoomReset();StreamWorldNetReset(); }
 
+// The active owner can inherit an unplayed prefix. Replay it on the
+// same placement under placeLock before committing a new dig.
+void HostDig(Placed& p,const terraindig::Event& e) noexcept {
+    node.HostDig(e,p.applied,[&p](const terraindig::Depths& d){ SetDepths(p,d,d.empty() ? "whole again" : "the host's grid"); },
+                 &Apply);
+}
+
 // Every placement brought to the room's ledger (placeLock held): a guest's the host's events and grids; anything of
 // another map / run put back whole.
 void BringAll() noexcept {
@@ -2335,8 +2342,8 @@ void HostModelBlast(const Heard& h) noexcept {
             }
             if(!inside || !Resolve(p))continue;
             terraindig::Event e=t;
-            e.seq=node.NextSeq(p.instance);e.instance=p.instance;
-            if(Apply(e))node.Dug(e,p.applied);
+            e.instance=p.instance;
+            HostDig(p,e);
         }
         ReleaseSRWLockExclusive(&placeLock);
     };
@@ -2405,9 +2412,9 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
                         static_cast<double>(params.damageRef));
                 continue;
             }
-            const terraindig::Event e{node.NextSeq(p.instance),p.instance,{h.centre[0],h.centre[1],h.centre[2]},h.radius,
+            const terraindig::Event e{0,p.instance,{h.centre[0],h.centre[1],h.centre[2]},h.radius,
                                       h.damage,depth};
-            if(Apply(e))node.Dug(e,p.applied);
+            HostDig(p,e);
         }
         ReleaseSRWLockExclusive(&placeLock);
     }
@@ -2430,9 +2437,9 @@ void HostMelts(const std::vector<Melt>& list) noexcept {
                 inside=inside && m.centre[k]>=lo-m.radius && m.centre[k]<=in.whi[k]+m.radius;
             }
             if(!inside || !Resolve(p))continue;
-            const terraindig::Event e{node.NextSeq(p.instance),p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
+            const terraindig::Event e{0,p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
                                       m.depth,m.opening,m.ridge,m.paving,m.reuse};
-            if(Apply(e))node.Dug(e,p.applied);
+            HostDig(p,e);
         }
         ReleaseSRWLockExclusive(&placeLock);
     }
