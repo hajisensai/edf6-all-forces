@@ -44,6 +44,8 @@
 // touched. The render thread does draw the recording while the ticks run (R1, docs/re/unlimited-fps-re.md §4.3.2): the one
 // tick-side copy over a drawn pose found, the hit reaction's (0x571E40), waits for the end fence (frame_rate_tick_pose.cpp).
 #include "frame_rate_view.h"
+#include "picture_modes.h"
+#include "picture_poses.h"
 #include "distant_pose.h"
 #include "sim_lod.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
@@ -197,7 +199,7 @@ void StepRoot(const void* camera) noexcept {
     const void* const vc=v ? At<const void*>(v,kSelfCtrl) : nullptr;
     if(!pose || root.human!=h || root.humanCtrl!=hc || root.vehicle!=v || root.vehicleCtrl!=vc || root.inst!=inst) {
         // Boarding, a seat, down / revived, a cutscene: the game's own camera switch is a jump a blend would smear over.
-        if(root.samples)FrameRateCameraCut(camera);
+        if(root.samples || (root.human && picture::Now().poses))FrameRateCameraCut(camera);
         root=Root{};
         if(!pose)return;
         root.camera=camera;root.human=h;root.humanCtrl=hc;root.vehicle=v;root.vehicleCtrl=vc;root.inst=inst;
@@ -318,6 +320,12 @@ void RestoreCameras() noexcept {
 }
 void RestoreFrame() noexcept {
     RestoreCameras();
+    // Use the actual window ownership, not the next frame's mode. A
+    // mode change must never hand the same palette to both restorers.
+    if(picture::OwnsPoses()) {
+        picture::RestorePoses();
+        return;
+    }
     frameobjects::Restore();   // stage 4: written after fps-7's, back before it
     RestorePoses();
 }
@@ -392,15 +400,25 @@ void PoseFrame() noexcept {
 // every other object's root as the last tick left it and the recording copied it, before fps-7 writes the player's),
 // then the poses when due.
 void ProjectStart() noexcept {
-    __try {
-        SampleRoot();
-    } __except(EXCEPTION_EXECUTE_HANDLER) {
-        root.samples=0;
-    }
-    frameobjects::Sample(poseDue);
-    if(poseDue) {
-        poseDue=false;
-        PoseFrame();
+    if(picture::Now().poses) {
+        // The original recording already populated all current poses.
+        // A missing snapshot therefore leaves the exact current frame.
+        root.samples=0;root.pending=0;
+        if(poseDue) {
+            poseDue=false;
+            picture::DrawPoses(alphaNow);
+        }
+    } else {
+        __try {
+            SampleRoot();
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            root.samples=0;
+        }
+        frameobjects::Sample(poseDue);
+        if(poseDue) {
+            poseDue=false;
+            PoseFrame();
+        }
     }
 #if defined(EDF6VehicleCrew_EXPORTS)
     distant::Eyes eyes{};
@@ -497,6 +515,10 @@ void BeforeProject(void* camera,const int*,bool first) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 }  // namespace
+
+picture::PosePlayer picture::PoseSubject() noexcept {
+    return {root.human,root.humanCtrl,root.vehicle,root.vehicleCtrl,root.inst};
+}
 
 namespace framerateview {
 void BeginFrame(std::uint32_t ticks,float alpha) noexcept {

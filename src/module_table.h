@@ -512,7 +512,6 @@ constexpr InstallEntry kInstalls[]={
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
     // the flip model only behind the developer switch FrameRateFlip). Not with EDF6VR (it paces frames itself).
     {IP::kBeforeAppInit,Id::kFrameRate,&Install<&InstallFrameRate>},
-    {IP::kBeforeAppInit,Id::kPicture,&Install<&picture::Install>},
     {IP::kBeforeAppInit,Id::kNativePerformance,[](const LoadContext&) noexcept {
         if(!Cfg().enabled)return;
         Log("BONES subtree composition: %u/3 native callers redirected",InstallNativeBoneUpdate());
@@ -520,6 +519,8 @@ constexpr InstallEntry kInstalls[]={
         Log("BONES bounds and draw pose: AVX=%d",InstallNativePoseSync());
         Log("PHYSICS attachment and collision: %u/%u native paths optimized",InstallNativeBodyMath(),kNativeBodyMathSites);
     }},
+    // Snapshot binding needs the recording observer installed by InstallNativePoseSync above.
+    {IP::kBeforeAppInit,Id::kPicture,&Install<&picture::Install>},
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
@@ -692,7 +693,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kSceneMapPoses,&Install<&scenedraw::InstallMapPoses>},
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
-    {IP::kLast,Id::kSnapshotProbe,&Install<&snapshot::InstallProbe>},   // SnapshotProbe is off by default.
+    {IP::kLast,Id::kSnapshotProbe,&Install<&snapshot::InstallProbe>},   // Exclusive measurement reader on the shared completed-step dispatcher.
     {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the

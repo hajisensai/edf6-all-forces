@@ -85,6 +85,7 @@ public:
 bool Install() noexcept;
 bool Installed() noexcept;
 const Modes& Now() noexcept;
+bool PosesLatched() noexcept;   // before the recording, independent of a prior skipped camera
 void Refuse(const char* reason) noexcept;
 void Latch() noexcept;
 bool AtWindow(WindowFn callback) noexcept;

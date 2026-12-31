@@ -62,6 +62,7 @@ float FrameRateAlpha() noexcept {return .25f;}
 namespace picture {
 PosePlayer PoseSubject() noexcept {return {owner[1],controls[1],owner[0],controls[0],instances[0]};}
 const Modes& Now() noexcept {return modes;}
+bool PosesLatched() noexcept {return modes.poses;}
 std::uint32_t Epoch() noexcept {return windows.Epoch();}
 bool AtWindow(WindowFn callback) noexcept {return windows.Add(callback);}
 void Refuse(const char* reason) noexcept {Expect(false,reason);}

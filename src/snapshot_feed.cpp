@@ -12,7 +12,7 @@ enum class InstallState { Pending,Ready,Refused };
 InstallState installed=InstallState::Pending;
 AfterStep listeners[4]{};
 unsigned size=0;
-bool sealed=false,active=false,conflict=false;
+bool sealed=false,active=false;
 StepClock clock;
 const void* owner=nullptr;
 std::uint64_t latest=0;
@@ -61,14 +61,6 @@ bool Add(AfterStep fn) noexcept {
     for(unsigned i=0;i<size;++i)if(listeners[i]==fn)return false;
     listeners[size++]=fn;
     return true;
-}
-
-picture::Modes Resolve(picture::Modes requested,picture::Modes ready,bool probe) noexcept {
-    const bool refused=probe && picture::Close(requested).poses;
-    if(refused && !conflict)Log("PICTURE poses off: SnapshotProbe");
-    conflict=refused;
-    if(probe)ready.poses=false;
-    return picture::Available(requested,ready);
 }
 
 bool Select(bool poses,bool probe) noexcept {

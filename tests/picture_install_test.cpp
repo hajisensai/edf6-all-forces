@@ -1,6 +1,7 @@
 // Exercise install and runtime switching separately: refusal is process-wide.
 #include "picture_modes.h"
 #include "picture_record.h"
+#include "picture_poses.h"
 #include "picture_shadow.h"
 #include "frame_rate.h"
 #include "config.h"
@@ -32,6 +33,9 @@ bool Install() noexcept {++owners;return true;}
 bool InstallSplit(Halves parts) noexcept {slots=parts;return true;}
 }
 namespace picture {
+unsigned poseInstalls=0,poseResets=0;
+bool InstallPoses() noexcept {++poseInstalls;return true;}
+void ResetPoses() noexcept {++poseResets;}
 bool InstallShadow() noexcept {return fence;}
 void CollectShadow() noexcept {}
 void AbortShadow() noexcept {}
@@ -76,6 +80,14 @@ int main(int argc,char** argv) {
         state=Shadow::kOk;
         Check(slots.window(&systemObject)==&pictureObject && Now().record && windowCount==2 &&
               WindowStep()==2,"new binding after unsupported frame");
+        config.snapshotPoses=1;
+        Latch();
+        Check(poseInstalls==1 && Now().poses && PosesLatched(),"late pose activation");
+        config.snapshotProbe=1;
+        Latch();
+        Check(!Now().poses && !PosesLatched() && poseResets && Now().record,"probe owns the only reader");
+        config.snapshotProbe=0;
+        config.snapshotPoses=0;
         config.splitRecord=0;
         Latch();
         Check(!slots.enabled() && !Now().Bits(),"hot disable");

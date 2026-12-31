@@ -24,6 +24,7 @@ bool InstallPoses() noexcept;
 void BeginPoses() noexcept;
 void BindPoses(bool newStep) noexcept;
 void DrawPoses(float alpha) noexcept;
+bool OwnsPoses() noexcept;
 void RestorePoses() noexcept;
 void ResetPoses() noexcept;
 const PoseTarget* TargetOf(const void* poseArray) noexcept;

@@ -151,7 +151,7 @@ bool InstallPoses() noexcept {
 }
 void BeginPoses() noexcept {
     window.recording=false;
-    if(!feed::Select(Now().poses,Cfg().snapshotProbe!=0))return;
+    if(!feed::Select(PosesLatched(),Cfg().snapshotProbe!=0))return;
     snapshot::BeginRecord();
     window.recording=true;
 }
@@ -164,6 +164,7 @@ void DrawPoses(float alpha) noexcept {
     __try { window.table.Draw(Epoch(),alpha); }
     __except(EXCEPTION_EXECUTE_HANDLER) {Refuse("pose write");}
 }
+bool OwnsPoses() noexcept {return window.epoch || bool(feed::View());}
 void RestorePoses() noexcept {
     if(window.epoch) {
         const bool check=Cfg().debug!=0;
