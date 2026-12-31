@@ -38,6 +38,7 @@ guards!(
     sound_async_guard,
     streamworld_parked_guard,
     streamworld_props_voxel_guard,
+    unit_step_guard,
 );
 
 fn main() -> ExitCode {

@@ -102,6 +102,9 @@
 #include "object_update_mt.h"
 #include "crowd_pose.h"
 #include "step_ab.h"
+#include "unit_step.h"
+#include "unit_stats.h"
+#include "wheel_probe.h"
 #include "scene_pool.h"
 #include "floatgun.h"
 #include "firstperson.h"
@@ -266,6 +269,9 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
     M(kStepAb,"step ab",nullptr) \
     M(kCrowdPose,"crowd pose","its step's tables are dropped by step ab's reset") \
+    M(kUnitStats,"unit stats",nullptr) \
+    M(kUnitStep,"unit step",nullptr) \
+    M(kWheelProbe,"wheel probe",nullptr) \
     M(kNanWriter,"nan writer",kLoadOnly) \
     M(kClingHitGuard,"cling hit guard",kLoadOnly) \
     M(kScenePool,"scene pool",kLoadOnly) \
@@ -558,6 +564,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
     {IP::kFeatures,Id::kStepAb,&Install<&stepab::Install>},   // before the performance probe chains over its call sites
     {IP::kFeatures,Id::kCrowdPose,&Install<&crowdpose::Install>},
+    {IP::kFeatures,Id::kUnitStep,&Install<&unitstep::Install>},
+    {IP::kFeatures,Id::kWheelProbe,&Install<&InstallWheelProbe>},
     {IP::kFeatures,Id::kNanWriter,&Install<&nanwatch::InstallNanWriter>},   // Debug=1: the 14 callers of the body place write checked for NaN (nan_watch.h, #148)
     {IP::kFeatures,Id::kClingHitGuard,&Install<&clinghit::InstallClingHitGuard>},   // the Cling controller takes no ground hit with a NaN point / normal (cling_hit.h, #148)
     {IP::kFeatures,Id::kScenePool,&Install<&InstallScenePool>},   // the stock xgs job pool's batches on the plugin's pool (ini ScenePool; scene_pool.cpp)
@@ -693,6 +701,9 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kGround,&Call<&ResetGround>},
     {RP::kMissionState,Id::kNpcGunners,&Call<&ResetNpcAi>},
     {RP::kMissionState,Id::kNpcParallel,&Call<&ResetNpcParallel>},   // the soldiers' parallel Decide: guesses, intents, counts (npcai.cpp mt)
+    {RP::kMissionState,Id::kUnitStats,&Call<&unitstats::Reset>},
+    {RP::kMissionState,Id::kUnitStep,&Call<&unitstep::Reset>},
+    {RP::kMissionState,Id::kWheelProbe,&Call<&ResetWheelProbe>},
     {RP::kMissionState,Id::kQMarks,&Call<&ResetQMarks>},   // the Q marks, ours and the teammates' (qmark.cpp)
     {RP::kMissionState,Id::kAutoTurret,&Call<&AutoTurretMissionReset>},   // EDF6AutoTurret's auto-aim back to its ini's (off), its lock let go (turretaim.cpp)
     {RP::kMissionState,Id::kNpcPost,&Call<&ResetNpcPosts>},

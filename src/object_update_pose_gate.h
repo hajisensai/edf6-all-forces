@@ -12,17 +12,19 @@ inline const GateSite* StandingPoseSite() noexcept {
            gate.src==Src::kRcx && gate.size==9)return &gate;
     return nullptr;
 }
-constexpr unsigned kQueryFunctions[]={0x11A7EE0,0x11A7480,0x11A77C0};
+constexpr unsigned kQueryFunctions[]={0x11A7EE0,0x11A7480,0x11A77C0,0x11A70B0};
 constexpr unsigned kQueryCount=sizeof kQueryFunctions/sizeof kQueryFunctions[0];
-inline const GateSite* QueryGateSite(unsigned function) noexcept {
-    for(const auto& g:kGateSites)if(g.function==function) {
+template<class Sites> inline const GateSite* QueryGateSite(unsigned function,const Sites& sites) noexcept {
+    for(const auto& g:sites)if(g.function==function) {
         if(function==kQueryFunctions[0] && g.site==0x11A7F1E && g.src==Src::kR8 && g.gate==Gate::kRay && g.size==7)return &g;
+        if(function==kQueryFunctions[3] && g.site==0x11A70EE && g.size==6 && g.src==Src::kRcx && g.gate==Gate::kBox)return &g;
         if(g.src!=Src::kRcx || g.gate!=Gate::kBody)return nullptr;
         if(function==kQueryFunctions[1] && g.site==0x11A74A7 && g.size==7)return &g;
         if(function==kQueryFunctions[2] && g.site==0x11A77F1 && g.size==6)return &g;
     }
     return nullptr;
 }
+inline const GateSite* QueryGateSite(unsigned function) noexcept { return QueryGateSite(function,kGateSites); }
 inline bool VerifyGateBytes(const GateSite* g,const unsigned char* site,const unsigned char* installed,
                             const volatile std::uint32_t* pending,const void* flush) noexcept {
     if(!g || g->size<5 || g->size>sizeof g->bytes || !site || !installed || !pending || !flush || *site!=0xE9)return false;

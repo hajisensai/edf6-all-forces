@@ -22,6 +22,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "unit_stats.h"
 #include "mech_worm.h"
 #include "ammo_ballistics.h"
 #include "jet.h"
@@ -491,6 +492,8 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
     const bool timed=cfg.debug && cfg.perfProbe && perfprobe::work::gameThread;
     const LONGLONG begin=timed ? perfprobe::work::Now() : 0;
     const Before b=Read(obj);
+    // A lethal call can invalidate the enemy's lock points before it returns.
+    const auto kind=unitstats::active && b.ok && !b.dead ? unitstats::BeforeHit(obj) : unitstats::Kind::count;
     const LONGLONG pre=timed ? perfprobe::work::Now()-begin : 0;
     const std::uintptr_t r=damageNext(obj,gdi,r8,r9);
     // Exclude the native handler, including any nested damage and the number hook.
@@ -498,6 +501,8 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
     After a;
     if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a)) {
         const float change=b.hp-a.hp;
+        if(cfg.unitStats && !b.dead && std::isfinite(change) && change>0.0f)
+            unitstats::Hit(obj,kind,a.attacker,change,a.hp,a.dead);
         const bool bookHit=on && std::isfinite(change) && change!=0.0f;
         const bool credit=!b.dead && a.dead && VehiclerLogisticsWanted();
         if(bookHit || credit) {
