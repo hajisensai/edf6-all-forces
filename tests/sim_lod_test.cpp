@@ -25,7 +25,7 @@ void Timing(){
         }
     }
     std::mt19937 rng(1231);
-    unsigned step=0xffffff00u,last=step,promoted=0;
+    unsigned step=0xffffff00u,last=step,promoted=0,promised=1;
     c.Start(step);
     for(int left=200000;left>0;){
         int count=1+static_cast<int>(rng()%3);
@@ -33,14 +33,29 @@ void Timing(){
         left-=count;
         for(int rem=count-1;rem>=0;--rem,++step){
             StepArg arg{.016f,rem,count,step};
-            auto act=c.Next(arg,1+rng()%3,step).act;
+            const auto choice=c.Next(arg,1+rng()%3,step);
+            const auto act=choice.act;
             CHECK(step-last<=3);
             if(act==Act::promote)++promoted;
-            if((!rem && act==Act::stock)||act==Act::full||act==Act::promote)last=step;
+            if(!ArgFor(arg,act).remaining){
+                CHECK(promised==1 || step-last<=promised);
+                if(act==Act::promote)CHECK(choice.span==static_cast<unsigned>(rem));
+                last=step;
+                promised=choice.span;
+            }
             CHECK(ArgFor(arg,act).remaining==(act==Act::skip?1:act==Act::promote?0:rem));
         }
     }
     CHECK(promoted>0);
+    for(unsigned n:{2u,3u}){
+        c.Start(0);
+        CHECK(c.Next(Tick(0),n,n-1).span==n);
+        if(n==3)CHECK(c.Next(Tick(1),n,0).act==Act::skip);
+        CHECK(c.Next({.016f,2,3,n-1},n,0).act==Act::stock);
+        const auto due=c.Next({.016f,1,3,n},n,0);
+        CHECK(due.act==Act::promote && due.span==1);
+        CHECK(c.Next({.016f,0,3,n+1},n,0).act==Act::stock && c.span==1);
+    }
     c.Start(0);
     for(unsigned i=0;i<3000;++i){
         StepArg arg{.016f,2-static_cast<int>(i%3),3,i};

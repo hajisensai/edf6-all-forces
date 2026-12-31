@@ -62,6 +62,7 @@ struct Actor {
         Put<float>(o,kHp,200.f);
         Put<float>(o,kPosition,x);
         o[0x711]=2;
+        if(type==soldier)o[0x12D4]=1;
     }
     ~Actor(){Reset();CHECK(ctrl[3]==1 && other[3]==1);}
 };
@@ -94,7 +95,7 @@ Pair Both(Actor& actor){
     CHECK(!std::memcmp(&original,&arg,sizeof arg) && span==1);
     for(auto s:{p.pre,p.post}){
         auto expected=arg;
-        if(!s.original)expected.remaining=1;
+        if(!s.original)expected.remaining=arg.remaining?0:1;
         CHECK(!std::memcmp(&s.value,&expected,sizeof arg));
     }
     CHECK(p.pre.steps==1);
@@ -281,17 +282,30 @@ void CatchUp(){
     Start();CHECK(!Both(a).post.original);
     Start();
     arg.count=3;arg.remaining=2;
-    const auto original=arg;
-    auto expected=arg;
-    expected.remaining=0;
-    Pre(a.o,&arg,&Capture);
-    CHECK(!seen.original && !std::memcmp(&seen.value,&expected,sizeof expected));
-    filter(a.o,&arg,&Update);
-    CHECK(!seen.original && !std::memcmp(&seen.value,&expected,sizeof expected));
-    CHECK(!std::memcmp(&arg,&original,sizeof arg) && span==1);
-    for(int i=1;i>=0;--i){
-        Start();arg.count=3;arg.remaining=i;
-        CHECK(Stock(Both(a)));
+    CHECK(Stock(Both(a)));
+    Start();arg.count=3;arg.remaining=1;
+    const auto due=Both(a);
+    CHECK(!due.pre.original && !due.post.original && due.post.steps==1);
+    Start();arg.count=3;
+    CHECK(Stock(Both(a)));
+    for(unsigned type:{soldier,human,ground})for(int mode:{0,1,2}){
+        Reset(); // first reduced write has phase zero
+        Actor b(type,350);
+        if(type==soldier)b.o[0x12D4]=static_cast<unsigned char>(mode);
+        else Put<int>(b.o,0x9CC,mode);
+        Warm(b,2);
+        Start();
+        const bool scaled=type==soldier?mode!=0:type==human && mode!=1;
+        CHECK(Both(b).post.steps==(scaled?2u:1u));
+        Start();CHECK(!Both(b).pre.original);
+        Start();arg.count=3;arg.remaining=2;
+        const auto promoted=Both(b);
+        CHECK(!promoted.pre.original && promoted.post.original==(type==ground));
+        CHECK(promoted.post.steps==(scaled && (type!=human || mode==2)?2u:1u));
+        for(int i=1;i>=0;--i){
+            Start();arg.count=3;arg.remaining=i;
+            CHECK(Stock(Both(b)));
+        }
     }
 }
 

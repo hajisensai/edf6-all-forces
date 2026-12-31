@@ -183,6 +183,16 @@ Entry* Select(unsigned char* o,const StepArg& arg){
     const auto period=Rate(e,o,hp,pos,arg.step);
     const auto last=e.cadence.last;
     e.choice=kind==Kind::air ? Choice{Act::stock,1} : e.cadence.Next(arg,period,e.serial);
+    // 57518C ignores remaining when +12D4 is clear. 496B81/496C48 skip
+    // only in mode 2. We force mode 0 to 2 on synthetic skips only, so
+    // after a promotion mode 0 writes again on the very next native tick.
+    if(e.choice.span>1){
+        if(kind==Kind::soldier && !o[0x12D4])e.choice.span=1;
+        if(kind==Kind::humanoid){
+            const int mode=At<int>(o,0x9CC);
+            if(mode!=2 && (mode!=0 || e.choice.act==Act::promote))e.choice.span=1;
+        }
+    }
     e.hp=hp;e.seen=arg.step;e.period=static_cast<std::uint8_t>(period);
     std::memcpy(e.position,pos,sizeof e.position);
     ++stats.tracked;++adoption.tracked;
@@ -241,8 +251,9 @@ auto Dispatch(void* o,void* arg,Fn update) {
         }
         copy=ArgFor(step,choice.act);
         arg=&copy;
-    }else if constexpr(slot5){
-        if(choice.act==Act::full && choice.span>1){
+    }
+    if constexpr(slot5){
+        if(choice.span>1){
             SetObjectUpdateSpan(choice.span);
             scope.scaled=true;
         }

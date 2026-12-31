@@ -81,9 +81,9 @@ struct Cadence {
         const auto age=arg.step-last;
         if(arg.remaining>0){
             // A catch-up frame can put its final tick beyond our deadline.
-            if(span>1 && std::uint64_t(age)+static_cast<unsigned>(arg.remaining)>kLongest){
-                last=arg.step;span=1;
-                return {Act::promote,1};
+            if(span>1 && age>=span){
+                last=arg.step;span=static_cast<std::uint8_t>(arg.remaining);
+                return {Act::promote,span};
             }
             return {Act::stock,1};
         }
