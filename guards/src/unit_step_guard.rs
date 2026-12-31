@@ -1,6 +1,7 @@
 use crate::{re, repo::{Repo, Res}, srcscan::Src};
 
-pub const READS: &[&str] = &["src/unit_step.cpp", "src/seat_pick_logic.h", "src/npcai.cpp"];
+pub const READS: &[&str] = &["src/unit_step.cpp", "src/seat_pick_logic.h", "src/npcai.cpp",
+                            "src/wheel_probe_logic.h", "src/wheel_probe.cpp"];
 
 fn worker(body: &str) -> bool {
     let masked = Src::from_code(body.into()).mask;
@@ -13,6 +14,9 @@ pub fn run(repo: &Repo) -> Res {
     repo.need(!worker(fake.body("void Pick(")), "accepted worker logging")?;
     for (file, name) in [
         (READS[1], "void Pick("), (READS[1], "Verdict Judge("), (READS[2], "void PrepareItem("),
+        (READS[3], "void Prepare("), (READS[3], "void __fastcall Collect("), (READS[4], "void PrepareItem("),
+        (READS[3], "bool Pose("), (READS[3], "void InitHit("), (READS[3], "__m128 Transform("),
+        (READS[3], "void Matrix("), (READS[3], "void* Body("),
     ] {
         repo.expect(worker(repo.src(file)?.body(name)), format!("{file} {name} missing or unsafe"));
     }

@@ -1375,3 +1375,4 @@ src/npcai.cpp	Intent	routeGoal	frame	分叉决策的每帧寻路终点，每帧�
 src/seat_pick_logic.h	Asked	at	frame	仅在本步采用的求援点
 src/seat_pick_logic.h	Query	from,reach	frame	仅在本步使用的座位位置
 src/radar_dots.h	Instance	row	frame	雷达点的矩阵随本次绘制重建，不跨帧保留
+src/wheel_probe_logic.h	Answer	from	frame	仅用于本步投射起点的距离核验，换原点作废
