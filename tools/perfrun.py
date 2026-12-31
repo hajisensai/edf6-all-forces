@@ -89,6 +89,8 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
   --normal-priority the game at normal priority (default below normal: tests/autopilot/drive.py BELOW_NORMAL, so the
                     desktop stays usable under a bench of thousands)
   --audible         the game plays its sound (default: silent, tests/autopilot/drive.py; ask the user first)
+  --calls 0|1|2     D3D11 calls: off (default), counts or sampled timing. --ini D3DCalls=N wins.
+                    Records go to OUT/d3d-calls. Do not compare recorded and unrecorded runs.
 
 What it saves over doing the steps by hand: the range scenarios rewrite only the range mission's four files (gen.
 write_scenario) on the installed range, never the full install that regenerates every vehicle and touches Mods; the run
@@ -112,6 +114,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
 # a leg's clean window CONTENDED_BUSY busy with others on more than CONTENDED_OTHERS cores is flagged (contention)
@@ -506,7 +509,7 @@ def wait_population(game: str, log: str, timeout: float, gate=None, want: int = 
 
 # Changing these requires a new physics world or a new mission load. Re-enter for A and B alike.
 REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread'}
-FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix',
+FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix',
          'TexturePool', 'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent'}
 
 
@@ -595,7 +598,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     os.makedirs(out, exist_ok=True)
     plan = plan_for(scenario)
     warm = warm_for(scenario, opts['warm'])
-    marks: dict = {}
+    marks: dict = {'d3dCalls': records.mode_of(opts['calls'], tuple(opts['ini']))}
     log = plugin_log(game)
     # the plugin appends to its log across launches: only what this launch writes is this run's
     log_at = log_mark(log)
@@ -640,6 +643,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
         # frame split, the render thread and the channels (src/perf_probe.h)
         rc = drive.run(game, mission, opts['difficulty'], longest,
                        os.path.join(out, 'autopilot.log'), place=place, ini=('Debug=1', 'PerfProbe=1', *opts['ini']),
+                       calls=opts['calls'], calls_out=os.path.join(out, 'd3d-calls'),
                        shots=os.path.join(out, 'shots') if opts['shots'] else None,
                        extra=() if cycle else ('running',), keys=tuple(opts.get('keys', ())) if cycle else (),
                        during=None if cycle else during, gate=gate,
@@ -840,7 +844,7 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
             if leg['stay']:   # the mission the leg before is in: its ini only, reloaded by the plugin
                 mark = log_mark(plugin_log(game))
                 with gate.writing():
-                    drive.replace_placed(game, INI_DEST, drive.ini_text_with(state['ini'], tuple(leg['ini'])))
+                    drive.replace_placed(game, INI_DEST, drive.edit_ini(state['ini'], tuple(leg['ini'])))
                 marks['asked'] = time.time()
                 why = wait_reload(plugin_log(game), mark, RELOAD_TIMEOUT, gate)
                 if why:
@@ -857,7 +861,7 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
             reset_mark = log_mark(plugin_log(game)) if i else state['launch_mark']
             if i:
                 if leg['ini'] or legs[i - 1]['ini']:   # this leg's settings (or the launch's again) before its way in
-                    payload = drive.ini_text_with(state['ini'], tuple(leg['ini']))
+                    payload = drive.edit_ini(state['ini'], tuple(leg['ini']))
                     with gate.writing():
                         drive.replace_placed(game, INI_DEST, payload)
                     if opts.get('flip'):
@@ -934,14 +938,17 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
     warms = [(leg['warm'] if leg['warm'] is not None else STAY_SETTLE) if leg['stay'] else
              warm_for(leg['scenario'], leg['warm'] if leg['warm'] is not None else opts['warm']) for leg in legs]
     difficulties = [leg['difficulty'] if leg['difficulty'] is not None else opts['difficulty'] for leg in legs]
-    legmarks: list[dict] = [{} for _ in legs]
     skipped: list = [[] for _ in legs]
     launch_ini = ('Debug=1', 'PerfProbe=1', 'LivePerf=1', *opts['ini'])
+    initial_ini = (*launch_ini, *legs[0]['ini'])
+    # The hook reads the mode once, even if a later leg reloads the ini.
+    mode = records.mode_of(opts['calls'], initial_ini)
+    legmarks: list[dict] = [{'d3dCalls': mode} for _ in legs]
     # the launch's ini (before drive.run places it, from the game's own): a later leg's ini= go over it
-    state = {'gate': drive.Gate(), 'written': False, 'ini': drive.ini_with(game, launch_ini)}
+    state = {'gate': drive.Gate(), 'written': False, 'ini': drive.ini_with(game, records.with_mode(launch_ini, mode))}
     if 'frameratecap' in switch_names(opts.get('flip') or []):
         import support_config
-        initial = drive.ini_text_with(state['ini'], tuple(legs[0]['ini']))
+        initial = drive.edit_ini(state['ini'], tuple(legs[0]['ini']))
         cap = int(support_config.get(initial.decode('utf-8-sig'), 'FrameRateCap') or '170')
         if cap not in (-1, 1) and cap < 61:
             raise SystemExit('FrameRateCap=0 at launch installs no frame gate: start with --ini FrameRateCap=170')
@@ -961,7 +968,7 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
         rc = drive.run(game, leg_mission(legs[0]['scenario']), difficulties[0],
                        legs_longest(warms, opts['cpu'], opts['stacks'], opts['leg_timeout']),
                        os.path.join(out, 'autopilot.log'), place=placements(dll),
-                       ini=(*launch_ini, *legs[0]['ini']),
+                       ini=initial_ini, calls=opts['calls'], calls_out=os.path.join(out, 'd3d-calls'),
                        shots=os.path.join(out, 'shots') if opts['shots'] else None,
                        during=lambda: run_legs(game, legs, plans, warms, difficulties, dirs, legmarks, skipped, state,
                                                opts),
@@ -1068,7 +1075,7 @@ def options(argv: list[str]) -> tuple[str, dict]:
     opts = {'dll': DEFAULT_DLL, 'ab': None, 'rounds': 2, 'warm': None, 'cpu': 20, 'stacks': 20, 'interval': 2,
             'difficulty': 1, 'out': None, 'shots': False, 'restore': False, 'ini': [], 'presentmon': None,
             'cycle': 0, 'cycle_stay': 20.0, 'keys': [], 'legs': [], 'leg_timeout': 900.0, 'next_reboot': False,
-            'flip': None, 'normal_priority': False, 'audible': False}
+            'flip': None, 'normal_priority': False, 'audible': False, 'calls': 0}
     pos = []
     i = 0
     while i < len(argv):
@@ -1076,6 +1083,11 @@ def options(argv: list[str]) -> tuple[str, dict]:
         if a in ('--shots', '--restore', '--next-reboot', '--normal-priority', '--audible'):
             opts[a[2:].replace('-', '_')] = True
             i += 1
+        elif a == '--calls':
+            if i + 1 == len(argv):
+                raise SystemExit('--calls needs a value (0, 1 or 2)')
+            opts['calls'] = records.parse_mode(argv[i + 1])
+            i += 2
         elif a == '--ab':
             opts['ab'] = (os.path.abspath(argv[i + 1]), os.path.abspath(argv[i + 2]))
             i += 3
@@ -1201,6 +1213,9 @@ def loads_report(out: str) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if '--help' in argv or '-h' in argv:
+        print(__doc__)
+        return 0
     scenario, opts = options(argv)
     game = gamedir.find_or_dev()
     import drive

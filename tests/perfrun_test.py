@@ -340,6 +340,12 @@ def report_parsing() -> None:
         check('| A | run | 16.70 | n/a (counted steps) | 2.00% | 0 | 30.0 | 50 |' in t, 'the A/B table row (an older build: no steps a frame)')
         check('| AutoTurret |' in t, "the A/B table shows each round's AutoTurret")
         check('| B | failed | not sampled |' in t, 'a round without samples is a row, not a crash')
+        check('D3D11' not in t, 'older A/B runs default to recording off')
+        with open(os.path.join(failed, 'run.json'), 'w', encoding='utf-8') as f:
+            json.dump({'scenario': 'x', 'variant': 'B', 'd3dCalls': 2}, f)
+        warning = 'D3D11 调用记录开着（模式 2）：帧时偏慢，不能和没开的局比'
+        check(perf_report.ab_table([run, failed]).startswith(warning), 'A/B warns about mixed modes before the table')
+        check(perf_report.ab_table([failed, failed]).startswith(warning), 'A/B warns even when both recorded')
 
 
 def c_format(path: str, head: str) -> str:
@@ -387,8 +393,11 @@ def pacing_note() -> None:
         with open(log, 'w', encoding='utf-8') as f:
             f.write(f'[13:00:00.000] {off % 8}\n')
         with open(os.path.join(d, 'run.json'), 'w', encoding='utf-8') as f:
-            json.dump({'scenario': 'bench:0', 'warm': 30, 'windows': {'cpu': [0, 10]}}, f)
-        check('Pacing: sync interval 1' in perf_report.report(d), 'report.md carries the pacing note under Frames')
+            json.dump({'scenario': 'bench:0', 'warm': 30, 'windows': {'cpu': [0, 10]}, 'd3dCalls': 1}, f)
+        report = perf_report.report(d)
+        check('Pacing: sync interval 1' in report, 'report.md carries the pacing note under Frames')
+        check('D3D11 调用记录开着（模式 1）：帧时偏慢，不能和没开的局比' in report.partition('## Frames')[0],
+              'the report warns about D3D11 recording in its header')
 
 
 def plugin_work_rows() -> None:
@@ -843,13 +852,17 @@ def drive_during() -> None:
 def one_run_mission_ready() -> None:
     import drive
     from unittest.mock import patch
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(prefix=f'perfrun-{os.getpid()}-') as d:
         game = os.path.join(d, 'game')
         os.makedirs(drive.plugins(game))
         _, opts = perfrun.options(['M001', '--dll', 'installed'])
+        check(opts['calls'] == 0, 'performance measurements default to no recording')
+        _, opts = perfrun.options(['M001', '--dll', 'installed', '--calls', '2'])
         events = []
+        launches = []
 
         def launch(*args, **kwargs):
+            launches.append((kwargs['calls'], kwargs['calls_out']))
             check(kwargs['extra'] == ('running',), 'one_run requests the actual mission entry')
             kwargs['during']()
             return 0
@@ -865,16 +878,27 @@ def one_run_mission_ready() -> None:
              patch.object(perfrun, 'wait_next', side_effect=ready) as wait, patch.object(perfrun, 'sample', sampled):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out'), None, opts)
             check(rc == 0 and events == ['mission running', 'warm-up'], 'one_run warm-up follows mission entry')
+            check(launches == [(2, os.path.join(d, 'out', 'd3d-calls'))], '--calls 2 reaches drive.run with a local folder')
+            with open(os.path.join(d, 'out', 'run.json'), encoding='utf-8') as f:
+                check(json.load(f)['d3dCalls'] == 2, 'run.json records --calls 2')
             wait.side_effect = None
             wait.return_value = 'the mission failed to enter'
+            opts['ini'] = ['d3DCALLS=0']
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'failed'), None, opts)
             with open(os.path.join(d, 'failed', 'run.json'), encoding='utf-8') as f:
                 record = json.load(f)
             check(rc != 0 and 'windows' not in record and record['error'] == wait.return_value,
                   'one_run records a failed entry without a sample')
+            check(record['d3dCalls'] == 0, '--ini overrides --calls in run.json even on a failed entry')
 
 
 def ini_option() -> None:
+    try:
+        perfrun.options(['stress:1', '--dll', 'installed', '--flip', 'D3DCalls=2'])
+    except SystemExit as exc:
+        check('cannot --flip: d3dcalls' in str(exc), 'recording is fixed at launch')
+    else:
+        check(False, '--flip D3DCalls must be refused')
     _, o = perfrun.options(['stress:1', '--ini', 'HavokMultithread=1', '--ini', 'Debug=0', '--dll', 'installed'])
     check(o['ini'] == ['HavokMultithread=1', 'Debug=0'], '--ini repeats, in order')
     check("ini=('Debug=1', 'PerfProbe=1', *opts['ini'])" in inspect.getsource(perfrun.one_run),
@@ -1003,10 +1027,11 @@ def outlived_runs() -> None:
         drive.run = fake_run
         import contextlib
         import io
+        opts = dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False,
+                    leg_timeout=2, audible=False, calls=0)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2, audible=False))
+            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out'), None, opts)
         check(rc != 0 and 'perfrun.py --restore' in out.getvalue() and 'placed plugins' in out.getvalue(),
               'a stock mission the game outlived: not put back, said so, with the one command that does')
         with open(os.path.join(d, 'out', 'run.json'), encoding='utf-8') as f:
@@ -1034,16 +1059,14 @@ def outlived_runs() -> None:
             return 1   # drive.run saw the game, left everything; it is gone now
         drive.run = late_exit
         with contextlib.redirect_stdout(io.StringIO()):
-            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out2'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2, audible=False))
+            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out2'), None, opts)
         check(rc == 1 and calls == [('placed', game)], 'the game gone after drive.run: one_run puts back what is left')
         calls.clear()
         drive.restore_placed = lambda g: calls.append(('placed', g)) and False
         drive.run = lambda *a, **k: 0
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out3'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2, audible=False))
+            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out3'), None, opts)
         check(rc == 1 and calls == [('placed', game)] and 'perfrun.py --restore' in out.getvalue(),
               'a placed file left over: the run fails, with the command that puts it back')
     finally:
@@ -1573,6 +1596,7 @@ def legs_run() -> None:
 
         def fake_run(game_, mission, difficulty, seconds, keep, **k):
             calls.append(('run', mission, difficulty, k.get('extra'), isinstance(k.get('gate'), drive.Gate)))
+            launches.append((k['calls'], k['calls_out']))
             running.append(1)
             stamp(f'the launch: {mission}')
             row, content, mode = targets[mission]
@@ -1643,12 +1667,14 @@ def legs_run() -> None:
             return 'no live enemy wave' if enter[0] == 'empty' else None
 
         perfrun.wait_population = fake_population
+        launches = []
         _, opts = perfrun.options(['stress:1', 'M001,key=4d@0.1,diff=3', 'stress:10,warm=7', '--dll', 'installed',
-                                   '--warm', '5'])
+                                   '--warm', '5', '--calls', '2', '--ini', 'D3DCalls=1'])
         out = os.path.join(d, 'out')
         with contextlib.redirect_stdout(io.StringIO()):
             rc = perfrun.multi_run(game, opts['legs'], out, None, opts)
         check(rc == 0, 'three legs: the run passes')
+        check(launches == [(2, os.path.join(out, 'd3d-calls'))], 'multi_run forwards the requested mode and output folder')
         order = [c for c in calls if c[0] != 'key']
         check(order == [('check', 160), ('check', 1600), ('write', 160), ('run', 'range', 1, ('running',), True),
                         ('population',), ('sample', 'stress_1', 5.0), ('command', 'next M001 3'), ('sample', 'M001', 5.0),
@@ -1662,6 +1688,7 @@ def legs_run() -> None:
         for x in dirs:
             with open(os.path.join(x, 'run.json'), encoding='utf-8') as f:
                 runs.append(json.load(f))
+        check([r['d3dCalls'] for r in runs] == [1, 1, 1], 'all legs report the ini override used at launch')
         check([r['scenario'] for r in runs] == ['stress:1', 'M001', 'stress:10'] and [r['leg'] for r in runs]
               == [1, 2, 3] and runs[1]['difficulty'] == 3 and runs[2]['skipped'] == ['left out']
               and all('cpu' in r['windows'] for r in runs) and 'asked' in runs[1] and 'asked' not in runs[0],

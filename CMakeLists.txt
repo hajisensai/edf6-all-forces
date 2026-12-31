@@ -2245,6 +2245,8 @@ add_test(NAME combined_arms_mission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOU
 add_test(NAME landship_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_landship_pack.py")
 add_test(NAME range_tracked_reuse COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/range_tracked_reuse_test.py")
 add_test(NAME perfrun COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/perfrun_test.py")
+add_test(NAME d3d_calls_collect COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/d3d_calls_collect_test.py")
+set_tests_properties(perfrun d3d_calls_collect PROPERTIES TIMEOUT 170)
 add_test(NAME d3d_calls_report COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/d3d_calls_report_test.py")
 set_tests_properties(d3d_calls_report PROPERTIES TIMEOUT 170)
 add_test(NAME test_domains COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_domains_test.py")
@@ -2835,6 +2837,7 @@ add_test(NAME origin_shift COMMAND origin_shift_test)
 # Every place a module keeps over a frame is listed, and moved by a hook where it must be (tests/origin_shift_state.tsv).
 add_test(NAME origin_shift_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/origin_shift_guard.py")
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
+set_tests_properties(autopilot_driver PROPERTIES TIMEOUT 170)
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.
 add_executable(streamworld_shift_check EXCLUDE_FROM_ALL tools/streamworld_shift_check.cpp)

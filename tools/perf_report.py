@@ -1327,6 +1327,11 @@ def edf_dll() -> str:
     return os.path.join(gamedir.find_or_dev(), 'EDF.dll')
 
 
+def calls_warning(modes: set[int]) -> str:
+    recorded = '、'.join(str(m) for m in sorted(modes) if m)
+    return f'D3D11 调用记录开着（模式 {recorded}）：帧时偏慢，不能和没开的局比'
+
+
 def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     with open(os.path.join(run_dir, 'run.json'), encoding='utf-8') as f:
         run = json.load(f)
@@ -1336,6 +1341,8 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
            f'DLL {run.get("dll") or "(installed)"} sha256 {run.get("sha256", "?")[:16]}; clean window {secs:.0f} s, '
            f'{run["warm"]:.0f} s into the mission, Debug=1 (the shipped default)' + (f'; stacks {run["windows"]["stacks"][1] - run["windows"]["stacks"][0]:.0f} s'
                                                        if run['windows'].get('stacks') else ''), '']
+    if run.get('d3dCalls', 0):
+        out.extend([calls_warning({run['d3dCalls']}), ''])
     log = os.path.join(run_dir, 'vehiclecrew.log')
     fs = frame_summary(read_perf(log, cw))
     out.append('## Frames (clean window)')
@@ -1558,12 +1565,14 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
 
 def ab_table(run_dirs: list[str]) -> str:
     rows = []
+    modes = set()
     for d in run_dirs:
         try:
             with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
                 run = json.load(f)
         except OSError:
             run = {}
+        modes.add(run.get('d3dCalls', 0))
         turret = run.get('turret_sha256')
         turret = f'{turret[:8]} ({run.get("turret_source", "?")})' if turret else run.get('turret_source', '?')
         if 'cpu' not in run.get('windows', {}):
@@ -1578,6 +1587,8 @@ def ab_table(run_dirs: list[str]) -> str:
                      objs, turret))
     out = ['| variant | run | mean ms | steps a frame | over 20 ms | over 33 ms | worst of 5 s (median) | process CPU '
            '(% of a core) | living objects | AutoTurret |', '|---|---|---|---|---|---|---|---|---|---|']
+    if any(modes):
+        out[:0] = [calls_warning(modes), '']
     for v, name, fs, c, objs, turret in sorted(rows, key=lambda r: (r[0], r[1])):
         if not fs:
             out.append(f'| {v} | {name} | ' + ('no PERF rows' if c is not None else 'not sampled') +

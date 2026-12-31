@@ -232,13 +232,19 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 
 ## D3D11 调用记录
 
-仅供我们自己的测试使用。在插件的 `EDF6VehicleCrew.ini` 的 `[VehicleCrew]` 下手动添加 `D3DCalls`，启动游戏前设置，修改后需重启。
+仅供我们自己的测试使用。插件在启动时读取 `EDF6VehicleCrew.ini` 的 `[VehicleCrew]` 下的 `D3DCalls`。修改后需重启。
 
 - `0`（默认）关闭记录。
 - `1` 按线程、方法和调用位置计数。
 - `2` 在计数的同时抽样计时。
 
-**模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 文件只写到插件 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据。
+**模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 插件把文件写到 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据。
+
+`tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。没有安装 ini 时跳过记录。
+
+游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除源文件，不上传。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
+
+`tools/perfrun.py`、`tools/combined_bench.py` 和 `tools/combat_bench.py` 默认传 `--calls 0`，可显式改为 1 或 2。模式 0 不改写该键，做基线前请确认安装的 ini 没有手动开启记录。结果的 `d3dCalls` 写入启动时请求的模式，记录保存在本次输出目录下的 `d3d-calls/<会话号>/`。`perfrun.py` 的各段共用启动模式，不能用 `--flip` 切换。旧结果缺少该字段时按 0 处理。
 
 ## 原生渲染记录
 

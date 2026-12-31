@@ -159,7 +159,7 @@ def quiet_start():
 
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
             lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False, roster='mixed',
-            prefer_cores=False):
+            prefer_cores=False, calls=0):
     import drive
     import gen
 
@@ -211,7 +211,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
     if prefer_cores:
         settings += ('PerfPreferCores=1',)
     data = dict(scenario='combat', checks=4, roster=roster, groups={g[0]: g[1]*scale for g in ROSTERS[roster]}, requested_s=seconds,
-                ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
+                ini=settings, d3dCalls=calls, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
                 normal_priority=normal_priority, flip=flip, prefer_cores=prefer_cores)
     # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
@@ -260,6 +260,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         data['launch'] = time.time()
         data['drive_rc'] = drive.run(game, 'range', 1, seconds + stacks + 165, str(out / 'autopilot.log'),
                                      place=tuple(place), ini=settings, loadout=str(loadout), extra=('running',),
+                                     calls=calls, calls_out=str(out / 'd3d-calls'),
                                      during=measure, gate=gate, nudge=False, audible=False)
     finally:
         data['returned'] = time.time()
@@ -840,6 +841,7 @@ def main():
     parser.add_argument('--out', type=Path)
     parser.add_argument('--dll', type=Path, default=Path(perfrun.DEFAULT_DLL))
     parser.add_argument('--seconds', type=int, default=15)
+    parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--stacks', type=int, default=0, choices=range(0, 31), metavar='0..30',
                         help='additional seconds of stack sampling after the clean measurement')
     parser.add_argument('--scale', type=int, choices=(1, 2, 3, 4), default=1, help='enemy count multiplier')
@@ -888,7 +890,7 @@ def main():
                 # A concurrent build must never silently replace one member of a PVE batch.
                 if expected and any(digest(ROOT/'build'/file) != sha for file, sha in expected.items()):
                     raise RuntimeError('PVE binaries changed after verification')
-                return collect(game, folder, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
+                return collect(game, folder, args.seconds, args.dll.resolve(), calls=args.calls, quick=args.quick, scale=args.scale,
                                stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=soldier, roster=args.roster,
                                lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
                                cap=args.cap, normal_priority=args.normal_priority, flip=args.flip, prefer_cores=args.prefer_cores)

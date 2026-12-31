@@ -15,6 +15,7 @@ import time
 import _paths  # noqa: F401
 import combined_arms_mission as ca
 import drive
+import d3d_calls_collect as records
 import edf41_objects
 import fortress_aa
 import gamelease
@@ -861,6 +862,7 @@ def main():
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
     parser.add_argument('--ini', action='append', default=[])
+    parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
@@ -999,8 +1001,10 @@ def main():
         start = perfrun.log_mark(log)
         gate = drive.Gate()
         settings = ('Debug=1', 'PerfProbe=1', *args.ini)
+        mode = records.mode_of(args.calls, settings)
+        settings = records.with_mode(settings, mode)
         effective = drive.ini_with(game, settings)
-        common = drive.ini_text_with(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
+        common = drive.edit_ini(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
         content = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
         marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, launch_wait=launch_wait, edf_dll=str(Path(game) / 'EDF.dll'),
                      expected_surface=args.expect_surface, requested_msaa=args.msaa, requested_s=args.seconds, shots=args.shots,
@@ -1009,7 +1013,7 @@ def main():
                      content_sha256=hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
-                     dll=symbols, ini=args.ini,
+                     dll=symbols, ini=args.ini, d3dCalls=mode,
                      measure_surface=os.environ.get('EDF6_MEASURE_SURFACE',''),
                      particle_ring=os.environ.get('EDF6_PARTICLE_RING',''),
                      ui12_mode=os.environ.get('EDF6_UI12',''),
@@ -1073,7 +1077,7 @@ def main():
         try:
             marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320,
                 str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
-                ini=settings, shots=str(out/'shots') if args.shots else None,
+                ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
             (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
