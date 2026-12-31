@@ -74,7 +74,8 @@ bool KnownVehicle(const void* o) noexcept {
     return k==simlod::Kind::ground || k==simlod::Kind::air;
 }
 const char* VehicleClassName(const void* o) noexcept {
-    return KnownVehicle(o)?"Vehicle402_Rocket":"vehicle";
+    if(!KnownVehicle(o))return "vehicle";
+    return At<const void*>(o,0)==image+kVt506?"506_Helicopter":"402_Rocket";
 }
 }
 namespace {
@@ -450,6 +451,19 @@ void CatchUp(){
     CHECK(!due.pre.original && !due.post.original && due.post.steps==1);
     Start();arg.count=3;
     CHECK(Stock(Both(a)));
+    {
+        Reset();
+        Actor scoped(soldier,350);
+        Warm(scoped,2);
+        Start();CHECK(Both(scoped).post.steps==2);
+        zoom=true;
+        Start();arg.count=3;arg.remaining=2;
+        CHECK(Stock(Both(scoped)) && !Lookup(scoped.o)->cadence.reduced);
+        Start();arg.count=3;arg.remaining=1;
+        CHECK(!Both(scoped).post.original && Period(scoped.o)==1);
+        Start();arg.count=3;CHECK(Stock(Both(scoped)));
+        zoom=false;
+    }
     for(unsigned type:{soldier,human,ground})for(int mode:{0,1,2}){
         Reset(); // first reduced write has phase zero
         Actor b(type,350);

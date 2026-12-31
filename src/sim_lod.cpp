@@ -95,7 +95,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
     if(rows)for(unsigned i=0;i<kRows;++i)if(rows[i].owner){
         AddOffset(rows[i].position,off);
         rows[i].period=1;
-        rows[i].cadence.Start(rows[i].seen);
+        rows[i].cadence.reduced=false;
     }
 });
 
@@ -319,7 +319,10 @@ Entry* Select(unsigned char* o,const StepArg& arg){
     const float hp=At<float>(o,kHp);
     const auto* pos=reinterpret_cast<const float*>(o+kPosition);
     const bool discontinuous=arg.step-e.seen>1;
-    if(!state.ready || discontinuous)e.cadence.Start(arg.step);
+    if(discontinuous)e.cadence.Start(arg.step);
+    // Reset the phase immediately, but a native non-final tick can still
+    // owe the last proxy write a deadline. Next retires it on actual write.
+    if(!state.ready)e.cadence.reduced=false;
     const auto period=discontinuous?1u:Rate(e,o,hp,pos,arg.step);
     const auto last=e.cadence.last;
     e.choice=kind==Kind::air ? Choice{Act::stock,1} : e.cadence.Next(arg,period,e.serial);
