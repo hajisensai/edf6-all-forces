@@ -95,11 +95,12 @@ class StepReport(unittest.TestCase):
 
     def table(self, sequence, log):
         start = time.mktime((2026, 12, 30, 23, 59, 55, 0, 0, -1))
-        steps = [dict(ini=[f'Mode={name}'], windows={'cpu': [start+15*i, start+15*i+11]})
+        steps = [dict(ini=[f'Mode={name}'], complete=True, target_s=11, stack_target_s=0,
+                      windows={'cpu': [start+15*i, start+15*i+11]})
                  for i, name in enumerate(sequence)]
         (self.root/'vehiclecrew.log').write_text(log, encoding='utf8')
         with redirect_stdout(io.StringIO()):
-            bench.steps_table(self.root, dict(steps=steps))
+            bench.steps_table(self.root, dict(steps=steps, planned_steps=len(steps), worker_done=True, drive_rc=0))
         return (self.root/'steps.md').read_text(encoding='utf8')
 
     def test_windows(self):
@@ -192,6 +193,7 @@ class StepReport(unittest.TestCase):
         _, args = bench._parse_args(['out', '--step', '22:A=0', '--step-stacks', '6'])
         marks = {}
 
+        bench.plan_steps(args, marks)
         gate = Mock()
         gate.started.pid = 43
         gate.writing.return_value = nullcontext()
@@ -214,9 +216,90 @@ class StepReport(unittest.TestCase):
               patch.object(bench.perfrun.time, 'sleep'), patch.object(bench.perfrun, '_span', span),
               patch.object(bench.perfrun.subprocess, 'run', stacks_run)):
             bench.run_steps(args, self.root, None, None, gate, None, marks, Mock(over=None))
+        self.assertEqual(marks['planned_steps'], 1)
+        self.assertEqual(marks['steps'][0]['target_s'], 22)
+        self.assertEqual(marks['steps'][0]['stack_target_s'], 6)
+        self.assertTrue(marks['steps'][0]['complete'])
         self.assertEqual(events, ['cpu', 'stacks'])
         self.assertEqual(marks['windows'], dict(cpu=[1, 23], spans=[[1, 23]]))
         self.assertEqual(marks['steps'][0]['windows']['stacks'], [24, 30.012])
+
+    def test_exact_clean_threshold(self):
+        start = 1_790_000_000
+        step = dict(target_s=22, windows=dict(cpu=[start, start+17.6]))
+        self.assertIsNone(bench._step_problem(step))
+        step['windows']['cpu'][1] -= .000001
+        self.assertIsNotNone(bench._step_problem(step))
+
+    def test_incomplete_never_pairs(self):
+        (self.root/'vehiclecrew.log').write_text('', encoding='utf8')
+        for problem in ('ended', 'error', 'short', 'missing', 'count', 'stacks', 'driver', 'worker', None):
+            with self.subTest(problem=problem):
+                marks = dict(drive_rc=int(problem == 'driver'), windows=dict(cpu=[0, 20]), planned_steps=4,
+                             steps=[dict(ini=[name], complete=True, target_s=20, stack_target_s=6,
+                                         windows=dict(cpu=[0, 20], spans=[[0, 8], [12, 20]], stacks=[21, 27]))
+                                    for name in 'ABBA'])
+                last = marks['steps'][-1]
+                if problem in ('ended', 'error'):
+                    last[problem] = 'stopped'
+                elif problem == 'short':
+                    last['windows']['spans'][1][1] = 19.999
+                elif problem == 'missing':
+                    last['complete'] = False
+                elif problem == 'count':
+                    marks['planned_steps'] = 6
+                elif problem == 'stacks':
+                    del last['windows']['stacks']
+                worker = Mock()
+                worker.is_alive.return_value = problem == 'worker'
+                frozen = bench._finish_steps(marks, worker)
+                if problem == 'worker':
+                    last['windows'].clear()
+                with redirect_stdout(io.StringIO()):
+                    bench.steps_table(self.root, frozen)
+                table = (self.root/'steps.md').read_text(encoding='utf8')
+                self.assertEqual(frozen['steps'][-1]['windows']['cpu'], [0, 20])
+                self.assertEqual(table.startswith('# 未完成'), bool(problem))
+                self.assertEqual('## Paired steps' in table, not problem)
+                self.assertEqual(bench._exit_status(0, frozen), int(bool(problem)))
+
+    def test_last_step_busy_retains_all_raw_spans(self):
+        _, args = bench._parse_args(['out', '--step', '22:A=0', '--step', '22:A=0', '--step-stacks', '6'])
+        marks = {}
+        bench.plan_steps(args, marks)
+        gate, busy = Mock(), Mock(over=None)
+        gate.writing.return_value = nullcontext()
+        samples = iter([(1, 23, 23), (40, 55, 52), (60, 69, 66)])
+
+        def span(folder, *_):
+            lo, hi, clean = next(samples)
+            Path(folder).mkdir()
+            (Path(folder)/'cpu.txt').write_text(f'raw {lo}')
+            if lo == 60:
+                busy.over = 'busy budget exhausted'
+            return dict(wall=[lo, hi], clean=[lo, clean], cut=hi != clean)
+
+        with (patch.object(bench.perfrun, 'log_mark'), patch.object(bench.perfrun, 'wait_reload', return_value=None),
+              patch.object(bench.drive, 'replace_placed'), patch.object(bench.drive, 'edit_ini'),
+              patch.object(bench.perfrun.time, 'sleep'), patch.object(bench.perfrun, '_span', span),
+              patch.object(bench.perfrun.subprocess, 'run', return_value=Mock(
+                  returncode=0, stderr='ran 6000 ms\nwindow_us 24000000 30000000\n')) as run,
+              self.assertRaisesRegex(RuntimeError, 'busy budget exhausted')):
+            bench.run_steps(args, self.root, None, None, gate, None, marks, busy)
+        run.assert_called_once()
+        self.assertEqual(marks['windows']['spans'], [[1, 23], [40, 52], [60, 66]])
+        self.assertEqual([step['complete'] for step in marks['steps']], [True, False])
+        self.assertEqual(marks['steps'][-1]['clean_s'], 18)
+        self.assertEqual(sorted(path.read_text() for path in (self.root/'step-02').rglob('cpu.txt')), ['raw 40', 'raw 60'])
+
+    def test_truncated_stack_even_with_success_code(self):
+        marks = {}
+        with (patch.object(bench.perfrun, '_span', return_value=dict(wall=[1, 23], clean=[1, 23], cut=False)),
+              patch.object(bench.perfrun.subprocess, 'run', return_value=Mock(
+                  returncode=0, stderr='ran 1000 ms\nwindow_us 25000000 26000000\n'))):
+            bench.perfrun.sample(str(self.root), 0, 22, 6, 3, marks, started=Mock(pid=17))
+        self.assertIn('incomplete duration', marks['error'])
+        self.assertEqual(marks['windows']['stacks'], [25, 26])
 
     def test_game_exits_or_sampler_truncates(self):
         for alive, expected in [([False], 0), ([True, False], 0), ([True, True, False], 1), ([True]*3, 1)]:

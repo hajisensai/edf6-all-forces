@@ -11,6 +11,7 @@ import re
 import shutil
 from pathlib import Path
 from statistics import mean
+import threading
 import time
 
 import _paths  # noqa: F401
@@ -692,13 +693,54 @@ def parse_step(text):
     return seconds, settings
 
 
+def plan_steps(args, marks):
+    marks['planned_steps'] = len(args.step)
+    marks['steps'] = [dict(ini=settings, target_s=seconds, stack_target_s=args.step_stacks, complete=False)
+                      for seconds, settings in args.step]
+
+
+def _clean_seconds(spans):
+    # The sampler reports integer microseconds. Subtracting epoch floats can put an
+    # exact 80% window just below the threshold.
+    return sum(round(hi*1_000_000) - round(lo*1_000_000) for lo, hi in spans) / 1_000_000
+
+
+def _step_problem(step):
+    if step.get('error') or step.get('ended'):
+        return step.get('error') or step['ended']
+    spans = _cpu_spans(step.get('windows', {}))
+    target = step.get('target_s')
+    if not target or not spans or _clean_seconds(spans) < target * 4 / 5:
+        return 'insufficient clean CPU time'
+    if step.get('stack_target_s'):
+        stack = step['windows'].get('stacks')
+        if not stack or stack[0] < spans[-1][1] or stack[1] <= stack[0]:
+            return 'missing or overlapping stack window'
+    return None
+
+
+def steps_complete(marks):
+    steps = marks.get('steps', [])
+    return bool(steps and len(steps) == marks.get('planned_steps') and marks.get('worker_done')
+                and marks.get('drive_rc') == 0 and not marks.get('unrestored')
+                and not marks.get('error') and not marks.get('ended')
+                and all(s.get('complete') and not _step_problem(s) for s in steps))
+
+
+def _finish_steps(marks, worker):
+    worker_done = worker is not None and not worker.is_alive()
+    if not worker_done:
+        marks = json.loads(json.dumps(marks))
+        marks.setdefault('error', 'sampling worker did not finish before driver exit')
+    marks['worker_done'] = worker_done
+    return marks
+
+
 def run_steps(args, out, game, log, gate, effective, marks, busy):
     """The ini hot reloaded once a step inside the same battle, each step sampled on its own."""
-    marks['steps'] = []
-    for i, (seconds, settings) in enumerate(args.step):
-        step = dict(ini=settings)
-        marks['steps'].append(step)
-        if not busy.wait():
+    for i, step in enumerate(marks['steps']):
+        seconds, settings = step['target_s'], step['ini']
+        if not busy.wait() or not gate.started or not gate.started.alive():
             raise RuntimeError(busy.over or 'the game is gone')
         mark = perfrun.log_mark(log)
         with gate.writing():
@@ -707,14 +749,17 @@ def run_steps(args, out, game, log, gate, effective, marks, busy):
             raise RuntimeError(why)
         folder = out / f'step-{i + 1:02d}'
         folder.mkdir()
-        perfrun.sample(str(folder), STEP_WARM, seconds, args.step_stacks, 3, step, args.presentmon, started=gate.started, busy=busy)
-        if step.get('error') or 'windows' not in step:
-            raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
-        spans = _cpu_spans(step['windows'])
+        perfrun.sample(str(folder), STEP_WARM, seconds, step['stack_target_s'], 3, step, args.presentmon,
+                       started=gate.started, busy=busy)
+        spans = _cpu_spans(step.get('windows', {}))
+        step['clean_s'] = _clean_seconds(spans)
         if spans:
             # cpu anchors start_tod only. Never enclose gaps, warm-up or stack walks.
             windows = marks.setdefault('windows', {'cpu': spans[0], 'spans': []})
             windows['spans'].extend(spans)
+        if why := _step_problem(step):
+            raise RuntimeError(f'step {i + 1}: {why}')
+        step['complete'] = True
 
 
 _STEP_COLUMNS = {
@@ -849,10 +894,15 @@ def steps_table(out, marks):
             value = reported[i-1][key]
             cells.append(round(value, 2) if key in ('submits', 'requests') and value is not None else value)
         lines.append(_table_row(i, ' '.join(step['ini']), *cells))
-    lines.extend(_paired_table(reported))
+    marks['complete'] = steps_complete(marks)
+    if marks['complete']:
+        lines.extend(_paired_table(reported))
+    else:
+        lines[:0] = ['# 未完成', '']
+        marks.setdefault('error', 'incomplete step capture')
     for i, step in enumerate(steps, 1):
         path = out / f'step-{i:02d}' / 'stacks.txt'
-        if path.is_file():
+        if path.is_file() and (marks.get('worker_done') or step.get('complete')):
             lines.extend(['', f'## Step {i} render stacks ({" ".join(step["ini"])})', ''])
             lines.extend(render_stacks.group_table(render_stacks.read_files([path])))
     text = '\n'.join(lines) + '\n'
@@ -908,6 +958,11 @@ def _parse_args(argv):
         if args.stacks or args.pve:
             parser.error('--step takes neither --stacks nor --pve')
     return parser, args
+
+
+def _exit_status(status, marks):
+    return int(bool(status or marks.get('error') or marks.get('drive_rc', 1) or marks.get('unrestored')
+                    or 'windows' not in marks or ('planned_steps' in marks and not steps_complete(marks))))
 
 
 def main():
@@ -1054,7 +1109,13 @@ def main():
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
                      plugins={dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)
                               if dest.lower().endswith('.dll')})
-        def measure():
+        if args.step:
+            plan_steps(args, marks)
+        worker = None
+
+        def measure(marks=marks):
+            nonlocal worker
+            worker = threading.current_thread()
             try:
                 perfrun.watch_busy(busy, game, gate)
                 reason = perfrun.wait_next(game, 0, 0, 120, 'range:8', 1, gate)
@@ -1095,19 +1156,27 @@ def main():
                     time.sleep(args.warm)
                     run_steps(args, out, game, log, gate, effective, marks, busy)
                 else:
-                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, started=gate.started, busy=busy)
+                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon,
+                                   started=gate.started, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)
             except Exception as exc:
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
+        # Do not let the autopilot withdraw at 800 s during a long pause. AskCycle accepts up to 3600 s.
+        timeout = args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit)
+        stay = min(3600, max(800, timeout)) if args.step else 800
         try:
-            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit),
-                str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
+            marks['drive_rc'] = drive.run(game, 'range:8', 1, timeout,
+                str(out / 'autopilot.log'), place=tuple(place), extra=('running', f'cycle 1 {stay}'), during=measure, gate=gate,
                 ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
+            if args.step:
+                # A driver failure can leave its daemon running. Freeze the partial record and
+                # never wait indefinitely for, or kill, a sampler holding another thread.
+                marks = _finish_steps(marks, worker)
             busy.stop()
             perfrun.busy_ended(busy, [marks])
             marks['busy'] = busy.summary()
@@ -1123,6 +1192,8 @@ def main():
                 marks['start_tod'] = lt.tm_hour*3600 + lt.tm_min*60 + lt.tm_sec + sample_start%1
                 marks['sample_offset_s'] = round(sample_start-marks['deployed'], 3)
             if args.step:
+                if busy.over:
+                    marks['ended'] = busy.over
                 steps_table(out, marks)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
@@ -1139,7 +1210,7 @@ def main():
             timing = perf_report.presentmon_summary(str(out / 'presentmon.csv'))
             print('Display:', timing or marks.get('presentmon', 'no display samples'))
             (out/'display.json').write_text(json.dumps(timing, indent=2), encoding='utf-8')
-        return int(bool(status or marks.get('error') or marks['drive_rc'] or marks['unrestored'] or 'windows' not in marks))
+        return _exit_status(status, marks)
 
 
 if __name__ == '__main__':

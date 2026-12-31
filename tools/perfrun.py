@@ -425,8 +425,12 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
             marks['windows']['stacks'] = window
         if r.returncode:
             marks['error'] = f'rip_sampler (stacks) exit {r.returncode}: {marks["sampler_note"]}'
-        elif not window:
+        elif not window or window[1] <= window[0]:
             marks['error'] = 'rip_sampler (stacks) missing actual window'
+        else:
+            ran = re.search(r'^ran (\d+) ms$', r.stderr, re.M)
+            if not ran or int(ran[1]) < stacks_s * 1000:
+                marks['error'] = 'rip_sampler (stacks) incomplete duration'
 
 
 def busy_for(opts: dict) -> busy_gate.Busy:
