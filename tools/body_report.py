@@ -16,6 +16,7 @@ class Snapshot:
     owners: list = field(default_factory=list)
     pairs: list = field(default_factory=list)
     caches: list = field(default_factory=list)
+    categories: dict = field(default_factory=dict)
 
     def show(self):
         d = self.data
@@ -48,24 +49,17 @@ class Snapshot:
                 forms = '/'.join(measured(o.get('form', '-1')) for o in sides)
                 print(f"  缓存 {p['a']} + {p['b']} caches={measured(p['caches'])} layers={p['layers']} "
                       f"box_depth={measured(depths.get(pair_key(p), '-1'))} seen_steps={ages} form={forms}")
-
-    def totals(self):
-        counts = Counter()
-        for row in self.caches:
-            if int(row['caches']) >= 0:
-                counts[pair_key(row, merge=True)] += int(row['caches'])
-        return counts
+            for (a, b), count in self.categories.items():
+                print(f"  缓存类别 {a} + {b} caches={count}")
+            print(f"  类别榜外 rest={d.get('rest', '未知')}")
 
 
 def measured(value):
     return '未测' if float(value) == -1 else value
 
 
-def pair_key(row, merge=False):
-    labels = (row['a'], row['b'])
-    if merge:
-        labels = (label.rsplit('#', 1)[0] for label in labels)
-    return tuple(sorted(labels))
+def pair_key(row):
+    return tuple(sorted((row['a'], row['b'])))
 
 
 def clock_ms(prefix):
@@ -96,13 +90,15 @@ def show_burst(number, shots):
         print('缓存差未测')
         return
     peak = max(candidates, key=lambda s: int(s.data['caches']))
-    delta = peak.totals()
-    delta.subtract(last.totals())
+    high, end_counts = peak.categories, last.categories
+    delta = {key: high[key] - end_counts[key] for key in high.keys() & end_counts.keys()}
     change = int(peak.data['caches']) - int(last.data['caches'])
     print(f"缓存总差 {change:+d}（{peak.data['phase']} 步 {peak.data['step']} 减 end 步 {last.data['step']}）")
-    print('  类和 SGO 合并后按差值取前 8 对，仅比较已列出的缓存数，未上榜部分未知。')
-    for (a, b), count in delta.most_common(8):
+    print('  按类和 SGO 比较两张快照均列出的类别对，榜外缓存差未知。')
+    for (a, b), count in sorted(delta.items(), key=lambda item: (-item[1], item[0])):
         print(f'  {a} + {b} 缓存差 {count:+d}')
+    for a, b in sorted(high.keys() ^ end_counts.keys()):
+        print(f'  {a} + {b} 缓存差 未知')
 
 
 def ratio(n, d):
@@ -170,6 +166,8 @@ def report_segment(lines):
                 shot.pairs.append(row)
             elif tag == 'CACHE' and shot:
                 shot.caches.append(row)
+            elif tag == 'CACHECLASS' and shot and int(row['caches']) >= 0:
+                shot.categories[pair_key(row)] = int(row['caches'])
         elif tag == 'FAULT':
             print('PERF BODIES FAULT，进程已停用刚体普查。', file=sys.stderr)
         elif tag == 'OWNER' and samples:

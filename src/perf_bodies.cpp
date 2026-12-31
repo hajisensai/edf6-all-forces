@@ -24,9 +24,48 @@ bool PlayerPosition(float (&out)[3]) noexcept {
 }
 
 namespace {
-struct Name {
-    char cls[96],sgo[128];
-};
+const Name& Identify(Owners& source,unsigned id) noexcept {
+    auto& row=source.rows[id];
+    auto& name=row.name;
+    if(name.cls[0])return name;
+    if(!id)name={"none","-"};
+    else if(id==kOther)name={"other","-"};
+    else {
+        perfcensus::NameObject(row.object,name.cls,sizeof name.cls,name.sgo,sizeof name.sgo);
+        if(!name.cls[0])strcpy_s(name.cls,"?");
+        if(!name.sgo[0])strcpy_s(name.sgo,"-");
+    }
+    return name;
+}
+
+int Compare(const Name& a,const Name& b) noexcept {
+    const int cls=std::strcmp(a.cls,b.cls);
+    return cls ? cls : std::strcmp(a.sgo,b.sgo);
+}
+}  // namespace
+
+void Owners::IndexClasses() noexcept {
+    // Cache identity is the reported class + SGO. The census display's 128
+    // buckets and the object top eight must not limit these counts.
+    unsigned ids[kOwners+1];
+    for(unsigned i=0;i<=used;++i) {
+        ids[i]=i;
+        Identify(*this,i);
+    }
+    std::sort(ids,ids+used+1,[&](unsigned a,unsigned b) {
+        const int cmp=Compare(rows[a].name,rows[b].name);
+        return cmp ? cmp<0 : a<b;
+    });
+    unsigned first=ids[0];
+    for(unsigned i=0;i<=used;++i) {
+        const auto id=ids[i];
+        if(Compare(rows[first].name,rows[id].name))first=id;
+        category[id]=first;
+    }
+    category[kOther]=kOther;
+}
+
+namespace {
 struct ClassRow {
     Name name;
     Counts counts;
@@ -48,16 +87,6 @@ double lastSample=-5000.;
 bool disabled=false,refused=false;
 std::uint32_t mission=0;
 
-Name Identify(unsigned id) noexcept {
-    if(!id)return {"none","-"};
-    if(id==kOther)return {"other","-"};
-    Name name{};
-    perfcensus::NameObject(owners.rows[id].object,name.cls,sizeof name.cls,name.sgo,sizeof name.sgo);
-    if(!name.cls[0])strcpy_s(name.cls,"?");
-    if(!name.sgo[0])strcpy_s(name.sgo,"-");
-    return name;
-}
-
 void Group() noexcept {
     std::uintptr_t tables[kClasses]{};
     sample.used=0;
@@ -66,7 +95,7 @@ void Group() noexcept {
     for(unsigned id=0;id<=kOther;++id) {
         const auto& row=owners.rows[id];
         if(!row.counts.bodies)continue;
-        const auto name=Identify(id);
+        const auto& name=Identify(owners,id);
         const auto table=row.object ? At<std::uintptr_t>(row.object,0) : 0;
         unsigned i=0;
         if(id==kOther)i=kClasses;
@@ -89,8 +118,7 @@ void Group() noexcept {
     std::partial_sort(first,first+top,first+sample.used,[](const ClassRow& a,const ClassRow& b) {
         if(a.counts.active!=b.counts.active)return a.counts.active>b.counts.active;
         if(a.counts.bodies!=b.counts.bodies)return a.counts.bodies>b.counts.bodies;
-        const int cmp=std::strcmp(a.name.cls,b.name.cls);
-        return cmp ? cmp<0 : std::strcmp(a.name.sgo,b.name.sgo)<0;
+        return Compare(a.name,b.name)<0;
     });
     sample.used=top;
 }
@@ -99,7 +127,7 @@ unsigned Ref(unsigned id) noexcept {
     return static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owners.rows[id].object));
 }
 void Label(unsigned id,char (&out)[256]) noexcept {
-    const auto name=Identify(id);
+    const auto& name=Identify(owners,id);
     std::snprintf(out,sizeof out,"%s/%s#%08X",name.cls,name.sgo,Ref(id));
 }
 
@@ -113,15 +141,16 @@ void ReadCaches(const unsigned char* world,Caches& out) noexcept {
 
 void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const Caches& caches) noexcept {
     const char* phase=shot==Shot::begin ? "begin" : shot==Shot::hold ? "hold" : "end";
-    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u refused=%d",
+    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u refused=%d rest=%d",
         phase,cost.begin,seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
-        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || owners.overflow ? 1 : 0,hits.unknownSelf,refused ? 1 : 0);
+        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || owners.overflow ? 1 : 0,hits.unknownSelf,refused ? 1 : 0,
+        caches.ok ? static_cast<int>(caches.rest) : -1);
     unsigned restActive=0;
     for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active)++restActive;
     for(const auto& c:hits.crowds) {
         if(!c.overlaps)break;
         const auto& row=owners.rows[c.owner];
-        const auto name=Identify(c.owner);
+        const auto& name=Identify(owners,c.owner);
         float xyz[3]{};
         if(row.object)std::memcpy(xyz,row.object+kPosition,sizeof xyz);
         const int dead=row.object ? row.object[kDead]!=0 : 0;
@@ -143,6 +172,12 @@ void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const
         Log("PERF BURST PAIR a=%s b=%s layers=%08X/%08X overlaps=%u box_depth=%.2f",a,b,p.layersA,p.layersB,p.overlaps,p.depth);
     }
     if(!caches.ok)return;
+    for(const auto& p:caches.classes) {
+        if(!p.caches)break;
+        const auto& a=owners.rows[p.a].name;
+        const auto& b=owners.rows[p.b].name;
+        Log("PERF BURST CACHECLASS a=%s/%s b=%s/%s caches=%u",a.cls,a.sgo,b.cls,b.sgo,p.caches);
+    }
     for(const auto& p:caches.pairs) {
         if(!p.caches)break;
         char a[256],b[256];

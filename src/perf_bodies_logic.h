@@ -75,6 +75,8 @@ struct Caches {
     bool ok,cut;
     unsigned total,strangers,walked;
     CachePair pairs[kBurstPairs];
+    CachePair classes[12];
+    unsigned rest;
 };
 struct Overlaps {
     unsigned bodies,visits,total,cluster,unknownSelf;

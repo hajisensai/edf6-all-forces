@@ -27,9 +27,9 @@ void Log(const char* format,...) noexcept {
     logText+=text;
     logText+='\n';
 }
-void perfcensus::NameObject(const unsigned char*,char* cls,std::size_t clsSize,char* sgo,std::size_t sgoSize) noexcept {
+void perfcensus::NameObject(const unsigned char* object,char* cls,std::size_t clsSize,char* sgo,std::size_t sgoSize) noexcept {
     strcpy_s(cls,clsSize,"Test");
-    strcpy_s(sgo,sgoSize,"A");
+    std::snprintf(sgo,sgoSize,"A%u",static_cast<unsigned>(*object));
 }
 namespace perfbodies {
 CameraFix camera{};
@@ -126,6 +126,16 @@ void CheckClock() {
     burst();
     CHECK(crew::logText.find("caches=0")!=std::string::npos);
     CHECK(crew::logText.find("refused=0")!=std::string::npos);
+    unsigned char block[0xF00]{};
+    const unsigned char* blocks[]={block};
+    Put(block,0,std::uint16_t{1});
+    block[0x29]=1;
+    Put(manager,0x28,1);Put(manager,0x30,blocks);Put(manager,0x38,1);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("rest=0")!=std::string::npos);
+    CHECK(crew::logText.find("CACHECLASS a=none/- b=none/- caches=1")!=std::string::npos);
+    CHECK(crew::logText.find("CACHE a=none/-#00000000 b=none/-#00000000")!=std::string::npos);
     Put(module,0x20B2958,std::uintptr_t{});
     AfterStep({});
 }
@@ -521,6 +531,41 @@ void CheckCaches() {
     owners.Clear();
 }
 
+void CheckCacheClasses() {
+    using edf::Put;
+    static Owners owners{};
+    unsigned char keys[18]{1,2,2,1};
+    unsigned char world[0x634]{},manager[0x40]{},block[0xF00]{},bodies[18][0xB0]{};
+    const unsigned char* blocks[]={block};
+    Put(world,0x38,&bodies[0][0]);Put(world,0x40,18u);Put(world,0x510,manager);
+    Put(manager,0x30,blocks);Put(manager,0x38,1);
+    for(unsigned i=0;i<18;++i) {
+        if(i>=4)keys[i]=static_cast<unsigned char>(i);
+        Put(bodies[i],0x50,i);
+        owners.byIndex[i]=owners.Find(keys+i);
+    }
+    unsigned n=0;
+    const auto add=[&](unsigned a,unsigned b,unsigned count) {
+        for(unsigned i=0;i<count;++i) {
+            auto* entry=block+0x20+16*n++;
+            Put(entry,0,a);Put(entry,4,b);entry[9]=1;
+        }
+    };
+    add(0,1,6);add(2,3,5); // the second pair falls off the object list
+    for(unsigned i=4;i<17;++i)add(i,17,i<11 ? 7 : 1);
+    Put(block,0,static_cast<std::uint16_t>(n));
+    Put(manager,0x28,static_cast<int>(n));
+    Caches result{};
+    int declared;
+    CHECK(WalkCaches(world,owners,declared,result));
+    CHECK(result.total==66 && result.rest==2);
+    CHECK(result.pairs[7].caches==6);
+    CHECK(result.classes[0].a==1 && result.classes[0].b==2 && result.classes[0].caches==11);
+    static_assert(std::size(result.classes)==12 && std::size(result.pairs)==8);
+    for(unsigned i=1;i<12;++i)CHECK(result.classes[i].caches==(i<=7 ? 7u : 1u));
+    owners.Clear();
+}
+
 void CheckRead() {
     using edf::Put;
     unsigned char world[0x188]{},bodies[8][0xB0]{},motions[4][0x80]{},slots[32]{},prop[0x28]{};
@@ -615,6 +660,7 @@ int main() {
     CheckWatchGaps();
     CheckGroups();
     CheckCaches();
+    CheckCacheClasses();
     CheckRead();
     std::printf("perf_bodies: %u checks passed\n",checks);
 }

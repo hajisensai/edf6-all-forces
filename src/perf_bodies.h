@@ -33,11 +33,15 @@ inline const unsigned char* CollisionOwner(const unsigned char* world,unsigned i
 struct Counts {
     unsigned bodies,active,still;
 };
+struct Name {
+    char cls[96],sgo[128];
+};
 struct Owner {
     const unsigned char* object;
     Counts counts;
     unsigned quality;
     Membership members;
+    Name name;
 };
 
 struct Owners {
@@ -46,6 +50,8 @@ struct Owners {
     ProbeBudget probes;
     Owner rows[kOther+1];
     unsigned byIndex[32768];
+    unsigned category[kOther+1];
+    void IndexClasses() noexcept;
 
     unsigned Find(const unsigned char* object) noexcept {
         if(!object)return 0;
@@ -219,20 +225,37 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
         }
     }
     if((!out.cut && out.walked!=static_cast<unsigned>(declared)) || out.strangers*10>out.walked)return false;
-    std::sort(entries,entries+used,[](const Entry& x,const Entry& y) {
+    // The fallback above can introduce more owners. Index them all before
+    // sorting once by unordered class pair, then by unordered object pair.
+    owners.IndexClasses();
+    const auto classKey=[&](const Entry& e) {
+        const unsigned a=owners.category[e.a],b=owners.category[e.b];
+        return (std::min)(a,b)*(kOther+1)+(std::max)(a,b);
+    };
+    std::sort(entries,entries+used,[&](const Entry& x,const Entry& y) {
+        const auto a=classKey(x),b=classKey(y);
+        if(a!=b)return a<b;
         return x.a!=y.a ? x.a<y.a : x.b<y.b;
     });
     for(unsigned i=0;i<used;) {
-        CachePair pair{entries[i].a,entries[i].b,0,0,0};
+        const auto key=classKey(entries[i]);
+        CachePair group{key/(kOther+1),key%(kOther+1),0,0,0};
         do {
-            const auto& e=entries[i++];
-            ++pair.caches;
-            pair.layersA|=1u<<e.layerA;
-            pair.layersB|=1u<<e.layerB;
-        } while(i<used && entries[i].a==pair.a && entries[i].b==pair.b);
-        Rank(out.pairs,pair);
+            CachePair pair{entries[i].a,entries[i].b,0,0,0};
+            do {
+                const auto& e=entries[i++];
+                ++pair.caches;
+                pair.layersA|=1u<<e.layerA;
+                pair.layersB|=1u<<e.layerB;
+            } while(i<used && entries[i].a==pair.a && entries[i].b==pair.b);
+            group.caches+=pair.caches;
+            Rank(out.pairs,pair);
+        } while(i<used && classKey(entries[i])==key);
+        if(group.b!=kOther)Rank(out.classes,group);
     }
     out.total=out.walked;
+    out.rest=out.total; // includes strangers and owners beyond the identity limit
+    for(const auto& group:out.classes)out.rest-=group.caches;
     out.ok=true;
     return true;
 }
