@@ -66,6 +66,9 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
           --place SRC=DEST  SRC put at <game>/Mods/DEST for the run (e.g. a build's EDF6VehicleCrew.dll over the
                            installed one, or an SGO the build needs); the original bytes are kept and put back
                            byte for byte afterwards (repeatable)
+          --installed      test the installed plugins and print each digest. Otherwise a plugin not supplied
+                           by --place must match this worktree's build. Laptop runs place each unspecified
+                           plugin from this build automatically unless --installed was given.
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
           --calls 0|1|2    D3D11 calls: off, counts or sampled timing (default EDF6_D3D_CALLS or 1).
                            --ini D3DCalls=N takes precedence. Recording affects frame times. 0 is written to the
@@ -1596,15 +1599,14 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
             options['calls_upload'] = False
             i += 1
             continue
-        if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot'):
+        if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot', '--installed'):
             if argv[i] != '--cycle-reboot':
                 options[argv[i][2:].replace('-', '_')] = True
             else:
                 cycle_reboot = True
             i += 1
             continue
-        if argv[i] in ('--cmd', '--loadout', '--shots', '--key', '--place', '--ini', '--every', '--cycle',
-                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts', '--calls', '--calls-out'):
+        if argv[i] in live_place.DRIVE_VALUE_OPTIONS:
             if i + 1 >= len(argv):
                 raise SystemExit(argv[i] + ' needs a value')
             if argv[i] == '--cmd':
@@ -1714,6 +1716,26 @@ def main(argv: list[str]) -> int:
         return command_main(argv)
 
 
+def require_this_build(game: str, place: tuple[str, ...], installed: bool) -> None:
+    """Check the profile that will actually be loaded, before installing the autopilot or changing its files."""
+    issues = []
+    for name in live_place.unplaced_plugins(place, installed):
+        current = _sha(os.path.join(plugins(game), name))
+        on_disk = current[:12] if current else 'missing'
+        if installed:
+            print(f'testing the installed {name} {on_disk}')
+            continue
+        source = 'build/Mods/Plugins/' + name
+        expected = _sha(os.path.join(ROOT, source))
+        if expected is None:
+            issues.append(f'{name} build missing, installed {on_disk}. Run build.cmd to build first.')
+        elif current != expected:
+            issues.append(f'{name} built {expected[:12]}, installed {on_disk}. Add --place {source}=Plugins/{name}')
+    if issues:
+        raise SystemExit('\n'.join(['Worktree plugin check failed before launch.', *issues,
+                                   'Use --installed without plugin placements to test the installed versions.']))
+
+
 def command_main(argv: list[str]) -> int:
     game = gamedir.find_or_dev()
     cmd = argv[0] if argv else ''
@@ -1745,6 +1767,7 @@ def command_main(argv: list[str]) -> int:
         args, options = run_options(argv[1:])
         global BELOW_NORMAL
         BELOW_NORMAL = not options.pop('normal_priority', False)
+        installed = options.pop('installed', False)
         difficulty = int(args[1]) if len(args) > 1 else 1
         tour = options.pop('tour', None)
         result: dict = {'entered': 0, 'error': None}
@@ -1757,6 +1780,7 @@ def command_main(argv: list[str]) -> int:
             options['during'] = tour_during(game, tour['missions'], difficulty, tour['count'], tour['stay'], loadouts,
                                             options['gate'], result)
         with test_mount(game):
+            require_this_build(game, options['place'], installed)
             rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
                      int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
         if tour:

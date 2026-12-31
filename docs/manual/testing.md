@@ -203,6 +203,8 @@ python tools/perfrun.py M001 --ab A.dll B.dll      # 两个构建交替跑（默
 前提：在离线模式的「任务包」里选过一次「EDF6VehicleCrew 测试场」（游戏记得上次的任务包）；第一次用加 `--learn` 采参考图
 （旧的 `refs/RM015.png` 是「转机」的说明文字，已删）。不走菜单、不发按键的后台实测用 `python tests/autopilot/drive.py run`（默认 `range`：按原生 `SetMode` 切到测试场任务包再进第 0 行）。
 
+`drive.py run` 默认测试当前工作树的主插件和炮塔插件。转到测试笔记本时会自动为未指定的插件放置本次构建。本地运行时，未指定的插件必须与已挂载目录中的 DLL 内容一致，否则启动前会列出差异。可重复使用 `--place` 指定要测的文件，例如 `--place build/Mods/Plugins/EDF6VehicleCrew.dll=Plugins/EDF6VehicleCrew.dll` 和 `--place build/Mods/Plugins/EDF6AutoTurret.dll=Plugins/EDF6AutoTurret.dll`。要测试已装版本，改用 `--installed`。驱动会打印两个插件的摘要或缺失状态，不能再用 `--place` 替换这两个插件。
+
 ```
 python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 ```
