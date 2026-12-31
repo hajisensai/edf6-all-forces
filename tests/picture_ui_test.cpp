@@ -1,4 +1,5 @@
-// Isolated 20x16 WARP fixture. No window, stock shader, hook or game input.
+// Isolated 20x16 WARP fixture. No window, hook or game process.
+// Only --replay accepts verified local shader pairs via an anonymous pipe.
 // Compare every channel of each sample before resolve and the final pixels.
 #define NOMINMAX
 #include "picture_ui_logic.h"
@@ -10,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <fcntl.h>
+#include <io.h>
 
 namespace {
 using namespace crew::picture::ui;
@@ -26,9 +29,10 @@ void Result(HRESULT hr,const char* op) {
 
 void Decisions() {
     constexpr Evidence normal{true,true};
-    for(auto path:{Path::Single,Path::Dual}) {
+    for(auto path:{Path::Single,Path::Dual,Path::Replay}) {
         auto source=normal;
         source.mirrorsAlpha=path==Path::Dual;
+        source.frozenDraws=source.deterministic=source.sameCoverage=path==Path::Replay;
         Plan plan(path);
         Check(plan.Selected()==Path::Reject,"empty candidate");
         Check(plan.Append(straight,source) && plan.Append(glow,source),"source over then additive");
@@ -59,6 +63,17 @@ void Decisions() {
         Check(!Plan(Path::Single).Append(b,normal),"stock alpha is not layer coverage");
         Check(!Plan(Path::Dual).Append(b,normal),"stock shader has no proven second output");
     }
+    auto replay=normal;
+    replay.frozenDraws=replay.deterministic=replay.sameCoverage=true;
+    for(auto required:{&Evidence::frozenDraws,&Evidence::deterministic,&Evidence::sameCoverage}) {
+        auto unsafe=replay;
+        unsafe.*required=false;
+        Check(!Plan(Path::Replay).Append(glyph,unsafe),"no replay without frozen deterministic input and coverage");
+    }
+    Plan list(Path::Replay);
+    Check(list.Append(panel,replay) && list.Append(glyph,replay),"single-output programs admit two passes");
+    replay.depthOrStencil=true;
+    Check(!list.Append(panel,replay) && list.Selected()==Path::Reject,"late depth or stencil use rejects entire list");
     Restrictions denied;
     constexpr unsigned radar=0x17FCF10;
     Check(denied.Observe(radar,0,true) && !denied.Observe(radar,0,true),"report the class once, including at tick zero");
@@ -111,6 +126,14 @@ void Lifetimes() {
         wrong.*altered=1;
         Check(!wrong.Matches(samples.tested),"identity and coverage remain exact");
     }
+    for(const auto& bad:{ReplayCoverage{},ReplayCoverage{samples.tested,22,21,0},
+                         ReplayCoverage{samples.tested,22,22,1},ReplayCoverage{samples.tested-1,22,22,0}}) {
+        Check(c.Begin(w,t,42,23,true,Path::Replay)==Action::Record &&
+              !c.Finish({23,true,true,true,samples,resolved,bad}),"unproved replay coverage");
+    }
+    Check(c.Begin(w,t,42,24,true,Path::Replay)==Action::Record &&
+          c.Finish({24,true,true,true,samples,resolved,{samples.tested,22,22,0}}),"verified replay");
+    Check(c.Begin(w,t,42,25,false,Path::Single)==Action::Stock,"cannot reinterpret a different layer encoding");
     Check(!Comparison{resolved.tested,0}.Matches(resolved.tested),"empty comparison");
     Check(!Comparison{samples.tested,1,2}.Matches(samples.tested),"excessive RGB error");
     for(auto blocked:{Window{},Window{true,false,true},Window{true,true,false},Window{true,true,true,true},
@@ -454,6 +477,7 @@ void CompareViews(Rig& g) {
     CompareRun(g,"native additive (test MRT shader)",{p,plus},Path::Dual);
     CompareRun(g,"fractional overwrite (test MRT shader)",{p,{opaque,{.8f,.3f,.1f,.4f},b.rect}},Path::Dual);
 }
+#include "picture_ui_replay.inc"
 } // namespace
 
 int main(int argc,char** argv) {
@@ -463,8 +487,10 @@ int main(int argc,char** argv) {
         std::printf("picture UI: %u CPU checks\n",checks);
         return 0;
     }
-    const bool debug=argc==2 && !std::strcmp(argv[1],"--debug");
-    if(argc>1 && !debug)return 2;
+    const bool replay=argc>=2 && !std::strcmp(argv[1],"--replay");
+    const int option=replay?2:1;
+    const bool debug=argc==option+1 && !std::strcmp(argv[option],"--debug");
+    if(argc>option && !debug)return 2;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
     constexpr D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_0};
@@ -475,11 +501,14 @@ int main(int argc,char** argv) {
         return 77;
     }
     Result(hr,"WARP device");
+    replayui::Programs programs;
+    if(replay)programs.Read(device.Get());
     for(UINT count:{1u,8u}) {
         Rig g;
         g.device=device;g.dc=dc;
         g.Open(count);
-        CompareViews(g);
+        if(replay)replayui::Run(g,programs);
+        else CompareViews(g);
         dc->ClearState();dc->Flush();
         // No retained context state or resource view may keep this old layer alive.
         auto* old=g.bias.texture.Detach();

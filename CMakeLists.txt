@@ -4399,7 +4399,9 @@ add_dependencies(offline_checks picture_ui_test)
 add_test(NAME picture_ui_logic COMMAND picture_ui_test --logic)
 add_test(NAME picture_ui COMMAND picture_ui_test)
 add_test(NAME picture_ui_sigs COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/picture_ui_native_audit.py" "${EDF6_NATIVE_DLL}")
-set_tests_properties(picture_ui picture_ui_sigs PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+add_test(NAME picture_ui_replay COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/picture_ui_native_audit.py"
+    "${EDF6_NATIVE_DLL}" --replay "$<TARGET_FILE:picture_ui_test>")
+set_tests_properties(picture_ui picture_ui_sigs picture_ui_replay PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
 
 add_test(NAME edf41_npc_visual_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_visual_contract_test.py")
 add_test(NAME edf41_object_camera_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_object_camera_contract_test.py")
