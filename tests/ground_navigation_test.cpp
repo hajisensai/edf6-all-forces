@@ -6,6 +6,30 @@ using namespace npc::navigation;
 namespace {
 int failures=0,cases=0;
 void Check(bool yes,const char* name) {++cases;if(!yes){++failures;std::printf("FAIL %s\n",name);}}
+void VehicleGrade() {
+    const auto profile=crew::GroundVehicleProfile();
+    auto drive=[&](const char* name,float rise,bool stairs) {
+        int floors=0,vertical=0,sweeps=0;
+        auto ground=[&](Point p,float,float& y) {
+            ++floors;
+            y=stairs ? 0.6f*std::floor(2.f*p.x) : rise*p.x;
+            return true;
+        };
+        auto clear=[&](Point a,Point b) {
+            if(a.x==b.x)++vertical;else ++sweeps;
+            return true;
+        };
+        Point end{};
+        const bool open=WalkEdge({0,0,0},{4,0,0},end,profile,ground,clear);
+        std::printf("vehicle %s 4m: %d floor + %d vertical + %d sweep = %d rays\n",
+                    name,floors,vertical,sweeps,floors+vertical+sweeps);
+        if(open)Check(floors==24 && vertical==24 && sweeps==9,"half-metre samples, no duplicate centre or collinear sweeps");
+        return open;
+    };
+    Check(drive("flat",0,false),"flat vehicle edge");
+    Check(drive("slope",0.6f,false),"vehicle climbs a continuous 0.6 m rise per metre");
+    Check(!drive("stairs",0,true),"vehicle rejects a 0.6 m step every half metre");
+}
 struct World {
     bool wall=true,sealed=false,corner=false,gap=false,low=false,bridge=false,dynamic=false;
     int calls=0,allow=100000;
@@ -487,4 +511,4 @@ void IndexedFrontier() {
 }
 
 }
-int main(){CellIndex();IndexedFrontier();Routing();LongRoutes();Horizon();BoardFarSide();Ahead();std::printf("ground navigation: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}
+int main(){VehicleGrade();CellIndex();IndexedFrontier();Routing();LongRoutes();Horizon();BoardFarSide();Ahead();std::printf("ground navigation: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}
