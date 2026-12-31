@@ -72,14 +72,14 @@ float MapRay(const float* from,const float* to,float* hit) noexcept {
 }
 bool MapGroundNear(float x,float z,float,float* out,bool) noexcept {*out=SupportGround(x,z);return supportGround;}
 // The strikes' ends (barrage.cpp, ultimate.cpp, blackhole.cpp: not linked here): what they were asked.
-int barrageAsked=-1,ultimateAsked=0;float barrageHeading[3]{},barrageDamage=0,ultimateDamage=0;
+int barrageAsked=-1,ultimateAsked=0;float barrageHeading[3]{},barrageAt[3]{},barrageDamage=0,ultimateDamage=0;
 const unsigned char* strikeCaller=nullptr;
 BarrageResult barrageResult=BarrageResult::started;
 bool ultimateResult=true;
 using BarrageSignature=decltype(BarrageStart);
 bool barrageSteel=true;
-BarrageResult BarrageStart(int kind,const unsigned char* caller,const float*,const float* heading,float damage,bool steel) noexcept {
-    barrageSteel=steel;
+BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage,bool steel) noexcept {
+    barrageSteel=steel;std::memcpy(barrageAt,at,12);
     barrageAsked=kind;strikeCaller=caller;std::memcpy(barrageHeading,heading,12);barrageDamage=damage;return barrageResult;
 }
 static_assert(std::is_same_v<decltype(BarrageStart),BarrageSignature>);
@@ -300,6 +300,14 @@ int main() {
      playerHuman=caller;
      Check(SupportStrikeAt(2,at,note,_countof(note)) && barrageAsked==2 && !barrageSteel && strikeCaller==caller &&
            barrageDamage==kStrikes[2].damage && std::fabs(barrageHeading[2]-0.8f)<1e-5f,"a barrage starts by this machine's player with its round's damage");
+     constexpr int cruise=static_cast<int>(barrage::Kind::cruise);
+     Check(!std::wcscmp(SupportStrikeKey(cruise),L"BARRAGE_CRUISE") &&
+           SupportStrikeAt(cruise,at,note,_countof(note)) && barrageAsked==cruise &&
+           strikeCaller==caller && !barrageSteel && !std::memcmp(at,barrageAt,sizeof(at)) &&
+           barrageDamage==kStrikes[cruise].damage && std::fabs(barrageHeading[0]-0.6f)<1e-5f,
+           "map cruise entry keeps the mark, heading, owner and damage");
+     barrageResult=BarrageResult::noHook;
+     Check(!SupportStrikeAt(cruise,at,note,_countof(note)) && note[0],"missing missile flight hook refuses a cruise call");
      barrageResult=BarrageResult::full;
      Check(!SupportStrikeAt(1,at,note,_countof(note)) && note[0],"a barrage that cannot start says why");
      const int ult=SupportStrikeCount()-2,hole=SupportStrikeCount()-1;

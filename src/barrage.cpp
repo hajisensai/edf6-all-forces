@@ -35,6 +35,7 @@
 #include "barrage_net.h"
 #include "barrage_net_protocol.h"
 #include "barrage_plan.h"
+#include "barrage_trace.h"
 #include "barrage_stream.h"
 #include "command_identity.h"   // SenderIsPlayer
 #include "edf41classes.h"   // WeakRef
@@ -103,7 +104,8 @@ struct Show {
     ULONGLONG start=0;                 // the game frame of the call
     int n=0,next=0,end=0;
     Round rounds[kMaxRounds];
-    int slot[kMaxRounds];
+    barrage::LaunchLog launches;
+    barrage::CruiseTrace trace;
     bool refused=false;                // a round could not be fired: said once
 };
 Show shows[kMaxShows];
@@ -136,7 +138,11 @@ void Finish(int i,const char* why) noexcept {
     Show& s=shows[i];
     if(!s.on)return;
     for(auto& sl:slots)if(sl.show==i)sl=Slot{};
-    Log("BARRAGE %s done (%s): %d of %d rounds fired",barrage::kKindNames[static_cast<int>(s.kind)],why,s.next,s.n);
+    Log("BARRAGE %s done (%s): planned=%d due=%d prepared=%d observed=%d show=%d start=%llu",
+        barrage::kKindNames[static_cast<int>(s.kind)],why,s.n,s.next,s.launches.prepared,s.launches.observed,i,s.start);
+    if(s.kind==Kind::cruise && Cfg().debug)
+        Log("BARRAGE cruise final show=%d start=%llu last=%s step=%llu flight=%d remaining=%.2f",i,s.start,
+            barrage::FlightName(s.trace.last),s.trace.tick,s.rounds[0].flight,s.trace.remaining);
     s.caller.Reset();
     s.on=false;s.by=nullptr;
 }
@@ -173,7 +179,6 @@ void SeeAim(void* ctx,const void*,const float* aim) {
 void Fire(int i,int r) noexcept {
     Show& s=shows[i];
     const Round& round=s.rounds[r];
-    s.slot[r]=-1;
     if(!s.by)return;
     const int slot=ClaimSlot(i,r);
     if(slot<0) {
@@ -200,7 +205,7 @@ void Fire(int i,int r) noexcept {
         s.refused=true;
         return;
     }
-    s.slot[r]=slot;
+    s.launches.Prepare(r);
     if(round.burst)BarrageBurst(s.by,round.from);
 }
 
@@ -213,6 +218,20 @@ void CheckCaller(Show& s) noexcept {
     }
 }
 
+// A motion sample once a second and one terminal sample. The range is
+// always measured against the current (possibly rebased) destination.
+void TraceCruise(Show& s,const Slot& sl,const unsigned char* b,barrage::FlightEvent event,
+                 std::size_t hits=0) noexcept {
+    const Round& r=s.rounds[sl.round];
+    const float* pos=reinterpret_cast<const float*>(b+kPos);
+    const float dx=r.to[0]-pos[0],dy=r.to[1]-pos[1],dz=r.to[2]-pos[2];
+    if(!s.trace.Note(GameFrame()-sl.launched,std::sqrt(dx*dx+dy*dy+dz*dz),event))return;
+    Log("BARRAGE cruise trace show=%d start=%llu event=%s step=%llu flight=%d age=%d life=%d flags=%08X hits=%zu "
+        "at=(%.2f,%.2f,%.2f) remaining=%.2f",sl.show,s.start,barrage::FlightName(event),s.trace.tick,r.flight,
+        At<std::int32_t>(b,kAge),At<std::int32_t>(b,kLife),At<std::uint32_t>(b,kCore+0xAF4),hits,
+        pos[0],pos[1],pos[2],s.trace.remaining);
+}
+
 // A marked round's flight (before the stock update steps it): its velocity onto its curve's next point, no gravity; a
 // cluster's carrier put out at its split.
 bool NextPoint(unsigned char* b,float* want,bool missile) noexcept {
@@ -220,11 +239,15 @@ bool NextPoint(unsigned char* b,float* want,bool missile) noexcept {
     if((bits&kMarkMask)!=kMarkBase)return false;
     const Slot& sl=slots[bits&~kMarkMask];
     if(sl.show<0)return false;
-    const Show& s=shows[sl.show];
+    Show& s=shows[sl.show];
     if(MissileKind(s.kind)!=missile)return false;
+    s.launches.Observe(sl.round);
     const Round& r=s.rounds[sl.round];
     const float frame=static_cast<float>(GameFrame()-sl.launched)+1.0f;
-    if((r.splitAt>=0 && frame>=static_cast<float>(r.splitAt)) || frame>static_cast<float>(r.flight+3*barrage::kFps)) {
+    const bool expired=frame>static_cast<float>(r.flight+3*barrage::kFps);
+    if(s.kind==Kind::cruise && Cfg().debug)
+        TraceCruise(s,sl,b,expired ? barrage::FlightEvent::deadline : barrage::FlightEvent::motion);
+    if((r.splitAt>=0 && frame>=static_cast<float>(r.splitAt)) || expired) {
         Put<std::int32_t>(b,kAge,At<std::int32_t>(b,kLife));   // the stock round expires without a blast
         return false;
     }
@@ -904,6 +927,22 @@ BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,
     std::int32_t team=0;
     __try { team=At<std::int32_t>(caller,kTeam); } __except(EXCEPTION_EXECUTE_HANDLER){return BarrageResult::noCaller;}
     return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);
+}
+
+// MissileBullet01 consumes its recorded hit before calling the motion
+// setter (0x26A8AC before 0x26AB6E). A normal impact therefore cannot be
+// inferred from the last steering update. Called while the round is live.
+void BarrageMissileTerminal(const unsigned char* b,std::size_t hits,bool dead) noexcept {
+    const auto bits=At<std::uint32_t>(b,kMark);
+    if((bits&kMarkMask)!=kMarkBase)return;
+    const Slot& sl=slots[bits&~kMarkMask];
+    if(sl.show<0)return;
+    auto& s=shows[sl.show];
+    if(s.kind!=Kind::cruise || !s.on)return;
+    const auto event=barrage::Terminal(hits,dead,At<std::int32_t>(b,kAge),At<std::int32_t>(b,kLife));
+    if(event==barrage::FlightEvent::unseen)return;
+    s.launches.Observe(sl.round);
+    if(Cfg().debug)TraceCruise(s,sl,b,event,hits);
 }
 
 void BarrageTick() noexcept {
