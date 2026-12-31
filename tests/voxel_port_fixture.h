@@ -1,9 +1,9 @@
 // A Port that is no game: it writes down what it is asked, counts every reference, says no when told to, and moves its
 // dynamic bodies as a free fall would (tests/voxel_collision_test.cpp, tests/voxel_motion_test.cpp).
 #pragma once
+#include "voxel_clock_fixture.h"
 #include "voxel_collision.h"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <map>
 #include <string>
@@ -35,8 +35,7 @@ public:
 
     void Spend() noexcept {
         ++bodily;
-        const auto to=std::chrono::steady_clock::now()+std::chrono::duration<double,std::milli>(cost);
-        while(std::chrono::steady_clock::now()<to) {}
+        if(cost>0)testclock::Spend(cost);
     }
     ShapeHandle MakeShape(const std::vector<Block>& boxes) noexcept override {
         said.push_back("shape");

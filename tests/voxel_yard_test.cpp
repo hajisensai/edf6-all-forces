@@ -443,7 +443,7 @@ public:
     bool Publish(std::shared_ptr<const DrawTable> t) noexcept override { table=std::move(t);++published;return true; }
     void GrowCull(const void*,const float[3],const float[3]) noexcept override {}
 };
-// Havok's world as a big mission has it: room for 131072 bodies, some 8500 live ones and most of those fixed (docs/havok-props-re.md), gone
+// Havok's world as a big mission has it: room for 131072 bodies, some 8500 live ones and most of those fixed (docs/re/havok-props-re.md), gone
 // through as the game's side of it is (voxel_movers.h).
 struct Havok {
     static constexpr std::uint32_t kRoom=131072,kLive=8500,kMovers=1500,kMotions=8192;
@@ -504,12 +504,12 @@ public:
         }
     }
     bool slow=false;int under=0;                 // a ray under a block that lies: a few and the time for them is over
-    bool Floor(float x,float z,float low,float high,float* y) noexcept override { if(slow && ++under%kSoundBatch==1)std::this_thread::sleep_for(std::chrono::milliseconds(2));*y=Height(x,z);if(city && !Meshed(x,z,y))return false;return !(bottomless || *y<low || *y>high); }
+    bool Floor(float x,float z,float low,float high,float* y) noexcept override { if(slow && ++under%kSoundBatch==1)testclock::Wait(2);*y=Height(x,z);if(city && !Meshed(x,z,y))return false;return !(bottomless || *y<low || *y>high); }
     bool bottomless=false;                      // no ground known under anything
     float Height(float x,float z) {
         ++asked;
-        if(nap && asked%kSoundBatch==1)std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        if(cost>0)for(const auto from=std::chrono::steady_clock::now();std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count()<cost;){}
+        if(nap && asked%kSoundBatch==1)testclock::Wait(5);
+        if(cost>0)testclock::Spend(cost);
         return deep>0 && x>=hole[0] && x<=hole[2] && z>=hole[1] && z<=hole[3] ? base-deep : base;
     }
     void Near(const float low[3],const float high[3],std::vector<Somebody>* out) override {
@@ -577,7 +577,7 @@ struct Machine : Wire {
 
     Machine(std::uint32_t n,Net& w) : id(n),wire(w),yard(port,screen,world,*this,[this](std::function<After()> j,std::function<void()> first) {
         ++given;jobs.push_back(first ? std::function<After()>([j=std::move(j),first=std::move(first)] { first();return j(); }) : std::move(j));
-    }) {
+    },&testclock::Now) {
         world.host=n==1;
         w.all.push_back(this);
         yard.Begin({77,5},0);
@@ -1634,7 +1634,9 @@ void Room_() {
 void Remote() {
     const Pose at=At(-40,12,0.6f);
     const auto lay=[](Machine& m) { std::vector<std::pair<float,float>> v;for(const auto& [k,b]:m.port.bodies)if(b.fell)v.emplace_back(b.pose.position[1],b.pose.position[0]);std::sort(v.begin(),v.end());return v; };
-    {
+    // On a slower machine the host tells of a block's last fall just before it lays it: let go again, it goes on from where it lies, not from that.
+    for(const double slow:{testclock::kQuick,0.005,0.01}) {
+        testclock::asked=slow;
         Net w;Machine host(1,w),guest(2,w),other(3,w);
         host.world.sites[9]={at,Office12()};
         guest.In(9,at);other.In(9,at);
@@ -1683,6 +1685,7 @@ void Remote() {
         Blow(other,p[0],p[1],p[2]+1,2);run(20);
         Check(host.Seq(9)==now,"and hears for itself from then on");
     }
+    testclock::asked=testclock::kQuick;
     {   // The host comes, or goes, while something falls. A guest sees one fall.
         for(const bool comes:{true,false}) {
             Net w;Machine host(1,w),guest(2,w);
@@ -3731,11 +3734,13 @@ int main(int argc,char** argv) {
     if(argc>2 && std::string(argv[1])=="time")return Time(argv[2]);
     if(argc>3 && std::string(argv[1])=="try")return Try(argc,argv);
     const std::string only=argc>1 ? argv[1] : "";
-    const struct { const char* name;void(*run)(); } all[]={{"hole",&Hole},{"stock",&Stock_},{"heard",&Heard_},{"late",&Late},{"broken",&Broken},{"apart",&Apart},{"midway",&Midway},{"turned",&Turned_},{"demolished",&Demolished},{"veiled",&Veiled},{"wade",&Wade},{"stuck",&Stuck},{"leaving",&Leaving},{"melted",&Melted},{"falls",&Falls},{"leaves",&Leaves},{"people",&People},{"room",&Room_},{"remote",&Remote},{"kept",&Kept},{"origin",&OriginMoved},{"relaid",&MadeAgain},{"inside",&Within},{"wayout",&OutOfRooms},
-        {"fault",&Fault},{"refused",&Refused},{"dug",&Dug},{"sunken",&Sunken},{"cellars",&Cellars},{"basement",&Basement},{"full",&Full},{"cut",&Cut},{"again",&Again},{"leaning",&LeanOn},{"sinks",&Sinks},{"forms",&Forms_},{"hang",&Hang},{"fire",&Fire},{"budget",&Budget},{"turns",&Turns},{"decided",&Decided},{"timeup",&TimeUp},{"lies",&Lies},{"lieshigh",&LiesHigh},{"cheap",&Cheap},{"self",&Self},{"nearest",&Nearest},{"sunk",&Sunk},{"pictures",&Pictures},{"strays",&Strayed},{"heaps",&Heaps},{"lanes",&Lanes},{"first",&First}};
+    // `timed`: what it measures is how long something takes, so its clock is the machine's (voxel_clock_fixture.h).
+    const struct { const char* name;void(*run)();bool timed=false; } all[]={{"hole",&Hole},{"stock",&Stock_},{"heard",&Heard_},{"late",&Late},{"broken",&Broken},{"apart",&Apart},{"midway",&Midway},{"turned",&Turned_},{"demolished",&Demolished},{"veiled",&Veiled},{"wade",&Wade},{"stuck",&Stuck},{"leaving",&Leaving},{"melted",&Melted},{"falls",&Falls},{"leaves",&Leaves},{"people",&People},{"room",&Room_},{"remote",&Remote},{"kept",&Kept},{"origin",&OriginMoved},{"relaid",&MadeAgain},{"inside",&Within},{"wayout",&OutOfRooms},
+        {"fault",&Fault},{"refused",&Refused},{"dug",&Dug},{"sunken",&Sunken},{"cellars",&Cellars},{"basement",&Basement},{"full",&Full},{"cut",&Cut},{"again",&Again},{"leaning",&LeanOn},{"sinks",&Sinks},{"forms",&Forms_},{"hang",&Hang},{"fire",&Fire},{"budget",&Budget,true},{"turns",&Turns},{"decided",&Decided,true},{"timeup",&TimeUp,true},{"lies",&Lies},{"lieshigh",&LiesHigh},{"cheap",&Cheap,true},{"self",&Self},{"nearest",&Nearest},{"sunk",&Sunk,true},{"pictures",&Pictures},{"strays",&Strayed},{"heaps",&Heaps},{"lanes",&Lanes},{"first",&First,true}};
     int ran=0;
     for(const auto& t:all)if(only.empty() || only==t.name) {
         const int was=failures;
+        testclock::real=t.timed;testclock::at=1;testclock::asked=testclock::kQuick;
         t.run();++ran;
         if(failures!=was)std::printf("  in %s\n",t.name);
     }
