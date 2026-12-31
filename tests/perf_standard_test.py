@@ -129,6 +129,10 @@ def matched() -> None:
     check(r['pairs'] == 6 and r['seconds_kept'] == r['seconds'] and s['low'] <= 0.3 <= s['high'], f'a load over whole pairs: every second counts ({s})')
     r = under({2, 9})
     check(r['pairs'] == 4 and r['pairs_apart'] == 2, 'a load under one leg of a pair only: that pair is out')
+    legs = [(v, leg(i * 15)) for i, v in enumerate(order(6))]
+    legs[1][1][4] = ps.parse_row(row(19, dear={'core': 1.5}, costs={'pre': 9.0}))
+    r = ps.evaluate(legs, STD)
+    check(r['seconds_kept'] == r['seconds'] - 1 and abs(r['metrics']['pre']['saving']['ms']) < 0.01, 'one disturbed second of a leg: out of the numbers')
     r = under({0, 3, 5, 8, 10})
     check(r['problem'] and 'A/B pairs left' in r['problem'], 'under one leg of most pairs: no numbers')
     calm, full = (ps.evaluate([('', leg(0, dear={'dram': d}))], STD)['metrics']['camera'][''] for d in (1.0, 2.0))
@@ -272,6 +276,7 @@ def store() -> None:
             a, b = ps.read_store()[0], ps.read_store()[-1]
             text = ps.compare(a, b, 'A', 'B', ps.parse_stop('pre>=0.1', True))
             check('VERDICT: PASS' in text, 'two launches compared by standard ms')
+            check('VERDICT: FAIL' in ps.compare(a, b, 'A', 'B', ps.parse_stop('A.pre>=0.1', True)), 'the same two, the other way round')
             line = next(x for x in ps.compare(a, b, 'A', 'A', None).splitlines() if x.startswith('| step |'))
             low, high = (float(v) for v in line.split('|')[5].split('..'))
             check(high - low >= 2 * ps.CROSS_RUN * 5 * 0.99, f'the error between launches is in the interval ({line})')
