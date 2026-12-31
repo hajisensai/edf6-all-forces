@@ -2,6 +2,7 @@
 #include "perf_bodies_logic.h"
 #include "streamworld_shift_logic.h"
 #include "edf/layout.h"
+#include "diagnostic_read.h"
 #include <new>
 
 namespace crew {
@@ -176,6 +177,53 @@ inline Tally ReadWorld(const unsigned char* world,const float* playerPos,Owners&
     return tally;
 }
 
+// Cache only within this traversal. The same shape is commonly shared by
+// many bodies. Never keep either the pointer or its child count for a later step.
+struct ShapeSamples {
+    struct Entry { const unsigned char* address; unsigned count; };
+    Entry rows[256]{};
+
+    unsigned Children(const unsigned char* body,bool& unreadable) noexcept {
+        const auto* shape=At<const unsigned char*>(body,0x78);
+        if(!shape)return 0;
+        auto& slot=rows[(reinterpret_cast<std::uintptr_t>(shape)>>4)&255];
+        if(slot.address!=shape) {
+            slot={shape,0};
+            if(!DiagnosticReadable(shape,0x1A)){unreadable=true;return 0;}
+            if(shape[0x18]==11 && shape[0x19]==3) {
+                if(!DiagnosticReadable(shape,0x54)){unreadable=true;return 0;}
+                const int count=At<int>(shape,0x50);
+                if(count<0){unreadable=true;return 0;}
+                slot.count=static_cast<unsigned>(count);
+            }
+        }
+        return slot.count;
+    }
+    void Observe(const unsigned char* bodies,unsigned x,unsigned y,unsigned left,unsigned right,Caches& out) noexcept {
+        if(out.unreadable || x==y)return;
+        if(x>y){std::swap(x,y);std::swap(left,right);}
+        const auto* a=bodies+x*0xB0;
+        const auto* b=bodies+y*0xB0;
+        const auto n=Children(a,out.unreadable);
+        if(!n)return;
+        const auto m=Children(b,out.unreadable);
+        if(!m)return;
+        const auto product=std::uint64_t(n)*m;
+        if(product<out.compounds[kBurstPairs-1].product)return;
+        for(const auto& prev:out.compounds)if(prev.a==x && prev.b==y)return;
+        float rawA[6],rawB[6],loA[3],loB[3],hiA[3],hiB[3];
+        std::memcpy(rawA,a+0x60,sizeof rawA);std::memcpy(rawB,b+0x60,sizeof rawB);
+        for(unsigned i=0;i<6;++i)if(!std::isfinite(rawA[i]) || !std::isfinite(rawB[i]))return;
+        swshift::AabbOf(rawA,loA,hiA);swshift::AabbOf(rawB,loB,hiB);
+        float depth=0.f;
+        for(unsigned i=0;i<3;++i) {
+            const auto overlap=(std::min)(hiA[i],hiB[i])-(std::max)(loA[i],loB[i]);
+            if(!std::isfinite(overlap) || overlap<0.f)return;
+            if(!i || overlap<depth)depth=overlap;
+        }
+        Rank(out.compounds,CompoundPair{x,y,n,m,product,depth,left,right,At<unsigned>(a,0x8C),At<unsigned>(b,0x8C)});
+    }
+};
 // Existing caches represent active broad-phase pairs admitted to narrow phase, not confirmed contacts.
 inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,Caches& out) noexcept {
     out={};
@@ -195,6 +243,7 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
     struct Entry { std::uint16_t a,b; std::uint8_t layerA,layerB; };
     static Entry* const entries=new(std::nothrow) Entry[4096*(0xEE0/16)];   // on the first burst, not in the image
     if(!entries){out.cut=true;return false;}
+    ShapeSamples shapes;
     unsigned used=0;
     const auto owner=[&](unsigned i) {
         // Oversized worlds and rows skipped by the motion census still have a property slot.
@@ -221,6 +270,7 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
                 e={owner(x),owner(y),static_cast<std::uint8_t>(bodies[x*0xB0+0x8C]&31u),
                                      static_cast<std::uint8_t>(bodies[y*0xB0+0x8C]&31u)};
                 if(!owners.probes.left){out.cut=true;return false;}
+                shapes.Observe(bodies,x,y,e.a,e.b,out);
                 if(e.a>e.b){std::swap(e.a,e.b);std::swap(e.layerA,e.layerB);}
             }
             if(++out.walked==kBurstVisits){out.cut=true;break;}

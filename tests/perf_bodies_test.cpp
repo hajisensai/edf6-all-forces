@@ -176,6 +176,46 @@ void CheckClock() {
     CHECK(crew::logText.find("rest=0")!=std::string::npos);
     CHECK(crew::logText.find("CACHECLASS a=none/- b=none/- caches=1")!=std::string::npos);
     CHECK(crew::logText.find("CACHE a=none/-#00000000 b=none/-#00000000")!=std::string::npos);
+    unsigned char shapes[2][0x54]{},compound[2][0xB0]{};
+    for(unsigned i=0;i<2;++i) {
+        shapes[i][0x18]=11;shapes[i][0x19]=3;
+        Put(shapes[i],0x50,i?482:338);
+        Put(compound[i],0x50,i);Put(compound[i],0x54,1u);compound[i][0x88]=1;
+        Put(compound[i],0x78,shapes[i]);
+        Put(compound[i],0x8C,(0xC012u<<15)|(i?6u:3u));
+        for(unsigned k=0;k<3;++k)Put(compound[i],0x60+4*k,2.f);
+    }
+    Put(world,0x38,compound[0]);Put(world,0x40,2u);
+    Put(block,0x20,1u);Put(block,0x24,0u);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find(" compounds=1")!=std::string::npos);
+    CHECK(crew::logText.find("children=338/482 product=162916 depth=2.00 layers=3/6")!=std::string::npos);
+    CHECK(crew::logText.find("same_group=1 same_owner=0")!=std::string::npos);
+    Put(compound[0],0x70,3.f);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find(" compounds=0")!=std::string::npos);
+    CHECK(crew::logText.find("BURST COMPOUND")==std::string::npos);
+    Put(compound[0],0x70,0.f);
+    Put(compound[0],0x8C,3u);
+    Put(compound[1],0x8C,6u);
+    Put(shapes[0],0x50,100000);
+    Put(shapes[1],0x50,120000);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("product=12000000000")!=std::string::npos);
+    CHECK(crew::logText.find("same_group=0")!=std::string::npos);
+    Put(block,0x20,0x01000001u);  // the slot still exists but its generation changed
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("BURST COMPOUND")==std::string::npos);
+    Put(block,0x20,1u);
+    Put(compound[0],0x78,std::uintptr_t{1});
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find(" compounds=-1")!=std::string::npos);
+    CHECK(crew::logText.find("PERF BODIES FAULT")==std::string::npos);
     Put(module,0x20B2958,std::uintptr_t{});
     AfterStep({});
 }
@@ -536,6 +576,17 @@ void CheckCaches() {
         return ok;
     };
     CHECK(walk() && out.total==10 && !out.cut && !out.strangers);
+    unsigned char shape[0x54]{};
+    shape[0x18]=11;shape[0x19]=3;Put(shape,0x50,77);
+    for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x78,shape);
+    CHECK(walk() && out.compounds[0].product==5929);
+    CHECK(out.compounds[0].a==1 && out.compounds[0].b==2);
+    CHECK(out.compounds[1].a==1 && out.compounds[1].b==8192);
+    CHECK(out.compounds[2].a==1 && out.compounds[2].b==32768);
+    CHECK(out.compounds[3].a==2 && out.compounds[3].b==8192 && !out.compounds[4].product);
+    shape[0x19]=4;
+    CHECK(walk() && !out.compounds[0].product);
+    for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x78,std::uintptr_t{0});
     CHECK(out.pairs[0].a==1 && out.pairs[0].b==2 && out.pairs[0].caches==9);
     CHECK(out.pairs[0].layersA==0xC0 && out.pairs[0].layersB==(1u<<17));
     CHECK(out.pairs[1].a==1 && out.pairs[1].b==1 && out.pairs[1].caches==1);
