@@ -45,6 +45,17 @@ def unplaced_plugins(place: tuple[str, ...], installed: bool) -> list[str]:
     return remaining
 
 
+def check_field_output(path: str) -> None:
+    """A capture takes one output directory, never a file to send."""
+    from pathlib import PureWindowsPath
+    rel = PureWindowsPath(path)
+    omitted = {'symbols', 'saves-before', '.temp', '__pycache__', '..'}
+    if (not rel.parts or rel.anchor or path.startswith('-') or str(rel).lower() == 'out'
+            or any(part.lower() in omitted or part.endswith((' ', '.')) for part in rel.parts)
+            or any(c in path for c in ',=:*?"<>|') or os.path.lexists(path)):
+        raise SystemExit('Use a fresh relative output folder that will be returned with the job')
+
+
 def elsewhere() -> bool:
     """Real-game tests of this machine belong on its laptops."""
     if os.environ.get(HERE):

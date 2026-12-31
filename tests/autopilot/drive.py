@@ -366,7 +366,11 @@ def silence_fault(game: str) -> str | None:
     when it was asked to play (--audible)."""
     if os.path.lexists(os.path.join(plugins(game), NAME + AUDIBLE)):
         return None
-    log = rows(game)
+    return muted_log_fault(rows(game))
+
+
+def muted_log_fault(log: list[str]) -> str | None:
+    """Require measured silence both during capture and on offline replay."""
     for row in log:
         if 'AUDIO LEAK' in row or 'AUDIO mute FAILED' in row:
             return row.strip()
