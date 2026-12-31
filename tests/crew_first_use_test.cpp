@@ -27,6 +27,7 @@ void ZwVehicleGearTick() noexcept {}   // the Vehicler's V4..V9 gear (zw_vehicle
 void TerrainDestructTick() noexcept {}   // terrain destruction (terrain_destruct.cpp, not linked here)
 void StreamWorldShiftTick() noexcept {}   // the origin shift probe (streamworld_shift.cpp, not linked here)
 void StreamWorldTick() noexcept {}   // the streamed world's blocks (streamworld.cpp, not linked here)
+bool StreamWorldRouteReady(const float*,bool*) noexcept { return true; }   // no streamed ground here: as off a streamed map
 void StreamWorldPropsTick() noexcept {}   // its site props (streamworld_props.cpp, not linked here)
 namespace voxel {void VoxelBuildingsTick() noexcept {}}   // the damaged buildings (voxel_runtime.cpp, not linked here)
 void StreamWorldObjectsTick() noexcept {}   // the map objects probe (streamworld_objects.cpp, not linked here)
