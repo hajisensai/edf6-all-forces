@@ -16,6 +16,12 @@
 - `python -B tests/autopilot/battle_feedback_run.py 结果目录 --report` 校验两次进场、静音、文件还原、分场日志归属与图片完整性。事件验收要求至少十次破土，蠕虫实际吞入玩家且可确认存活并已回到地面，两个场景均无穿地报警和异常复位。截图还要按事件时间复核人物位置。没有发生吞咽时不能确认修复。
 - `python -B tools/body_report.py 结果目录/battle.log --require-sim02` 只分析完整战斗段。活动刚体、接触与唤醒的观察门槛独立于穿地验收。受击记录的完整分钟计数和飞行粗形状实例数也只用于诊断，不能单独证明性能改善或判断哪些刚体可以停用。
 
+## 画面记录实验
+
+以下各键默认关闭，不写入出厂配置。使用 `SnapshotProbe` 独立采集步末快照时不能同时启用 `PictureSplit`。前者的分段时长和预热分别由 `SnapshotProbeSeconds`、`SnapshotProbeDelay` 指定。两种实验都需在启动前选择。
+
+`PictureSplit` 安装同一线程上的录制入口。`SplitRecord`、`SnapshotPoses`、`SnapshotCamera` 分别请求录制分段、骨骼和相机快照。请求不保证生效。弹体、特效、界面、命令环和应用帧分离的实验键为 `SnapshotRounds`、`SnapshotEffects`、`UiLayer`、`SplitRing`、`SplitApp`、`PictureThread`。未完成的依赖会在日志中标为不可用。不能把这些选项当作开启独立画面线程或原生 DX12 的方法。检查方式见[录制实验说明](../notes/picture-record.md)。
+
 ## 批量实测清单
 
 **先离线（单人）测**。联机时 NPC 是由主机生成的，客机这边会不会重复生成还没验证过。
