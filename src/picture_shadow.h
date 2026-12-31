@@ -17,6 +17,9 @@ void CopyProjectionInputs(void* camera) noexcept;
 void* BindLens(void* camera,void* control) noexcept;
 void AbortShadow() noexcept;
 void KeepShadow() noexcept;
+// A marker command is queued later than the world commands. Its UI
+// handles need the same pins through a fence following that submission.
+bool KeepMarkerPins(const void* system,std::uint64_t& fence) noexcept;
 void CollectShadow() noexcept;
 void CheckRecord() noexcept;
 void DropShadow() noexcept;

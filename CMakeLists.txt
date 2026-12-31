@@ -3623,6 +3623,11 @@ target_include_directories(picture_camera_test PRIVATE src common)
 target_compile_options(picture_camera_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks picture_camera_test)
 add_test(NAME picture_camera COMMAND picture_camera_test)
+add_executable(picture_camera_window_test EXCLUDE_FROM_ALL tests/picture_camera_window_test.cpp src/snapshot.cpp)
+target_include_directories(picture_camera_window_test PRIVATE src common)
+target_compile_options(picture_camera_window_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks picture_camera_window_test)
+add_test(NAME picture_camera_window COMMAND picture_camera_window_test)
 # The render recording's single owner (src/render_record.cpp): 0x1198FA4 redirected once, the frame rate's and the first
 # person's turns in order, each alone.
 add_executable(render_record_test EXCLUDE_FROM_ALL tests/render_record_test.cpp)

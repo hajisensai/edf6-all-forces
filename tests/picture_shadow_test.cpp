@@ -133,6 +133,10 @@ void Basic() {
     settings.debug=true;
     KeepShadow();
     Check(!ShadowSystem() && !refusals && compared==1,"clean proof");
+    ++fences;
+    std::uint64_t markerFence=0;
+    Check(!KeepMarkerPins(first.camera,markerFence) && KeepMarkerPins(d->Base(),markerFence) &&
+          markerFence==fences,"only the same system may extend the command lifetime");
     Check(c[0x40]==1 && c[0x70]==2 && c[0xF1]==3 && c[0x1A0]==4 && c[0x190]==5 && !c[0x200],
           "only projection outputs returned");
     Check(Get<Byte*>(c,0x178)==first.layers && Get<Byte*>(c,0xC0)==c && Get<Byte*>(c,0x208)==d->sentinel &&
@@ -142,6 +146,7 @@ void Basic() {
     Check(RefreshShadow(d->Base())==Shadow::kUnavailable && first.control.strong==2 &&
           d->resource.strong==17 && layers[0]==23 && !ShadowSystem(),"do not recycle an in-flight frame");
     ++fences;CollectShadow();
+    Check(!KeepMarkerPins(d->Base(),markerFence),"a released camera cannot be borrowed again");
     Check(first.control.strong==1 && d->resource.strong==1,"all references retired once");
     c[0x70]=0;c[0x220]=6;
     Check(RefreshShadow(d->Base())==Shadow::kOk && copy[0x70]==2 && copy[0x220]==6,"retain presentation, refresh inputs");
