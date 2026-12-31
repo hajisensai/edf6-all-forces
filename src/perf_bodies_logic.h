@@ -66,7 +66,7 @@ struct Caches {
     CachePair pairs[kBurstPairs];
 };
 struct Overlaps {
-    unsigned bodies,visits,total,cluster;
+    unsigned bodies,visits,total,cluster,unknownSelf;
     bool cut;
     Crowd crowds[kBurstOwners];
     Pair pairs[kBurstPairs];
@@ -129,6 +129,7 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
     Pair table[1024]{};
     for(unsigned i=0;i<count;++i) {
         const auto& b=bodies[i];
+        if(b.owner==kOther)out.cut=true;
         if(!b.boxed)continue;
         auto& c=owners[b.owner];
         c.owner=b.owner;
@@ -155,7 +156,9 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
             if(!a.active && !b.active)continue;
             if(a.lo[1]>b.hi[1] || b.lo[1]>a.hi[1] || a.lo[2]>b.hi[2] || b.lo[2]>a.hi[2])continue;
             if(a.owner==b.owner) {
-                ++owners[a.owner].self;
+                // The overflow bucket can hold unrelated objects.
+                if(a.owner==kOther)++out.unknownSelf;
+                else ++owners[a.owner].self;
             } else {
                 if(!AddPair(table,a,b)){out.cut=stop=true;break;}
                 ++owners[b.owner].overlaps;

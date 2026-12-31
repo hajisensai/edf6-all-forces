@@ -521,11 +521,22 @@ void CheckRead() {
     CHECK(owners.rows[0].counts.bodies==3);
     owners.Clear();
     CHECK(!owners.used && !owners.rows[1].object);
-    static unsigned char keys[kOwners+1];
+    static unsigned char keys[kOwners+2];
     for(unsigned i=0;i<kOwners;++i)CHECK(owners.Find(keys+i)==i+1);
-    CHECK(owners.Find(keys+kOwners)==kOther);
-    CHECK(owners.Find(keys)==1);
+    CHECK(!owners.overflow);
+    for(unsigned i=0;i<2;++i) {
+        boxes[i]={};
+        boxes[i].owner=owners.Find(keys+kOwners+i);
+        CHECK(boxes[i].owner==kOther);
+        boxes[i].boxed=boxes[i].active=true;
+    }
+    CHECK(owners.overflow && owners.Find(keys)==1);
+    Overlaps hits{};
+    Sweep(boxes,2,hits);
+    CHECK(hits.cut && hits.total==1 && hits.unknownSelf==1);
+    CHECK(!hits.crowds[0].self && !hits.remaining.self);
     owners.Clear();
+    CHECK(!owners.overflow);
 }
 }  // namespace
 

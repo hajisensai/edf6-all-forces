@@ -19,12 +19,15 @@ class Snapshot:
     def show(self):
         d = self.data
         total = int(d['overlaps'])
+        unknown = int(d.get('self_unknown', 0))
+        known = total - unknown
         same = sum(int(o['self']) for o in self.owners)
         print(f"{d['phase']} 步 {d['step']} {self.time} begin={d['begin']} ms={measured(d['ms'])} "
               f"build={measured(d['build'])} finish={measured(d['finish'])} base={measured(d['base'])} "
               f"postsolve={measured(d['postsolve'])} commands={measured(d['commands'])} "
               f"caches={measured(d['caches'])} cluster={measured(d['cluster'])} "
-              f"bodies={d['bodies']} overlaps={total} cut={d['cut']} self={same}/{total} ({ratio(same, total)})"
+              f"bodies={d['bodies']} overlaps={total} cut={d['cut']} self={same}/{known} ({ratio(same, known)})"
+              + (f" 自身重叠未知 {unknown} 对" if unknown else "")
               + (" 已截断，比例仅计已扫描部分" if d['cut'] == '1' else ""))
         objects = [o for o in self.owners if o['class'] != 'remaining']
         for o in sorted(objects, key=lambda x: -int(x['overlaps']))[:3]:

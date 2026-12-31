@@ -122,6 +122,8 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     check('并集 20% 判定 达到' in result.stdout, result)
     result = run(log, missing + sample.replace(' player=1', ''))
     check('距离有效样本 0/2' in result.stdout and '并集 20% 判定 未知' in result.stdout, result)
+    result = run(log, LOG.replace('cut=1', 'cut=1 self_unknown=5'))
+    check('self=6/15 (40.00%) 自身重叠未知 5 对' in result.stdout, result)
     empty = run(log, '')
     check(empty.returncode == 2, empty)
     check('没有 PERF BODIES' in empty.stderr, empty)

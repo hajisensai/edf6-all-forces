@@ -41,6 +41,7 @@ struct Owner {
 
 struct Owners {
     unsigned slots[4096],used;
+    bool overflow;
     Owner rows[kOther+1];
     unsigned byIndex[32768];
 
@@ -51,7 +52,7 @@ struct Owners {
             if(rows[slots[slot]].object==object)return slots[slot];
             slot=(slot+1)&4095u;
         }
-        if(used==kOwners)return kOther;
+        if(used==kOwners){overflow=true;return kOther;}
         rows[++used].object=object;
         return slots[slot]=used;
     }
@@ -60,6 +61,7 @@ struct Owners {
         std::fill_n(rows,used+1,Owner{});
         rows[kOther]={};
         used=0;
+        overflow=false;
     }
 };
 

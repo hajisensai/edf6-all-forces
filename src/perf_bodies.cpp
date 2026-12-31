@@ -115,9 +115,9 @@ bool ReadCaches(const unsigned char* world,Caches& out) noexcept {
 
 void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const Caches& caches) noexcept {
     const char* phase=shot==Shot::begin ? "begin" : shot==Shot::hold ? "hold" : "end";
-    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d",
+    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u",
         phase,cost.begin,seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
-        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut ? 1 : 0);
+        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || owners.overflow ? 1 : 0,hits.unknownSelf);
     unsigned restActive=0;
     for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active)++restActive;
     for(const auto& c:hits.crowds) {
