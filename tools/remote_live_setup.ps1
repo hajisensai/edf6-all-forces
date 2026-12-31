@@ -1,6 +1,7 @@
 # 笔记本端的一次性准备（tools/remote_live.py kit 打进压缩包，由「双击我.cmd」提权后运行）。
-# 只做三件事：装 / 启动 OpenSSH 服务（新装的只听本机 127.0.0.1，不对外开端口）、放测试用公钥、
-# 装一个开机自动连回测试方公网入口的隧道（remote_live_tunnel.ps1）。
+# 做四件事：装 / 启动 OpenSSH 服务（只听本机 127.0.0.1、只认密钥，不对外开端口；机主自己正在用的 SSH 服务不动）、
+# 放测试用公钥、装一个开机自动连回测试方公网入口的隧道（remote_live_tunnel.ps1）、关掉插电时的自动睡眠。
+# 改之前的状态记在 before.json，「撤销.cmd」（remote_live_undo.ps1）照着还原。
 param([Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][string]$Sid, [switch]$Admin)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -23,20 +24,68 @@ function Set-KeyFile([string]$File, [string]$Key, [string[]]$Sids) {
     if ($LASTEXITCODE) { throw "设置 $File 的权限失败" }
 }
 
+# 只听本机、只认密钥。ListenAddress 是累加的，原有的要先注释掉。
+function Set-LoopbackOnly([string]$Conf) {
+    $head = @('ListenAddress 127.0.0.1', 'Port 22', 'PasswordAuthentication no')
+    $rest = @([IO.File]::ReadAllLines($Conf) | Where-Object { $_ -notin $head } |
+        ForEach-Object { if ($_ -match '^\s*(ListenAddress|Port|PasswordAuthentication)\s') { "#$_" } else { $_ } })
+    [IO.File]::WriteAllLines($Conf, [string[]]($head + $rest))
+}
+
+# 插电时的秒数（powercfg 的输出随系统语言变，十六进制的当前值总在最后两行：插电、电池）。
+function Get-AcSeconds([string]$Setting) {
+    $hex = @(& powercfg.exe /q SCHEME_CURRENT SUB_SLEEP $Setting | Select-String '0x([0-9a-f]{8})\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+    if ($hex.Count -lt 2) { return $null }
+    [Convert]::ToInt64($hex[-2], 16)
+}
+
 try {
     Write-Host '正在设置远程连接，请不要关闭这个窗口……'
     $key = [IO.File]::ReadAllText((Join-Path $here 'key.pub')).Trim()
 
-    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Install-Msi (Join-Path $here 'openssh.msi') @('ADDLOCAL=Server,Client')
-        Start-Service sshd    # 首次启动会生成 sshd_config 和主机密钥
-        $conf = Join-Path $ssh 'sshd_config'
-        $text = [IO.File]::ReadAllText($conf)
-        [IO.File]::WriteAllText($conf, "ListenAddress 127.0.0.1`r`nPasswordAuthentication no`r`n" + $text)   # 先出现的设置生效
-        Restart-Service sshd
+    # 隧道的文件只有 SYSTEM 和管理员能碰：任务以 SYSTEM 运行，别人能改脚本就等于能提权。
+    $own = Join-Path $env:ProgramData 'EDF6RemoteTunnel'
+    New-Item -ItemType Directory -Force $own | Out-Null
+    & icacls.exe $own /setowner '*S-1-5-32-544' | Out-Null
+    & icacls.exe $own /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE) { throw "设置 $own 的权限失败" }
+
+    # 改动前的状态只记一次，先记再改：中途失败后重跑也知道哪些是我们弄的。
+    # sshd：none 原来没有，stopped 有但没在用，running 机主自己在用。
+    $conf = Join-Path $ssh 'sshd_config'
+    $record = Join-Path $own 'before.json'
+    if (-not (Test-Path $record)) {
+        $service = Get-Service sshd -ErrorAction SilentlyContinue
+        $state = if (-not $service) { 'none' } elseif ($service.Status -eq 'Running') { 'running' } else { 'stopped' }
+        if ($state -eq 'stopped' -and (Test-Path $conf)) { Copy-Item $conf (Join-Path $own 'sshd_config.before') }
+        @{ sshd = $state; start = $(if ($service) { "$($service.StartType)" }); standby = (Get-AcSeconds STANDBYIDLE)
+           hibernate = (Get-AcSeconds HIBERNATEIDLE) } | ConvertTo-Json | Set-Content -Encoding UTF8 $record
+    }
+    $before = Get-Content -Raw -Encoding UTF8 $record | ConvertFrom-Json
+
+    if ($before.sshd -ne 'running') {
+        if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+            Install-Msi (Join-Path $here 'openssh.msi') @('ADDLOCAL=Server,Client')
+        }
+        if (-not (Test-Path $conf)) { Start-Service sshd }    # 首次启动会生成 sshd_config 和主机密钥
+        Stop-Service sshd -Force
+        Set-LoopbackOnly $conf
     }
     Set-Service sshd -StartupType Automatic
     Start-Service sshd
+    if ($before.sshd -ne 'running') {
+        $id = (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId
+        $open = @()
+        for ($i = 0; $i -lt 20 -and -not $open; $i++) {
+            Start-Sleep -Milliseconds 500
+            $open = @(Get-NetTCPConnection -State Listen -OwningProcess $id -ErrorAction SilentlyContinue)
+        }
+        if (-not $open -or @($open | Where-Object LocalAddress -ne '127.0.0.1')) {
+            Stop-Service sshd -Force
+            Set-Service sshd -StartupType Disabled
+            throw "SSH 服务没有只听本机（$($open.LocalAddress -join '、')），已停掉"
+        }
+    }
 
     # 管理员账户的公钥只认 ProgramData 那份，普通账户只认自己目录那份。
     if ($Admin) {
@@ -48,14 +97,12 @@ try {
         Set-KeyFile (Join-Path $dir 'authorized_keys') $key @('S-1-5-18', 'S-1-5-32-544', $Sid)
     }
 
-    # 隧道的文件只有 SYSTEM 和管理员能碰：任务以 SYSTEM 运行，别人能改脚本就等于能提权。
     $task = 'EDF6RemoteTunnel'
     Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-    $dir = Join-Path $env:ProgramData 'EDF6RemoteTunnel'
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    & icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null
-    & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-    if ($LASTEXITCODE) { throw "设置 $dir 的权限失败" }
+    # 停任务不一定带走它的 ssh.exe，留着会占住原来的编号。
+    Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" | Where-Object { $_.CommandLine -like '*EDF6RemoteTunnel*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $dir = $own
     foreach ($f in 'tunnel.ps1', 'tunnel.json', 'tunnel.key', 'known_hosts') {
         $to = Join-Path $dir $f
         [IO.File]::WriteAllBytes($to, [IO.File]::ReadAllBytes((Join-Path $here $f)))

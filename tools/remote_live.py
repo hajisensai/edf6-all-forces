@@ -73,8 +73,8 @@ PERF_BUILT = ('build/rip_sampler.exe', 'build/Mods/Plugins/EDF6VehicleCrew.pdb')
 # ASCII only: cmd.exe reads it in the machine's own code page.
 STARTER = r'''@echo off
 cd /d "%~dp0"
-if not exist "%~dp0setup.ps1" goto unpack
-set "KIT=%~dp0setup.ps1"
+if not exist "%~dp0%%" goto unpack
+set "KIT=%~dp0%%"
 powershell -NoProfile -EncodedCommand @@
 exit /b
 :unpack
@@ -86,7 +86,7 @@ def encoded(script: str) -> str:
     return base64.b64encode(script.encode('utf-16-le')).decode()
 
 
-def starter() -> str:
+def starter(script: str) -> str:
     # The account is taken before the elevation: the administrator who says yes may be another one.
     elevate = ('$i = [Security.Principal.WindowsIdentity]::GetCurrent(); '
                '$a = \'-NoProfile -ExecutionPolicy Bypass -File "{0}" -User "{1}" -Sid {2}\' '
@@ -94,7 +94,7 @@ def starter() -> str:
                'if ((& "$env:SystemRoot\\System32\\whoami.exe" /groups) -match "S-1-5-32-544") { $a += " -Admin" }; '
                'Start-Process powershell -Verb RunAs -ArgumentList $a')
     unpack = "Read-Host '请先把压缩包解压出来（右键 → 全部解压缩），再双击解压出来的这个文件。按回车关闭'"
-    return STARTER.replace('@@', encoded(elevate)).replace('##', encoded(unpack)).replace('\n', '\r\n')
+    return STARTER.replace('%%', script).replace('@@', encoded(elevate)).replace('##', encoded(unpack)).replace('\n', '\r\n')
 
 
 def download(url: str, sha256: str | None = None) -> str:
@@ -133,8 +133,10 @@ def kit() -> int:
     out = os.path.join(OUT, 'EDF6远程测试准备.zip')
     openssh = download(*OPENSSH)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr('双击我.cmd', starter())
-        for name, script in (('setup.ps1', 'remote_live_setup.ps1'), ('tunnel.ps1', 'remote_live_tunnel.ps1')):
+        z.writestr('双击我.cmd', starter('setup.ps1'))
+        z.writestr('撤销.cmd', starter('undo.ps1'))
+        for name, script in (('setup.ps1', 'remote_live_setup.ps1'), ('undo.ps1', 'remote_live_undo.ps1'),
+                             ('tunnel.ps1', 'remote_live_tunnel.ps1')):
             with open(os.path.join(ROOT, 'tools', script), encoding='utf-8-sig') as f:
                 z.writestr(name, f.read().encode('utf-8-sig'))    # Windows PowerShell reads UTF-8 only with a BOM
         z.write(KEY + '.pub', 'key.pub')

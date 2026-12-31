@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 import re
 import shutil
@@ -38,6 +39,18 @@ def write(path: str, text: str) -> None:
     with open(path + '.tmp', 'w', encoding='utf-8') as f:
         f.write(text)
     os.replace(path + '.tmp', path)
+
+
+def lock(path: str):
+    """`path` held by this process until it ends, however it ends; None while another one holds it."""
+    f = open(path, 'a+b')
+    f.seek(0)
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 def steam_app() -> int:
@@ -112,13 +125,16 @@ def pack_results(job: str, since: float) -> None:
 def exec_job(job: str) -> int:
     spec = json.loads(read(os.path.join(job, 'job.json')))
     since = time.time()
+    alive = lock(os.path.join(job, 'alive'))    # before `started`: who sees that one may look whether we live (start)
     write(os.path.join(job, 'started'), str(os.getpid()))
     # Awake for the run only (system + display); the state ends with this process, no power setting is changed.
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
-    rc = 1
+    rc, turn = 1, None
     with open(os.path.join(job, 'job.log'), 'w', encoding='utf-8', buffering=1) as log:
         try:
-            why = None if spec['anyway'] else in_use()
+            # One at a time: a second one would wait for the game and start whenever that is free, the owner back or not.
+            turn = lock(os.path.join(os.path.dirname(job), 'running'))
+            why = None if spec['anyway'] else in_use() if turn else 'another test runs there'
             bad = wrong_files(job, spec['sha256'])
             if why:
                 rc = REFUSED
@@ -141,13 +157,40 @@ def exec_job(job: str) -> int:
         pack_results(job, since)
     finally:
         write(os.path.join(job, 'rc'), str(rc))
+        for f in (alive, turn):
+            if f:
+                f.close()
     return rc
 
 
+def clean_up_cut_off(job: str) -> None:
+    """The job's process is gone without a result (restart, sign-out, the task's time limit): what its test placed in
+    the game goes back, and it ends as failed with what it wrote."""
+    with open(os.path.join(job, 'job.log'), 'a', encoding='utf-8') as log:
+        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 6 h limit); putting the game back\n')
+        log.flush()
+        drive = os.path.join(job, 'tests', 'autopilot', 'drive.py')
+        if os.path.isfile(drive):
+            try:
+                subprocess.run([sys.executable, drive, 'restore'], cwd=job, env=dict(os.environ, PYTHONIOENCODING='utf-8'),
+                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+            except subprocess.TimeoutExpired:
+                log.write('remote_live: not put back in 300 s; run tests/autopilot/drive.py restore there\n')
+    try:
+        pack_results(job, os.path.getmtime(os.path.join(job, 'started')))
+    finally:
+        write(os.path.join(job, 'rc'), '1')
+
+
 def prune(jobs: str) -> None:
-    """Finished jobs past the newest KEEP_JOBS go (only folders named as ours are)."""
-    done = sorted(n for n in os.listdir(jobs)
-                  if JOB_NAME.fullmatch(n) and os.path.isfile(os.path.join(jobs, n, 'rc')))
+    """Finished jobs past the newest KEEP_JOBS go, and checks and jobs that never started (only folders named as ours
+    are); one cut off stays until it is fetched (clean_up_cut_off)."""
+    ours = sorted(n for n in os.listdir(jobs) if JOB_NAME.fullmatch(n))
+    done = [n for n in ours if os.path.isfile(os.path.join(jobs, n, 'rc'))]
+    for name in ours:
+        path = os.path.join(jobs, name)
+        if not os.path.exists(os.path.join(path, 'started')) and time.time() - os.path.getmtime(path) > 86400:
+            shutil.rmtree(path, ignore_errors=True)
     for name in done[:-KEEP_JOBS]:
         shutil.rmtree(os.path.join(jobs, name), ignore_errors=True)
 
@@ -198,6 +241,12 @@ def start(job: str) -> int:
         if over:
             drop_task(job)
             return int(read(rc))
+        gone = lock(os.path.join(job, 'alive'))
+        if gone:
+            if not os.path.exists(rc):
+                clean_up_cut_off(job)
+            gone.close()
+            continue
         time.sleep(1)
 
 
