@@ -1,5 +1,6 @@
 #include "bullet_blocks.h"
 #include "config.h"
+#include "step_ab.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "edf/memory.h"
@@ -193,6 +194,7 @@ bool InstallBulletBlocks() noexcept {
     const bool ok=blocks::Install([](unsigned char* at,void* stock,void* replacement,bool& changed) noexcept {
         return edf::RedirectCall(at,stock,replacement,changed);
     });
+    if(ok)stepab::Ready(stepab::Item::bulletBlocks,&Config::bulletBlocks);
     Log("HOOK BULLETBLOCKS installed=%d",ok);
     return ok;
 }
@@ -200,7 +202,7 @@ bool InstallBulletBlocks() noexcept {
 void BulletBlocksFrame() noexcept {
     using namespace blocks;
     const auto& cfg=Cfg();
-    enabled.store(cfg.bulletBlocks,std::memory_order_relaxed);
+    enabled.store(cfg.bulletBlocks && stepab::On(stepab::Item::bulletBlocks),std::memory_order_relaxed);
     debug.store(cfg.debug,std::memory_order_relaxed);
     Totals t{};
     // A return can race this sample on a different worker from its take.

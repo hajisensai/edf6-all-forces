@@ -9568,6 +9568,7 @@
     "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/perfrun_test.py",
+    "tests/step_ab_report_test.py",
     "tools/terrain_check.py"
    ]
   },
@@ -10011,6 +10012,66 @@
    "scripts": [
     "tests/plugin_image_size_guard.py"
    ]
+  },
+  "plugin_install_order_coop_last": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "plugin_install_order_rotation": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "plugin_install_order_shipped": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "plugin_install_order_turret_last": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "plugin_net": {
    "labels": [
@@ -12009,6 +12070,7 @@
   },
   "step_ab_report": {
    "labels": [
+    "plugin-core",
     "pylib-model",
     "test-data",
     "testrange",

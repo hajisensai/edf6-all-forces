@@ -231,19 +231,22 @@ void Consume(Scene& scene) {
     settings.crowdPose=true;
     Prepare(scene.system,{0,1,2,1});
     CHECK(!active);
-    settings.stepAb=1;
-    stepab::Begin(10);
+    // Off segment, then this item's own; steps 60..239 and 300..479 count (step_ab_logic.h).
+    stepab::meter.scale={1,1};
+    settings.stepAb=1|2;   // enlist is not installed here: left out
+    stepab::Begin(10,ants);
     Prepare(scene.system,{});
-    CHECK(!active && stepab::On(stepab::Item::ball));
+    CHECK(!active && !stepab::On(stepab::Item::crowdPose));
     stepab::End();
-    stepab::Begin(70);
+    stepab::Begin(70,ants);
     Prepare(scene.system,{});
     auto& ant=scene.actual[0];
     PhysicsPose(ant.raw+kContainer);
     BuildPose(ant.Model(),ant.Matrix());
+    stepab::Mark(stepab::Window::physics);
     stepab::End();
-    stepab::Begin(310);
-    CHECK(std::strstr(lastLog,"STEPAB seg=0 on=-1 steps=1 objects=500 ")!=nullptr);
+    stepab::Begin(250,ants);
+    CHECK(std::strstr(lastLog,"STEPAB seg=0 on=off steps=1 objects=500 ")!=nullptr);
     CHECK(std::strstr(lastLog,"pose used=0 stock=1")!=nullptr);
     Prepare(scene.system,{});
     CHECK(active);

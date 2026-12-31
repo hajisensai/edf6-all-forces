@@ -37,6 +37,7 @@
 #include "particle_throttle.h"
 #include "perf_hud.h"
 #include "perf_standard.h"
+#include "step_ab.h"
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 
@@ -1633,6 +1634,10 @@ template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
         cur.phase[I]+=end-begin;
         if(perfstandard::on)perfstandard::PhaseEnd(I);
     }
+    if constexpr(I==perfhud::kAi)stepab::Mark(stepab::Window::ai);
+    if constexpr(I==perfhud::kPre)stepab::Mark(stepab::Window::slot4);
+    if constexpr(I==perfhud::kHavok)stepab::Mark(stepab::Window::physics);
+    if constexpr(I==perfhud::kCamera)stepab::End();
     // These boundaries are active with and without diagnostic logging.
     // No frame or step waits for the speculative OS query.
     if constexpr(I==perfhud::kSafe || I==perfhud::kRender)edf::FinishStepPrefetch();

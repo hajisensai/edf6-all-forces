@@ -1457,7 +1457,7 @@
     n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
     n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
     n.havokWorkers=static_cast<int>(FixInt("HavokWorkers",n.havokWorkers,0,31));
-    n.stepAb=static_cast<int>(FixInt("StepAb",n.stepAb,0,15));
+    n.stepAb=static_cast<int>(FixInt("StepAb",n.stepAb,0,1023));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
     n.targetGridCell=static_cast<int>(FixInt("TargetGridCell",n.targetGridCell,4,64));
     n.particleSoftCap=static_cast<int>(FixInt("ParticleSoftCap",n.particleSoftCap,0,20000));

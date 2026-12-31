@@ -80,7 +80,7 @@ void WindowOpen(void* arg) noexcept {
     edf::FinishStepPrefetch();
     engine.stock.lock(arg);
     engine.measure=Cfg().perfProbe!=0;
-    engine.foldCommit=Cfg().objectCommitFold;
+    engine.foldCommit=Cfg().objectCommitFold && stepab::On(stepab::Item::commitFold);
     engine.Open();
     // One decision for this complete update window. A worker fault stays latched in Engine::Open.
     if(!Cfg().objectUpdateMT)engine.open=false;
@@ -102,7 +102,7 @@ void WindowClose(void* arg) noexcept {
     crowdpose::EndWindow();
     {stepab::Blocked b;engine.Close();}
     engine.stock.unlock(arg);
-    stepab::End();
+    stepab::Mark(stepab::Window::slot5);
 }
 void RegisterContainer(unsigned char* c) noexcept {engine.Register(c);}
 
@@ -330,6 +330,7 @@ bool InstallObjectUpdateMultithread() noexcept {
                                           reinterpret_cast<void*>(sample ? &ProfiledContainer<false> : &SyncContainer<false>),changed);
     }
     Log("OBJMT ordered synchronous vehicle=%d fortress=%d",vehicleSync,fortressSync);
+    stepab::Ready(stepab::Item::commitFold,&Config::objectCommitFold);
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;

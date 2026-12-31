@@ -569,6 +569,42 @@ void Arguments() {
     }
 }
 
+// EDF6Coop's thunk is known byte for byte, and only from EDF6Coop: the same hook of another module is refused.
+// (The accepted hook, with a real EDF6Coop.dll beside the plugin, is plugin_install_order_test's.)
+void Prefilter() {
+    using namespace coop_prefilter;
+    auto* const head=image+kPrefilter.begin;
+    const unsigned char* const resume=head+sizeof kHead;
+    const void* const handler=reinterpret_cast<const void*>(&Prefilter);
+    unsigned char thunk[sizeof kThunk];
+    std::memcpy(thunk,kThunk,sizeof thunk);
+    std::memcpy(thunk+kFirstResume,&resume,8);
+    std::memcpy(thunk+kLastResume,&resume,8);
+    std::memcpy(thunk+kHandler,&handler,8);
+    CHECK(Handler(thunk,resume)==handler);
+    CHECK(!Handler(thunk,resume+1));
+    for(unsigned i=0;i<sizeof thunk;++i) {
+        if(i>=kHandler && i<kHandler+8)continue;
+        thunk[i]^=1;
+        CHECK(!Handler(thunk,resume));
+        thunk[i]^=1;
+    }
+    unsigned char* page=nullptr;
+    for(auto at=(reinterpret_cast<std::uintptr_t>(image)&~0xFFFFull)-0x10000;!page && at>0x10000;at-=0x10000)
+        page=static_cast<unsigned char*>(VirtualAlloc(reinterpret_cast<void*>(at),0x1000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    CHECK(page!=nullptr);
+    std::memcpy(page,thunk,sizeof thunk);
+    const auto delta=static_cast<std::int32_t>(page-resume);
+    unsigned char jump[5]{0xE9};
+    std::memcpy(jump+1,&delta,4);
+    CHECK(Jump(jump)==jump+5+delta && !Jump(kHead));
+    for(unsigned i=0;i<5;++i)Patch(head+i,jump[i]);
+    const auto before=refusals;
+    CHECK(!InstallTeamWake() && refusals==before+1);
+    for(unsigned i=0;i<5;++i)Patch(head+i,kHead[i]);
+    VirtualFree(page,0,MEM_RELEASE);
+}
+
 void Fingerprints(const IMAGE_NT_HEADERS64* nt) {
     CHECK(!InstallTeamWake() && refusals==1);
     CHECK(InstallTargetGrid() && TargetGridInstalled());
@@ -587,8 +623,10 @@ void Fingerprints(const IMAGE_NT_HEADERS64* nt) {
         code[rva-base]=original;
     };
     for(const auto& f:kRequired)corrupt(f);
+    corrupt(kPrefilter);
     for(const auto& f:kSlot9)corrupt(f);
     CHECK(refusals==62);
+    Prefilter();
     for(const auto& f:kRequired)CHECK(NativeCodeMatches(f));
     for(const auto& f:kSlot9)CHECK(NativeCodeMatches(f));
     CHECK(InstallTeamWake());

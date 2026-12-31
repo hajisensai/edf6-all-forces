@@ -8,6 +8,7 @@
 #include "havok_mt.h"
 #include "object_update_mt.h"
 #include "plugin_log.h"
+#include "step_ab_wait.h"
 #include "streamworld_island_probe.h"
 #include <array>
 
@@ -143,6 +144,7 @@ void Run(Batch& b) {
 }
 
 void BeginStep(void* container) {
+    stepab::Mark(stepab::Window::slot4);
     havok.world=detail::Read<unsigned char*>(image,0x20B2958)+0x10;
     walk.Start(static_cast<unsigned char*>(container));
     ++stats.steps;
@@ -158,6 +160,7 @@ void EndStep() noexcept {
     }
     walk.segments=walk.barriers=walk.swept=walk.resyncs=0;
     walk.Finish();
+    stepab::Mark(stepab::Window::bullet);
 }
 constexpr BulletStepHooks hooks{BeginStep,EndStep};
 void __fastcall AdvanceHook(unsigned char* core,const unsigned char* dt) {

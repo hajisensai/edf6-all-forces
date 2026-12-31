@@ -2,19 +2,23 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
+#include <string>
+#include <thread>
+#include <vector>
 
 namespace crew {
 Config settings{};
-char lastLog[2048]{};
-unsigned logs=0;
+std::vector<std::string> lines;
 const Config& Cfg() noexcept {return settings;}
 void Log(const char* format,...) noexcept {
+    char text[2048];
     va_list args;
     va_start(args,format);
-    std::vsnprintf(lastLog,sizeof lastLog,format,args);
+    std::vsnprintf(text,sizeof text,format,args);
     va_end(args);
-    ++logs;
+    lines.emplace_back(text);
 }
 }
 
@@ -23,90 +27,149 @@ namespace {
 unsigned checks=0;
 void Check(bool ok,int line) {
     ++checks;
-    if(!ok){std::printf("failed line %d\n",line);std::exit(1);}
+    if(!ok) {
+        std::printf("failed line %d; last log: %s\n",line,lines.empty() ? "" : lines.back().c_str());
+        std::exit(1);
+    }
 }
 #define CHECK(x) Check((x),__LINE__)
+constexpr unsigned Bit(Item i) { return 1u<<static_cast<unsigned>(i); }
+bool Said(const std::string& line,const char* part) { return line.find(part)!=std::string::npos; }
 
-void Rotation(unsigned items,std::initializer_list<int> order) {
-    constexpr std::uint32_t start=0xFFFFFF80u;
-    for(unsigned elapsed=0;elapsed<20*300;++elapsed) {
-        const std::uint32_t now=start+elapsed;
-        const Turn t=TurnOf(now-start,items);
-        const unsigned index=elapsed/300;
-        CHECK(t.rotating==(items!=0));
-        CHECK(t.counted==(items && elapsed%300>=60));
-        CHECK(t.segment==(items ? index : 0));
-        CHECK(t.on==(items && (index&1) ? order.begin()[(index/2)%order.size()] : -1));
+// The schedule, step by step, against the plain list of segments it stands for.
+void Rotation(std::initializer_list<Item> items) {
+    unsigned bits=0;
+    std::vector<Item> order(items);
+    for(Item i:items)bits|=Bit(i);
+    constexpr std::uint32_t start=0xFFFFFF80u;   // the game's count wraps
+    std::uint32_t now=start;
+    unsigned number=0;
+    for(unsigned cycle=0;cycle<3;++cycle)for(unsigned k=0;k<order.size();++k)for(int half=0;half<2;++half,++number) {
+        const Item settles=half ? order[k] : order[(k+order.size()-1)%order.size()];
+        const unsigned settle=kKinds[static_cast<unsigned>(settles)].settle;
+        for(unsigned i=0;i<settle+kCountedSteps;++i,++now) {
+            const Turn t=TurnOf(now-start,bits);
+            CHECK(t.segment==number && t.counted==(i>=settle) && t.on==(half ? static_cast<int>(order[k]) : -1));
+        }
     }
 }
 
 unsigned calibrations=0;
 double measured=0;
 double FakeRate() noexcept {++calibrations;return measured;}
+void Step(std::uint32_t step,unsigned objects=100,bool paused=false) {
+    Begin(step,objects);
+    if(!paused)Mark(Window::physics);
+    End();
+}
 
 // A calibration spoiled by a busy machine is asked for again, and the rotation starts at the step it succeeds.
 void Calibration() {
     rateOf=&FakeRate;
-    settings.stepAb=5;
+    Ready(Item::crowdPose,&Config::crowdPose);
+    Ready(Item::teamWake,&Config::teamWakeFast);
+    Ready(Item::bulletBlocks,&Config::bulletBlocks);
+    settings.bulletBlocks=false;
+    settings.stepAb=Bit(Item::crowdPose)|Bit(Item::teamWake)|Bit(Item::bulletBlocks)|Bit(Item::sound);
     for(std::uint32_t step=1000;step<1300;++step) {
-        Begin(step);
-        CHECK(!measuring && On(Item::pose) && On(Item::ball));
+        Begin(step,100);
+        CHECK(!Measuring() && On(Item::crowdPose) && On(Item::teamWake));
         End();
     }
-    CHECK(calibrations==1 && logs==1);
-    Begin(1300);
-    CHECK(calibrations==2 && !measuring);
-    Reset();            // the next mission counts from zero: no waiting for step 1600
+    // Once: each asked item's fate, then the failed calibration.
+    CHECK(calibrations==1 && lines.size()==5);
+    CHECK(Said(lines[0],"crowdPose: in the rotation") && Said(lines[1],"teamWake: in the rotation"));
+    CHECK(Said(lines[2],"bulletBlocks: LEFT OUT, its own switch is off") && Said(lines[3],"sound: LEFT OUT, not installed"));
+    CHECK(Said(lines[4],"calibration failed"));
+    Begin(1300,100);
+    CHECK(calibrations==2 && !Measuring());
+    Reset();   // the next mission counts from zero: no waiting for step 1600
     measured=3000;
-    Begin(1);
-    CHECK(calibrations==3 && !measuring && !On(Item::pose) && On(Item::enlist) && !On(Item::ball));
-    Begin(1+60);
-    CHECK(measuring);
+    Begin(1,100);
+    CHECK(calibrations==3 && !Measuring() && mask==(Bit(Item::crowdPose)|Bit(Item::teamWake)));
+    CHECK(!On(Item::crowdPose) && !On(Item::teamWake) && On(Item::bulletBlocks) && On(Item::sound));
+}
+
+void Waits() {
+    Begin(1+60,100);
+    CHECK(Measuring());
+    Mark(Window::slot4);
     {
-        Blocked outer;
+        const Blocked outer;
         Sleep(20);
-        const auto before=waitMs;
-        {Blocked inner;Sleep(20);}
-        CHECK(waitMs==before);   // the inner one adds nothing of its own
+        {const Blocked inner;Sleep(20);}
+        CHECK(meter.waitMs==0);   // the inner one adds nothing of its own
     }
-    CHECK(waitMs>=30 && blockedDepth==0);
-    const auto once=waitMs;
-    {Blocked again;Sleep(5);}
-    CHECK(waitMs>once);
+    CHECK(meter.waitMs>=30 && meter.depth==0);
+    // Another thread's waits and marks are not the step's.
+    std::thread([]{ const Blocked other;Sleep(5);Mark(Window::ai);CHECK(!Measuring() && !meter.depth); }).join();
+    const auto once=meter.waitMs;
+    {const Blocked again;Sleep(5);}
+    CHECK(meter.waitMs>once);
+    const auto all=meter.waitMs;
+    Mark(Window::physics);
+    CHECK(meter.waitMs==0);
     End();
-    {Blocked outside;CHECK(!outside.outer);}
-    CHECK(segment.steps==1 && segment.blocked==waitMs && segment.wall>=segment.blocked && !blockedDepth);
-    Begin(1+300);
-    CHECK(On(Item::pose) && !On(Item::ball) && std::strstr(lastLog,"STEPAB seg=0 on=-1 steps=1 "));
-    Begin(1+600);
-    CHECK(!On(Item::pose) && !On(Item::ball));
-    Begin(1+900);
-    CHECK(!On(Item::pose) && On(Item::ball));
+    {const Blocked outside;CHECK(!meter.depth);}
+    const auto& of=segment.windows[static_cast<unsigned>(Window::physics)];
+    CHECK(segment.steps==1 && of.blocked==all && of.wall>=all && of.Total()==of.cpu+all);
+    CHECK(segment.windows[static_cast<unsigned>(Window::slot4)].blocked==0);
+    CHECK(segment.windows[static_cast<unsigned>(Window::rest)].blocked==0);
+}
+
+void Steps() {
+    // The paused game steps without a simulation; one that left early is forgotten.
+    Step(1+61,100,true);
+    CHECK(segment.steps==1);
+    Begin(1+62,100);
+    Mark(Window::physics);
+    Begin(1+63,300);
+    CHECK(meter.windows[static_cast<unsigned>(Window::physics)].wall==0 && !meter.simulated);
+    Mark(Window::physics);
+    End();
+    CHECK(segment.steps==2 && segment.objects==400);
+    const auto before=lines.size();
+    Step(1+240);
+    CHECK(lines.size()==before+1 && Said(lines.back(),"STEPAB seg=0 on=off steps=2 objects=200 cost="));
+    for(const char* name:kWindowNames)CHECK(Said(lines.back(),(std::string(" ")+name+"=").c_str()));
+    double from=0,to=0;
+    CHECK(sscanf_s(std::strstr(lines.back().c_str(),"from="),"from=%lf to=%lf",&from,&to)==2);
+    CHECK(from>1.7e9 && to>=from && to-from<60);
+    CHECK(On(Item::crowdPose) && !On(Item::teamWake) && !Measuring());
+    Step(1+480);
+    CHECK(!On(Item::crowdPose) && !On(Item::teamWake));
+    Step(1+720);
+    CHECK(!On(Item::crowdPose) && On(Item::teamWake));
+    // An item switched on by hand starts the rotation over.
+    settings.bulletBlocks=true;
+    Begin(1+721,100);
+    CHECK(mask==(Bit(Item::crowdPose)|Bit(Item::teamWake)|Bit(Item::bulletBlocks)) && !On(Item::bulletBlocks));
+    CHECK(first==1+721 && Said(lines.back(),"sound: LEFT OUT"));
     settings.stepAb=0;
-    Begin(1+901);
-    CHECK(On(Item::pose) && On(Item::ball) && !mask);
+    Begin(1+722,100);
+    CHECK(On(Item::crowdPose) && On(Item::bulletBlocks) && !mask);
+    Begin(1+723,100);
+    CHECK(!Measuring() && !segment.steps);
     settings.stepAb=1;
-    Begin(1+902);
-    CHECK(calibrations==3 && !On(Item::pose));
+    Begin(1+724,100);
+    CHECK(calibrations==3 && !On(Item::crowdPose));
     Reset();
-    CHECK(On(Item::pose));
+    CHECK(On(Item::crowdPose));
 }
 
 int Run() {
-    Rotation(0,{});
-    Rotation(1,{0});
-    Rotation(5,{0,2});
-    Rotation(15,{0,1,2,3});
+    CHECK(TurnOf(12345,0).on==-1 && !TurnOf(12345,0).counted);
+    Rotation({Item::crowdPose});
+    Rotation({Item::bulletBlocks});
+    Rotation({Item::crowdPose,Item::teamWake,Item::bulletBlocks,Item::commitFold});
+    Rotation({Item::crowdPose,Item::enlist,Item::ball,Item::distant,Item::teamWake,Item::bulletBlocks,Item::commitFold,
+              Item::wheels,Item::seats,Item::sound});
     const Scale fixed{10,100};
-    Segment s{};
-    const double one=fixed.Wait(70-20,400-100),two=fixed.Wait(95-75,900-500);
-    CHECK(one==2);
-    CHECK(two==0);
-    fixed.Accumulate(s,150-10,1000-100,one+two);
-    CHECK(s.cost==11 && s.cpu==9 && s.blocked==2 && s.wall==14 && s.steps==1);
-    fixed.Accumulate(s,300-200,1500-1200,0);
-    CHECK(s.cost==14 && s.cpu==12 && s.blocked==2 && s.wall==24 && s.steps==2);
+    CHECK(fixed.Wait(70-20,400-100)==2);
+    CHECK(fixed.Wait(95-75,900-500)==0);
     Calibration();
+    Waits();
+    Steps();
     std::printf("step_ab: %u assertions\n",checks);
     return 0;
 }

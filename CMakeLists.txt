@@ -293,7 +293,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/bullet_blocks.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/pump_reload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/particle_throttle.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp src/scene_pool.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/step_ab.cpp src/crowd_pose.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/step_ab.cpp src/step_ab_hooks.cpp src/crowd_pose.cpp)
 target_link_libraries(EDF6VehicleCrew PRIVATE Synchronization)
 target_sources(EDF6VehicleCrew PRIVATE src/body_quality.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/re/sync-load-re.md).
@@ -3706,6 +3706,27 @@ foreach(mode land-first crew-first old wrong-offset wrong-target wrong-hull wron
   add_test(NAME plugin_hull_load_${mode} COMMAND plugin_pair_load_test "$<TARGET_FILE:EDF6VehicleCrew>" "$<TARGET_FILE:EDF6AutoTurret>"
            "${CMAKE_CURRENT_BINARY_DIR}/test_scratch/plugin_hull_load_${mode}" hull-${mode} "${EDF6_NATIVE_DLL}" "$<TARGET_FILE:EDF6LandBattleship>")
   set_tests_properties(plugin_hull_load_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45 RESOURCE_LOCK edf6_plugin_install)
+endforeach()
+# Every module installed over a private EDF.dll mapping in module_table.h's order: with the shipped ini, and measuring.
+add_executable(plugin_install_order_test EXCLUDE_FROM_ALL tests/plugin_install_order_test.cpp)
+target_include_directories(plugin_install_order_test PRIVATE third_party/EDFModLoader)
+target_compile_options(plugin_install_order_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(plugin_install_order_test EDF6VehicleCrew EDF6AutoTurret)
+add_dependencies(offline_checks plugin_install_order_test)
+# EDF6Coop's hooks beside it: the game loads the plugins by name (turret, EDF6Coop, crew); the other orders hold too.
+add_library(edf6coop_neighbour MODULE EXCLUDE_FROM_ALL tests/neighbour/edf6coop_hooks.cpp)
+target_compile_options(edf6coop_neighbour PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(edf6coop_neighbour PROPERTIES OUTPUT_NAME EDF6Coop
+                      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_neighbour")
+add_dependencies(plugin_install_order_test edf6coop_neighbour)
+foreach(row "shipped;shipped;tnc" "rotation;rotation;tnc" "turret_last;shipped;nct" "coop_last;shipped;tcn")
+  list(GET row 0 name)
+  list(GET row 1 mode)
+  list(GET row 2 order)
+  add_test(NAME plugin_install_order_${name} COMMAND plugin_install_order_test "$<TARGET_FILE:EDF6VehicleCrew>" "$<TARGET_FILE:EDF6AutoTurret>"
+           "${CMAKE_SOURCE_DIR}/EDF6VehicleCrew.ini" "${CMAKE_CURRENT_BINARY_DIR}/test_scratch/plugin_install_order_${name}" "${EDF6_NATIVE_DLL}" ${mode} ${order}
+           "$<TARGET_FILE:edf6coop_neighbour>")
+  set_tests_properties(plugin_install_order_${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45 RESOURCE_LOCK edf6_plugin_install)
 endforeach()
 # EDF6VehicleCrew's EDF.dll fingerprints (src/profile_sigs.h) on a private EDF.dll mapping (tests/profile_native_test.cpp):
 # every row matches, every byte changed is refused by its table's check; the built plugin refuses each kSignatures row.

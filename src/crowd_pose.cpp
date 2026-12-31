@@ -63,13 +63,12 @@ void Body(void* context,std::uint32_t begin,std::uint32_t end) noexcept {
 
 void Prepare(const unsigned char* system,const StepArg& arg) noexcept {
     const auto size=Read<std::uint64_t>(system,0x458);
-    stepab::Population(static_cast<unsigned>(size));
     active=false;
     ready=nullptr;
     const auto& cfg=Cfg();
     // Count native calls even on steps that do not qualify for a batch.
     tracking=cfg.stepAb!=0;
-    if(!cfg.enabled || !cfg.crowdPose || !stepab::On(stepab::Item::pose) || arg.remaining ||
+    if(!cfg.enabled || !cfg.crowdPose || !stepab::On(stepab::Item::crowdPose) || arg.remaining ||
        failed || size<kFewest || size>kMaxObjects)return;
     FlushObjectUpdates();
     list=Read<void* const*>(system,0x448);
@@ -78,10 +77,7 @@ void Prepare(const unsigned char* system,const StepArg& arg) noexcept {
     std::fill_n(states,count,State::stock);
     Context ctx{image+kAntTable};
     workers::Fault fault;
-    {
-        stepab::Blocked b;
-        workers::ParallelFor(workers::Lane::Sim,count,kGrain,&Body,&ctx,&fault);
-    }
+    workers::ParallelFor(workers::Lane::Sim,count,kGrain,&Body,&ctx,&fault);
     if(fault.count) {
         failed=true;
         totals.faults+=static_cast<unsigned>(fault.count);
@@ -93,7 +89,6 @@ void Prepare(const unsigned char* system,const StepArg& arg) noexcept {
 
 __declspec(noinline) void StepWindow(void* system) noexcept {
     const auto arg=*reinterpret_cast<const StepArg*>(static_cast<unsigned char*>(_AddressOfReturnAddress())+8+0x38);
-    stepab::Begin(arg.step);
     reinterpret_cast<void(*)(void*)>(image+kSystemUpdate)(system);
     Prepare(static_cast<unsigned char*>(system),arg);
 }
@@ -202,6 +197,7 @@ bool Install() noexcept {
         }
     }
     stepab::AddNote(&Note);
+    stepab::Ready(stepab::Item::crowdPose,&Config::crowdPose);
     Log("CROWDPOSE installed");
     return true;
 }

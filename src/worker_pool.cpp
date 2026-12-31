@@ -1,5 +1,6 @@
 // The fork-join pool (src/worker_pool.h has the contract).
 #include "worker_pool.h"
+#include "step_ab_wait.h"
 #include <atomic>
 #include <cwchar>
 #include <immintrin.h>
@@ -227,7 +228,10 @@ int Dispatch(Lane lane,std::uint32_t count,std::uint32_t grain,TaskFn each,Range
         if(post)ReleaseSemaphore(wake,post,nullptr);
     }
     Drain(*b,0);
-    if(helpers>0)b->Close();
+    if(helpers>0) {
+        const stepab::Blocked waiting;
+        b->Close();
+    }
     const int faulted=b->faults.load();
     if(fault){*fault=b->first;fault->count=faulted;}
     if(b!=&alone)b->owned.store(false);
