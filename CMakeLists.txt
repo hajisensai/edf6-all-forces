@@ -2589,7 +2589,7 @@ target_include_directories(ground_scorch_test PRIVATE src common)
 target_compile_options(ground_scorch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ground_scorch_test)
 add_test(NAME ground_scorch COMMAND ground_scorch_test)
-# One building's wreck in one collision group (src/building_wreck_group_logic.h, docs/building-collapse-re.md §6.8).
+# One building's wreck in one collision group (src/building_wreck_group_logic.h, docs/re/building-collapse-re.md §6.8).
 add_executable(building_wreck_group_test tests/building_wreck_group_test.cpp)
 target_compile_options(building_wreck_group_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks building_wreck_group_test)
@@ -2758,6 +2758,8 @@ target_link_libraries(voxel_probe_city_test PRIVATE edf6common d3d11 dxguid)
 target_compile_options(voxel_probe_city_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks voxel_probe_city_test)
 add_test(NAME voxel_probe_city COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/voxel_probe_city_run_test.py" "$<TARGET_FILE:voxel_probe_city_test>")
+# The judge refuses numbers taken while other programs had the machine (voxel_judge.py busy): nothing else of ctest's runs beside it.
+set_tests_properties(voxel_probe_city PROPERTIES RUN_SERIAL TRUE)
 add_test(NAME voxel_stock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_stock.py")
 add_test(NAME make_voxel_stock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_make_voxel_stock.py")
 # The game's own buildings: made before they are hit (src/voxel_prebake.h), and found in their map (src/voxel_city.h).
@@ -2875,7 +2877,7 @@ target_link_libraries(voxel_world_test PRIVATE edf6common)
 target_compile_options(voxel_world_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks voxel_world_test)
 add_test(NAME voxel_world COMMAND voxel_world_test)
-# The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/streamworld-objects-re.md).
+# The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/re/streamworld-objects-re.md).
 add_executable(render_arrays_check EXCLUDE_FROM_ALL tools/render_arrays_check.cpp)
 target_compile_options(render_arrays_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(render_arrays_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -4068,10 +4070,12 @@ target_link_libraries(gpufx_rays_test PRIVATE d3d11)
 target_compile_options(gpufx_rays_test PRIVATE /W4 /WX /utf-8 /permissive-)
 edf6_ray_bridge(gpufx_rays_test)
 add_dependencies(offline_checks gpufx_rays_test)
-add_test(NAME gpufx_rays COMMAND gpufx_rays_test)
-# Exercise cancellation and simultaneous cold eye creation without
-# competing shader compilers. The test retains its own 15 s deadline.
-set_tests_properties(gpufx_rays PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE)
+foreach(part IN ITEMS core actors geometry startup)
+  add_test(NAME gpufx_rays_${part} COMMAND gpufx_rays_test ${part})
+  # Exercise cancellation and simultaneous cold eye creation without
+  # competing shader compilers. The test retains its own 15 s deadline.
+  set_tests_properties(gpufx_rays_${part} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE)
+endforeach()
 
 add_executable(thermal_gpu_test EXCLUDE_FROM_ALL tests/thermal_gpu_test.cpp src/thermal_gpu.cpp)
 target_include_directories(thermal_gpu_test PRIVATE src)

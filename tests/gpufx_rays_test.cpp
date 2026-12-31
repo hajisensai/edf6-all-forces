@@ -454,7 +454,9 @@ struct Runner {
         std::puts("DXR three-page residency, exact radiance, placement reuse and retirement passed");
         return 0;
     }
-    int run() {
+    // One part of it a run (CMakeLists.txt): on the processor alone all of them together take longer than a test may.
+    enum class Part { core,actors,geometry,startup };
+    int run(Part part) {
         if(!init()) {
             const char* reason=gpu.Failure();
             const bool skip=!d || gpu.Error()==DXGI_ERROR_UNSUPPORTED || gpu.Error()==E_NOINTERFACE;
@@ -467,6 +469,8 @@ struct Runner {
         float clear[4]{},blocked[4]{},wet[4]{},sky[4]{};
         camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
         if(!render(nullptr,0) || !pixel(clear) || !render(box,2) || !pixel(blocked))return 2;
+        float verify[4]{};
+        if(part==Part::core) {
         float plain[4]{},edges[4]{};
         if(!screenMaterial(false,plain) || !screenMaterial(true,edges))return 23;
         std::printf("DXR materials: reference red %.5f, foreign-centre red %.5f blue %.5f\n",plain[0],edges[0],edges[2]);
@@ -474,9 +478,10 @@ struct Runner {
         // Immutable snapshots with equal payloads reuse the static BLAS,
         // including after the caller releases its earlier publication.
         auto same=std::make_shared<const Scene>(box,box+2);
-        float verify[4]{};
         if(!render(same->data(),2,10.f,nullptr,0,same) || gpu.WorldRebuilt() || !pixel(verify) || verify[3]!=blocked[3])return 18;
         if(render(box,2,10.f,nullptr,0,same) || gpu.Result())return 19;
+        }
+        if(part==Part::actors) {
         std::vector<Actor> crowd(kMaxInstances);
         for(unsigned i=0;i<crowd.size();++i) {
             auto& a=crowd[i];
@@ -543,6 +548,9 @@ struct Runner {
         if(gpu.Coverage().extraUploadBytes || gpu.Coverage().completed ||
            gpu.Coverage().submitted || abandonedPose->confirmed.count.load())return 44;
         std::puts("DXR scene retirement: no inherited history, uploads or actor receipts");
+        return 0;
+        }
+        if(part==Part::geometry) {
         if(!denseShadow())return 25;
         if(!indexedShadow())return 26;
         if(!sparseSamples())return 27;
@@ -550,6 +558,9 @@ struct Runner {
         gpu.RetireScene(true);
         if(gpu.Pages().active || gpu.Pages().planned || gpu.History() || gpu.Input() || gpu.Result())return 37;
         if(!render(box,2) || !gpu.WorldRebuilt() || !pixel(verify) || verify[3]!=blocked[3])return 38;
+        std::puts("DXR dense, indexed, sparse and paged geometry passed");
+        return 0;
+        }
         camera.environment[3]=1.f;
         float covered[4]{};
         if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;
@@ -566,6 +577,7 @@ struct Runner {
         for(int i=0;i<20;++i) {
             if(!render(box,(i%2)*2) || !pixel(wet) || (wet[3]>.25f)!=(i%2!=0))return 7;
         }
+        if(part==Part::core){std::puts("DXR hit, occlusion, GI, reflection and clear depth passed");return 0;}
         // Reset before completion, abandon an eye on mode-off, and replace an
         // immediate context mid-build. No late result may populate a new eye.
         gpu.Reset();
@@ -601,7 +613,7 @@ struct Runner {
            !gpu.History() || gpu.History()->time!=camera.time || gpu.Input()==second.Input())return 16;
         second.Reset();
         if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 17;
-        std::puts("DXR hit, occlusion, GI, reflection, clear depth, cold start, cancellation, reset and split views passed");
+        std::puts("DXR cold start, cancellation, reset and split views passed");
         return 0;
     }
 };
@@ -612,9 +624,13 @@ int main(int argc,char** argv) {
     const bool adaptive=argc==2 && !std::strcmp(argv[1],"--adaptive");
     const bool wide=argc==2 && !std::strcmp(argv[1],"--wide");
     const bool packed=argc==2 && !std::strcmp(argv[1],"--packed");
-    if(argc!=1 && !residency && !growth && !adaptive && !wide && !packed)return 64;
+    const struct { const char* name;Runner::Part part; } parts[]={{"core",Runner::Part::core},{"actors",Runner::Part::actors},
+        {"geometry",Runner::Part::geometry},{"startup",Runner::Part::startup}};
+    const Runner::Part* part=nullptr;
+    for(const auto& p:parts)if(argc==2 && !std::strcmp(argv[1],p.name))part=&p.part;
+    if(!part && !residency && !growth && !adaptive && !wide && !packed)return 64;
     Runner r;const int result=packed ? r.packed() : wide ? r.wide() : adaptive ? r.adaptive() :
-                              (residency || growth) ? r.residency(growth) : r.run();
+                              (residency || growth) ? r.residency(growth) : r.run(*part);
     if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
         r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
     return result;

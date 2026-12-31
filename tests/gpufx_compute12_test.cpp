@@ -487,6 +487,7 @@ void AirCases(Software& host) {
         f.now+=.06f;f.clear=false;f.recordCount=0;
     }
     const auto& after=pair.port.Status12();
+    Diagnostics(pair.port);   // a run that was never compared says why
     CHECK(!after.blocked&&!after.mismatches&&after.epochs==before.epochs+1);
     CHECK(after.compared[1]==before.compared[1]+interval);
     CHECK(after.compared[2]==before.compared[2]+interval);
