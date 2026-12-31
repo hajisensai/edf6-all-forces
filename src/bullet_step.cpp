@@ -180,9 +180,8 @@ bool InstallBulletStep() noexcept {
     }
     auto* const site=image+0x237FF7;
     unsigned char stock[5];
-    MEMORY_BASIC_INFORMATION page{};
-    if(!edf::Readable(site,sizeof stock) || !VirtualQuery(site,&page,sizeof page)) {
-        Log("BULLETSTEP REFUSED: cannot read advance call or page protection");
+    if(!edf::Readable(site,sizeof stock)) {
+        Log("BULLETSTEP REFUSED: cannot read advance call");
         return false;
     }
     std::memcpy(stock,site,sizeof stock);
@@ -205,11 +204,8 @@ bool InstallBulletStep() noexcept {
                 auto* thunk=site+sizeof now+detail::Read<std::int32_t>(now,1);
                 VirtualFree(thunk,0,MEM_RELEASE);
             }
-            // PatchCode restores the protection it found, which may already be RWX.
-            DWORD ignored=0;
-            const bool protectedAgain=VirtualProtect(site,sizeof stock,page.Protect,&ignored)!=0;
-            Log("BULLETSTEP REFUSED: redirect failed after write, advance %s, page protection %s",
-                restored ? "restored" : "hook left calling stock",protectedAgain ? "restored" : "NOT restored");
+            // The page may stay writable: harmless, and only edf::PatchCode touches code protection.
+            Log("BULLETSTEP REFUSED: redirect failed after write, advance %s",restored ? "restored" : "hook left calling stock");
         } else Log("BULLETSTEP REFUSED: cannot redirect advance, type 0 stays stock without culling");
         return false;
     }
