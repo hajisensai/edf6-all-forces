@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "module.h"
+#include "tick_class.h"
 #include "render_coverage.h"
 #include "plugin_log.h"
 #include "config.h"
@@ -925,6 +926,8 @@ constexpr VehicleEntry kVehicleSteps[]={
 #undef PROFILE_DIRECT
 #undef PROFILE_WRAPPED
 
+static_assert(tickclass::TicksClassified<tickclass::FirstBadRow(tickclass::kTickRows,kTicks)>::value);
+static_assert(tickclass::VehicleStepsClassified<tickclass::FirstBadRow(tickclass::kVehicleRows,kVehicleSteps)>::value);
 static_assert(PhasesInOrder(kInstalls) && PhasesInOrder(kResets) && PhasesInOrder(kTicks) && PhasesInOrder(kVehicleSteps),
               "each pass's table in its phases' order");
 static_assert(IdsInRange(kInstalls,kModuleCount) && IdsInRange(kResets,kModuleCount) && IdsInRange(kTicks,kModuleCount) &&

@@ -2177,6 +2177,11 @@ add_test(NAME module_registry COMMAND module_registry_test)
 # plugin.cpp / mission.cpp list no installs / resets of their own; every module keeps the reset rule (src/module_table.h).
 add_test(NAME module_registry_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/module_registry_guard.py")
 
+add_executable(tick_class_test EXCLUDE_FROM_ALL tests/tick_class_test.cpp)
+target_compile_options(tick_class_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks tick_class_test)
+add_test(NAME tick_class COMMAND tick_class_test)
+
 add_executable(crew_first_use_test EXCLUDE_FROM_ALL tests/crew_first_use_test.cpp)
 target_link_libraries(crew_first_use_test PRIVATE edf6common)
 target_compile_options(crew_first_use_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
