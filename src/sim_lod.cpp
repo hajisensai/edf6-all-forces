@@ -62,6 +62,9 @@ struct Entry {
     float hp,position[3];
     Kind kind;
     std::uint8_t period;
+    // A phase span can also cover wheels, unscaled modes or slot 4 alone.
+    // Only a completed, scaled slot-5 call creates a proxy deadline.
+    bool owesWrite,retiring;
     Choice choice;
 };
 struct StepState {std::uint32_t step;bool valid,enabled,ready,online;ObjectPoseSites sites;};
@@ -88,7 +91,7 @@ bool Locked(const ObjRef& owner) noexcept {
     return false;
 }
 Entry* rows=nullptr;
-unsigned cursor=0;
+unsigned cursor=0,retiring=0;
 std::uint32_t serial=0;
 OriginShiftHook originShift([](const float* off) noexcept {
     view.valid=view.hasEye=state.valid=false;
@@ -237,9 +240,34 @@ Entry* Slot(const void* o,std::uint32_t now) noexcept {
     }
     return empty?empty:stale;
 }
+void Forget(Entry& e) noexcept {
+    if(e.retiring)--retiring;
+    e=Entry{};
+}
+bool Current(const Entry& e) noexcept {
+    const auto* o=e.owner.Obj();
+    return objref::ExistsHeld(e.owner) && At<const void*>(o,kSelf)==o &&
+        At<const unsigned char*>(o,0)==e.vt && At<const void*>(o,8)==e.resource;
+}
+void FinishEntry(Entry& e,std::uint32_t now) noexcept {
+    // A hit can arrive in the gap. Its independent protection must outlive
+    // the old cadence, but only while LOD is enabled for the same identity.
+    if(!state.enabled || !e.hold.Active(now)){
+        Forget(e);
+        return;
+    }
+    if(e.retiring)--retiring;
+    e.retiring=e.owesWrite=false;
+    e.cadence.Start(now);
+    e.seen=now;e.period=1;e.choice={Act::stock,1};
+}
+void Retire(Entry& e) noexcept {
+    if(!e.retiring){e.retiring=true;++retiring;}
+    e.period=1;
+}
 void ClearTracking() noexcept {
     if(rows)for(unsigned i=0;i<kRows;++i)rows[i]=Entry{};
-    cursor=serial=lockCount=0;
+    cursor=serial=lockCount=retiring=0;
     state={};
 }
 bool Enabled() noexcept {
@@ -248,7 +276,15 @@ bool Enabled() noexcept {
 bool BeginStep(std::uint32_t step) noexcept {
     if(state.valid && state.step==step)return state.enabled;
     if(!Enabled()){
-        if(state.enabled || serial)ClearTracking();
+        if(state.enabled || serial || retiring){
+            for(unsigned i=0;i<kRows;++i){
+                auto& e=rows[i];
+                if(!e.owner)continue;
+                if(e.owesWrite && Current(e))Retire(e);
+                else Forget(e);
+            }
+            cursor=serial=lockCount=0;
+        }
         state={step,true,false,false,false,{}};
         return false;
     }
@@ -263,7 +299,7 @@ bool BeginStep(std::uint32_t step) noexcept {
     for(unsigned i=0;i<64;++i){
         auto& e=rows[cursor];
         cursor=(cursor+1)%kRows;
-        if(e.owner && step-e.seen>8 && !objref::ExistsHeld(e.owner))e=Entry{};
+        if(e.owner && step-e.seen>8 && !objref::ExistsHeld(e.owner))Forget(e);
     }
     return true;
 }
@@ -300,7 +336,7 @@ Entry* Track(const unsigned char* o,const unsigned char* vt,Kind kind,std::uint3
     const auto* resource=At<const void*>(o,8);
     const bool fresh=!e.owner.Is(o) || e.vt!=vt || e.resource!=resource;
     if(fresh){
-        e=Entry{};
+        Forget(e);
         e.owner=ObjRef::Of(o);
         if(!e.owner)return nullptr;
         e.vt=vt;e.resource=resource;e.kind=kind;e.serial=serial++;
@@ -313,22 +349,30 @@ Entry* Track(const unsigned char* o,const unsigned char* vt,Kind kind,std::uint3
     return slot;
 }
 Entry* Select(unsigned char* o,const StepArg& arg){
+    const bool enabled=BeginStep(arg.step);
+    if(!enabled && !retiring)return nullptr;
     const auto* vt=At<const unsigned char*>(o,0);
     const auto kind=KindOf(vt);
-    if(kind==Kind::none || !BeginStep(arg.step))return nullptr;
-    auto* slot=Track(o,vt,kind,arg.step);
-    if(!slot || slot->seen==arg.step)return slot;
+    if(kind==Kind::none)return nullptr;
+    auto* slot=enabled?Track(o,vt,kind,arg.step):Lookup(o);
+    if(!slot)return nullptr;
     auto& e=*slot;
+    if(e.retiring || arg.step-e.seen>1){
+        if(!Current(e)){Forget(e);return nullptr;}
+        if(!e.owesWrite){FinishEntry(e,arg.step);return nullptr;}
+        Retire(e);
+    }
+    if(e.seen==arg.step)return slot;
     const float hp=At<float>(o,kHp);
     const auto* pos=reinterpret_cast<const float*>(o+kPosition);
-    const bool discontinuous=arg.step-e.seen>1;
-    if(discontinuous)e.cadence.Start(arg.step);
-    // Reset the phase immediately, but a native non-final tick can still
-    // owe the last proxy write a deadline. Next retires it on actual write.
+    // A paused counter is not elapsed simulation time. Settle on the first
+    // actual tick, keeping the identity and decision through both slots.
+    if(e.retiring)e.cadence.Start(arg.step);
     if(!state.ready)e.cadence.reduced=false;
-    const auto period=discontinuous?1u:Rate(e,o,hp,pos,arg.step);
+    const auto period=e.retiring?1u:Rate(e,o,hp,pos,arg.step);
     const auto last=e.cadence.last;
-    e.choice=kind==Kind::air ? Choice{Act::stock,1} : e.cadence.Next(arg,period,e.serial);
+    if(e.retiring && arg.remaining>0)e.choice={Act::promote,static_cast<unsigned>(arg.remaining)};
+    else e.choice=kind==Kind::air ? Choice{Act::stock,1} : e.cadence.Next(arg,period,e.serial);
     // 57518C ignores remaining when +12D4 is clear. 496B81/496C48 skip
     // only in mode 2. We force mode 0 to 2 on synthetic skips only, so
     // after a promotion mode 0 writes again on the very next native tick.
@@ -354,7 +398,7 @@ Entry* Select(unsigned char* o,const StepArg& arg){
     return slot;
 }
 void Fault(const void* o) noexcept {
-    if(auto* e=Lookup(o))e->owner.Reset();
+    if(auto* e=Lookup(o))Forget(*e);
     ++stats.faults;++adoption.faults;
 }
 Entry* Decide(void* o,const StepArg& arg) noexcept {
@@ -385,7 +429,8 @@ auto Dispatch(void* o,void* arg,Fn update) {
     if(!FilterHere())return update(o,arg);
     const auto& step=*static_cast<const StepArg*>(arg);
     if constexpr(!slot5)census::Sample(step.step);
-    const auto* e=Decide(o,step);
+    if(!state.enabled && !retiring && state.valid && state.step==step.step)return update(o,arg);
+    auto* e=Decide(o,step);
     if(!e || e->kind==Kind::air || (slot5 && e->kind==Kind::ground))return update(o,arg);
     const auto choice=e->choice;
     ScopedUpdate scope{o};
@@ -404,8 +449,14 @@ auto Dispatch(void* o,void* arg,Fn update) {
             SetObjectUpdateSpan(choice.span);
             scope.scaled=true;
         }
+        const bool writes=!static_cast<const StepArg*>(arg)->remaining;
+        const auto result=update(o,arg);
+        if(e->retiring)FinishEntry(*e,step.step);
+        else if(writes)e->owesWrite=choice.span>1;
+        return result;
+    }else{
+        return update(o,arg);
     }
-    return update(o,arg);
 }
 std::uintptr_t Object(void* o,void* arg,ObjectUpdateFn update){
     return Dispatch<true>(o,arg,update);
@@ -506,7 +557,7 @@ void NoteDamage(const void* attacker,const void* victim) noexcept {
             Extend(attacker,now,kPlayerHold);
             Extend(victim,now,kPlayerHold);
         }else Extend(victim,now,kActionHold);
-    }__except(EXCEPTION_EXECUTE_HANDLER){Fault(attacker);if(auto* e=Lookup(victim))e->owner.Reset();}
+    }__except(EXCEPTION_EXECUTE_HANDLER){Fault(attacker);if(auto* e=Lookup(victim))Forget(*e);}
 }
 unsigned Period(const void* object) noexcept {
     if(!GameThread())return 1;

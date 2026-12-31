@@ -506,6 +506,77 @@ void CatchUp(){
     }
 }
 
+void Interrupted(){
+    unsigned intervals[3]{},promises[3]{};
+    for(unsigned reason=0;reason<3;++reason){
+        Actor a(soldier,350);
+        Warm(a,2);
+        Start();
+        const auto promised=Both(a).post.steps;
+        CHECK(promised==2);
+        promises[reason]=promised;
+        unsigned elapsed=0;
+        if(reason==0)config.simLod=false;
+        if(reason==1)stepab::meter.held.store(bit);
+        if(reason==2){
+            Start();CHECK(Both(a).post.value.remaining==1);
+            ++elapsed;
+            tick.count+=37; // paused scene counters are not simulation steps
+        }
+        const int count=reason==2?2:3;
+        for(int left=count-1;left>=0;--left){
+            Start();arg.count=count;arg.remaining=left;
+            const auto p=Both(a);
+            ++elapsed;
+            if(!p.post.value.remaining && !intervals[reason])intervals[reason]=elapsed;
+            if(left==count-1 && !p.post.value.remaining){
+                CHECK(!p.pre.value.remaining && p.post.steps==static_cast<unsigned>(left));
+                CHECK(!Lookup(a.o) && a.ctrl[3]==1);
+            }else CHECK(Stock(p));
+            if(reason!=2)CHECK(!Used());
+        }
+        config.simLod=true;stepab::meter.held.store(0);
+    }
+    std::printf("first writes after ini/StepAb/pause: %u/%u/%u actual steps\n",intervals[0],intervals[1],intervals[2]);
+    for(unsigned i=0;i<3;++i){
+        CHECK(intervals[i] && intervals[i]<=promises[i]);
+        CHECK(intervals[i]==(i==2?2u:1u));
+    }
+    for(int reason=0;reason<7;++reason){
+        Actor a(soldier,350);
+        if(reason==0)a.o[0x12D4]=0; // phase two, but the actual write wasn't scaled
+        Warm(a,2);
+        Start();CHECK(Both(a).post.steps==(reason==0?1u:2u));
+        if(reason==1)Put<void*>(a.o,kSelfCtrl,a.other);
+        if(reason==2)Put<void*>(a.o,0,image+human);
+        if(reason==3)Put<void*>(a.o,8,image);
+        if(reason==4)a.o[0x18]|=4;
+        if(reason==5)Reset();
+        if(reason==6){
+            Start();arg.count=2;CHECK(Stock(Both(a))); // already settled
+        }
+        config.simLod=false;
+        Start();arg.count=3;arg.remaining=2;
+        CHECK(Stock(Both(a)) && !Used() && !retiring && a.ctrl[3]==1 && a.other[3]==1);
+        config.simLod=true;
+    }
+    Actor h(human,350),other;
+    Put<int>(h.o,0x9CC,2);
+    Warm(h,2);
+    Start();CHECK(Both(h).post.steps==2);
+    config.simLod=false;
+    Start();arg.count=3;arg.remaining=2;
+    CHECK(Stock(Both(other)) && Used()==1 && retiring==1);
+    Pre(h.o,&arg,&Capture);
+    CHECK(!seen.value.remaining && h.ctrl[3]==2);
+    filter(h.o,&arg,+[](void* o,void* data)->std::uintptr_t{
+        CHECK(Lookup(o) && Lookup(o)->retiring && span==2 && !static_cast<StepArg*>(data)->remaining);
+        return 0;
+    });
+    CHECK(!Used() && !retiring && h.ctrl[3]==1 && span==1);
+    CHECK(Stock(Both(other)) && !Used());
+    config.simLod=true;
+}
 void Identity(){
     Actor a;
     Warm(a);
@@ -537,7 +608,8 @@ void Identity(){
         if(i>=2)CHECK(Period(a.o)==1);
     }
     CHECK(a.other[3]==1 && Used()==1);
-    tick.count+=9;Start();CHECK(Stock(Both(b)) && Used()==1 && view.valid);
+    CHECK(Lookup(b.o)->owesWrite && b.ctrl[3]==2);
+    tick.count+=9;Start();CHECK(Stock(Both(b)) && !Used() && b.ctrl[3]==1 && view.valid);
 }
 void Foreign(){
     Actor a;
@@ -669,7 +741,7 @@ int main(int argc,char** argv){
     Put<void*>(localActor,kHumanPad,localActor);
     localActor[kHumanPlayer]=1;
     camera[10]=1.f;
-    Timing();Holds();Combat();Globals();ViewProtection();Network();Identity();Foreign();Occupied();CatchUp();Origin();Census();
+    Timing();Holds();Combat();Globals();ViewProtection();Network();Interrupted();Identity();Foreign();Occupied();CatchUp();Origin();Census();
     CHECK(!Used() && !stats.faults);
     delete[] rows;
     rows=nullptr;
