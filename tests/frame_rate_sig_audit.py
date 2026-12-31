@@ -256,6 +256,25 @@ check(all(img[0xF8248 + 14 * i:0xF8248 + 14 * i + 14][3:7] == struct.pack('<I', 
       'slot 3 copies +0x220..+0x25F to kMarks at its start')
 check(img[0xF7C85:0xF7C8D] == bytes.fromhex('440f10b7') + struct.pack('<I', marks), 'slot 5 reads kMarks (0xF7C85)')
 check(img[0x118D98F:0x118D992] == bytes.fromhex('ff5028'), "0x118D810 calls the camera's slot 5")
+# Shot recoil reaches the private display matrix only. These are the four
+# world-position callers; the sight and other HUD children have separate inputs.
+with open(os.path.join(ROOT,'src','gun_shake.cpp'),encoding='utf8') as f:
+    gun = f.read()
+project_point = int(re.search(r'\bkMarkPoint=(0x[\dA-F]+)',gun)[1],16)
+mark_sites = [int(word,16) for word in re.search(r'\bkMarkCalls\[\]=\{([^}]+)\}',gun)[1].split(',')]
+check(len(mark_sites)==4 and sorted(direct_callers(project_point))==sorted(mark_sites),
+      'all world-marker projection terminals, no aiming path')
+check(all(img[site]==0xE8 and rel_target(site,5)==project_point for site in mark_sites),
+      'world marker call targets')
+check(img[0xF6D40:0xF6D47]==bytes.fromhex('4c8d8960040000') and
+      img[0xF6D50:0xF6D57]==bytes.fromhex('4c8d8190040000') and
+      img[0xFA221:0xFA225]==bytes.fromhex('498d7030') and
+      img[0xFA521:0xFA526]==bytes.fromhex('4d8d442430') and
+      img[0xFAB80:0xFAB85]==bytes.fromhex('498d442430'),
+      'world marker context and its +0x30 projection')
+check(rel_target(0x80415F,5)==0x118DA40 and rel_target(0x8042AD,5)==0x804300 and
+      img[0x118DA56:0x118DA5D]==bytes.fromhex('488d9120020000'),
+      'follower gauge gets a separate projection from the source eye')
 check(re.search(r'At<const unsigned char\*>\(bytes,0\)==image\+kGhostCameraVt &&\s*!std::memcmp\(bytes\+kMarks,c->cur', view) and
       re.search(r'c\.marksWritten && !std::memcmp\(bytes\+kMarks,c\.shown', view),
       'the marks copy takes the blend only over the step, and goes back only where it still holds the blend')

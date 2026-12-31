@@ -12,7 +12,7 @@ crew::Config config{};
 ULONGLONG frame=100;
 float alpha=1.0f;
 bool map=false;
-unsigned char human[2][0x2000]{},vehicle[2][0x1000]{},holders[2][0x48]{},weapon[2][0x1600]{},camera[2][0x500]{},base[0x10]{};
+unsigned char human[2][0x2000]{},vehicle[2][0x1000]{},holders[2][0x48]{},weapon[2][0x1600]{},camera[2][0xC20]{},base[0x10]{};
 const wchar_t* file[2]={L"V_505TANK_CANNON01.SGO",L"EDF6VC_GDF005_L.SGO"};
 int checks=0,fails=0;
 void Check(bool ok,const char* what){++checks;if(!ok){++fails;std::printf("FAIL: %s\n",what);}}
@@ -28,13 +28,14 @@ void Reset() {
         edf::Put<float>(weapon[i],crew::kWeaponSpeed,i ? 17.5f : 3.0f);
         edf::Put<const void*>(camera[i],0,crew::image+0x1768C10);edf::Put<void*>(camera[i],0x360,human[i]);
         edf::Put<float>(camera[i],0x24,3.14159265f/4);std::memcpy(camera[i]+0x220,world,64);
-        std::memcpy(camera[i]+0xB0*2,world,64);
+        edf::Put<unsigned>(camera[i],0x60,static_cast<unsigned>(i));
+        std::memcpy(camera[i]+0xB00,world,64);
     }
 }
 struct Seen { float angle=0,shift=0;bool moved=false; };
 // One frame's recording: what the projection sees of camera `i`, everything else of the camera as it was.
 Seen Record(int i) {
-    static unsigned char before[0x500];
+    static unsigned char before[sizeof camera[0]];
     std::memcpy(before,camera[i],sizeof before);
     crew::Started();
     crew::Shake(camera[i],nullptr,true);
@@ -45,7 +46,7 @@ Seen Record(int i) {
     s.angle=std::acos(std::fmin(1.0f,dot))/crew::gunshake::kDeg;
     for(int c=0;c<3;++c)s.shift+=(m[12+c]-w[12+c])*(m[12+c]-w[12+c]);
     s.shift=std::sqrt(s.shift);
-    unsigned char rest[0x500];std::memcpy(rest,camera[i],sizeof rest);std::memcpy(rest+0x220,before+0x220,64);
+    unsigned char rest[sizeof camera[0]];std::memcpy(rest,camera[i],sizeof rest);std::memcpy(rest+0x220,before+0x220,64);
     Check(std::memcmp(rest,before,sizeof rest)==0,"only the world matrix is written: the HUD's own copy, the field and the rest stay");
     crew::Finished();
     Check(std::memcmp(camera[i],before,sizeof before)==0,"the camera is bit for bit its own as the recording returns, before any step");
@@ -55,6 +56,19 @@ Seen Record(int i) {
 
 namespace edf {
 bool Readable(const void* at,std::size_t,bool) noexcept{return at!=nullptr;}
+static unsigned scans=0,redirects=0;
+static bool acceptSites=false;
+bool Matches(const unsigned char* code,std::size_t at,const unsigned char* expected,std::size_t size) noexcept {
+    if(code!=crew::image || scans>=4 || at!=crew::kMarkCalls[scans++] || size!=5 || *expected!=0xE8)return false;
+    std::int32_t displacement=0;
+    std::memcpy(&displacement,expected+1,4);
+    return (acceptSites || scans!=4) && static_cast<std::int64_t>(at)+5+displacement==crew::kMarkPoint;
+}
+bool RedirectCall(unsigned char* at,void* previous,void* replacement,bool& changed,Claim,const char*) noexcept {
+    changed=scans==4 && redirects<4 && at==crew::image+crew::kMarkCalls[redirects++] &&
+            previous==crew::image+crew::kMarkPoint && replacement==reinterpret_cast<void*>(&crew::ProjectMark);
+    return changed;
+}
 }
 namespace crew {
 unsigned char* image=fixture::base;
@@ -166,10 +180,92 @@ void Camera() {
     for(int r=0;r<3;++r)for(int k=0;k<3;++k){float d=0;for(int c=0;c<3;++c)d+=out[r*4+c]*out[k*4+c];Check(std::fabs(d-(r==k ? 1.0f : 0.0f))<1e-6f,"rigid");}
     Check(out[9]>0.009f && std::fabs(out[12]-(1-0.05f))<1e-6f,"the nose goes up, the eye back");
 }
+
+using Matrix=crew::fpview::M4;
+const void* expectedContext=nullptr;
+unsigned calls=0;
+unsigned __fastcall DrawOriginal(void* result,const void* at,const float* vp,const void* context,
+                                 unsigned char clip,float margin) {
+    Check(clip==1 && margin==.375f && context==expectedContext,"marker arguments including the stack");
+    auto* xy=static_cast<float*>(result);
+    const auto* point=static_cast<const float*>(at);
+    const auto component=[&](int n) {
+        return point[0]*vp[n]+point[1]*vp[4+n]+point[2]*vp[8+n]+vp[12+n];
+    };
+    const float w=component(3);
+    xy[0]=component(0)*960.f/w;xy[1]=component(1)*540.f/w;
+    ++calls;
+    return 0x12;
+}
+Matrix Projection(const unsigned char* cam,unsigned offset) {
+    Matrix axes,inv,clip{};
+    std::memcpy(axes.m,cam+offset,64);
+    Check(crew::fpview::InverseAffine(axes,&inv),"synthetic view invertible");
+    clip.m[0]=1.35f;clip.m[5]=2.4f;clip.m[10]=1.f;clip.m[11]=1.f;clip.m[14]=-.1f;
+    return crew::fpview::Mul(inv,clip);
+}
+void WorldMarks() {
+    edf::scans=edf::redirects=0;
+    Check(!crew::InstallMarkers() && edf::scans==4 && !edf::redirects,"changed last site refuses the whole marker group");
+    edf::acceptSites=true;edf::scans=0;
+    crew::marksReady=crew::InstallMarkers();
+    Check(crew::marksReady && edf::redirects==4,"four actual marker calls routed");
+    for(bool snapshot:{false,true}) {
+        Reset();crew::installed=true;
+        crew::GunShakeShot(weapon[0]);frame+=3;
+        alignas(16) unsigned char projection[sizeof camera[0]],alias[sizeof camera[0]];
+        std::memcpy(projection,camera[0],sizeof projection);
+        auto* work=snapshot?projection:camera[0];
+        if(snapshot) {
+            edf::Put<float>(work,0x250,512.125f);
+            std::memcpy(work+0xB00,work+0x220,64);
+        }
+        const auto aim=Projection(camera[0],0x220);
+        const auto unshaken=Projection(work,0xB00);
+        crew::Started();crew::Shake(work,nullptr,true);
+        const auto actual=Projection(work,0x220);
+        crew::Finished();
+        std::memcpy(alias,work,sizeof alias);
+        auto* marker=snapshot?alias:camera[0];
+        auto* const saved=crew::image;
+        crew::image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&DrawOriginal)-crew::kMarkPoint);
+        edf::Put<const void*>(marker,0,crew::image+0x1768C10);
+        edf::Put<const void*>(camera[0],0,crew::image+0x1768C10);
+        edf::Put<const void*>(camera[1],0,crew::image+0x1768C10);
+        std::memcpy(marker+0x490,unshaken.m,64);
+        const float point[3]={612.5f,24.25f,-305.75f};
+        float stock[2]{},screen[2]{},drawn[2]{},gauge[2]{};
+        expectedContext=marker+0x460;
+        DrawOriginal(stock,point,unshaken.m,expectedContext,1,.375f);
+        DrawOriginal(screen,point,actual.m,expectedContext,1,.375f);
+        const auto before=calls;
+        const auto flags=crew::ProjectMark(drawn,point,reinterpret_cast<const float*>(marker+0x490),expectedContext,1,.375f);
+        Check(flags==0x12 && calls==before+1,"one native marker, original visibility flags");
+        Check(std::fabs(screen[1]-stock[1])>10.f,"reproduced original displacement at 1080p");
+        Check(std::fabs(drawn[0]-screen[0])<.02f && std::fabs(drawn[1]-screen[1])<.02f,"marker tracks gun recoil");
+        Matrix moved{};
+        Check(crew::GunShakeWorldView(camera[0],aim.m,moved.m),"follower projection for the same owner");
+        DrawOriginal(gauge,point,moved.m,expectedContext,1,.375f);
+        Check(std::fabs(gauge[0]-screen[0])<.02f && std::fabs(gauge[1]-screen[1])<.02f,"world gauge uses displayed projection");
+        Check(!std::memcmp(marker+0x490,unshaken.m,64) && !std::memcmp(aim.m,Projection(camera[0],0x220).m,64),
+              "aim ray and reticle projection unchanged");
+        Check(!crew::GunShakeWorldView(camera[1],aim.m,moved.m),"second player isolated");
+        edf::Put<unsigned>(marker,0x60,1);
+        Check(!crew::GunShakeWorldView(marker,aim.m,moved.m),"same actor, different viewport");
+        edf::Put<unsigned>(marker,0x60,0);
+        crew::Started();crew::Finished();
+        Check(!crew::GunShakeWorldView(camera[0],aim.m,moved.m),"no stale shake frames");
+        std::printf("world marks snapshot=%u old error %.4f px, current %.4f px, gauge %.4f px\n",
+                    unsigned(snapshot),double(std::fabs(stock[1]-screen[1])),double(std::fabs(drawn[1]-screen[1])),
+                    double(std::fabs(gauge[1]-screen[1])));
+        crew::image=saved;
+    }
+}
+
 }  // namespace
 
 int main(){
-    Sizes();Rattle();Camera();
+    Sizes();Rattle();Camera();WorldMarks();
     std::printf("gun shake: %d checks, %d failures\n",checks,fails);
     return fails ? 1 : 0;
 }

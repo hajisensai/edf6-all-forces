@@ -710,15 +710,17 @@ void EnemyControlHud(void* drawer,void* ctx,Text* text,float width,float height,
 }
 }  // namespace hudi
 
-void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierPanel* panels,int count) noexcept {
+void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierPanel* panels,int count,
+             const float* markers) noexcept {
     // The aim's view (CameraRay) stays the game's while the map's camera shows: the turret, the launcher and the sights
     // hold where the player left them.
     // GaugeHook runs once for EACH camera. Consume one complete publication per pass and bind its private
     // readouts to that player's camera. Neither the order of the passes nor being in the same vehicle identifies it.
     const Snapshot& snap=Latest();
     const bool ownPass=HudPassFor(snap.owner);
+    const float* world=markers ? markers : viewProj;
     if(viewProj && (ownPass || !snap.owner)) {
-        KeepShownViewProj(viewProj);
+        KeepShownViewProj(world);
         if(!MapOwnsView())KeepViewProj(viewProj);
     }
     if(!quadOk || !viewProj || !ctx || !viewport)return;   // the carriers' bars are drawn whatever VehicleHud says
@@ -734,7 +736,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         alignas(16) unsigned char renderer[kRendererSize]{},font[kFontSize]{};
         Text text{};
         text.ctx=ctx;text.renderer=renderer;text.font=font;text.mgr=At<unsigned char*>(image,kFontMgr);text.s=s;
-        text.vp=viewProj;text.width=width;text.height=height;
+        text.vp=world;text.width=width;text.height=height;
         worldRef=worldtext::kViewRef;worldMapView=false;++worldFrame;worldLens=screenview::Lens{};
         Text* const t=textOk && text.mgr ? &text : nullptr;
         Line lines[kMaxLines]{};   // zeroed: no line is a world one unless WorldLabel made it so
@@ -778,7 +780,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
             InfantryScope(drawer,ctx,t,viewProj,width,height,s,lines,&at);
             worldLens=ScopeLensView(viewProj,width,height);
         }
-        for(int i=0;i<count && i<3;++i)CarrierBars(drawer,ctx,t,viewProj,width,height,s,panels[i],lines,&at,now);
+        for(int i=0;i<count && i<3;++i)CarrierBars(drawer,ctx,t,world,width,height,s,panels[i],lines,&at,now);
         const bool mountedOptic=snap.mountedOptic || scopeOverlay; // also cover the first paint before next HUD publication
         // A switch the player makes shows for a moment (hud_cue.h Change, kSwitchMs): the picked store (forgotten while no
         // aircraft's stores show, so boarding shows none).
@@ -856,14 +858,14 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         if(fresh && snap.barga)BargaAimMarks(drawer,ctx,viewProj,width,height,s,snap.bargaAim);
         if(fresh)CameraStrip(drawer,ctx,t,width,height,s,snap,lines,&at);
         if(fresh && snap.seats)SeatLine(t,width,height,snap.seatPrompt,lines,&at);
-        if(fresh && snap.entrance)EntranceMark(drawer,ctx,t,viewProj,width,height,s,snap.boardingEntrance,lines,&at);
-        if(fresh && snap.cmdHint)CommandHintMark(drawer,ctx,t,viewProj,width,height,s,snap.commandHint,lines,&at);
+        if(fresh && snap.entrance)EntranceMark(drawer,ctx,t,world,width,height,s,snap.boardingEntrance,lines,&at);
+        if(fresh && snap.cmdHint)CommandHintMark(drawer,ctx,t,world,width,height,s,snap.commandHint,lines,&at);
         if(fresh && snap.turretCamOk && !mountedOptic && !snap.cockpit && !launcherSight && !overhead && !gunnerSight && !mechSight)
             TurretMark(drawer,ctx,viewProj,width,height,s,snap.turretCam,!stockHud);
         if(gunnerSight)GunnerMarks(drawer,ctx,t,viewProj,width,height,s,snap.gun,lines,&at);
         const auto thermalStatus=thermal::GetStatus();
         if(fresh && !overhead)ThermalControlHint(t,width,height,s,thermalStatus,lines,&at);
-        if(fresh && snap.sensor && !overhead)VehicleContacts(drawer,ctx,t,viewProj,width,height,s,snap.sensorHud,thermalStatus,lines,&at);
+        if(fresh && snap.sensor && !overhead)VehicleContacts(drawer,ctx,t,world,width,height,s,snap.sensorHud,thermalStatus,lines,&at);
         const bool showTurretOverlay=fresh && snap.turret && !mountedOptic && !snap.cockpit && !(physicalSight && snap.turretAim.ownGun) && (!stockHud || hudcue::TurretOverlayOwned(stockPick,snap.stockHud.turret)) && !launcherSight && !overhead && !gunnerSight && !mechSight;
         // A flip of EDF6AutoTurret's auto-aim (its readout's mode) while at its turret: the new state large for a moment,
         // whatever view hides the line. Forgotten while there is no readout, so boarding with the state it already had
@@ -894,9 +896,9 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         }
         // The hidden stock armor gauge's numbers for a vehicle whose HUD is no StockBlock (that one has them in it).
         if(fresh && snap.armor && !stockHud && !screensOn)ArmorPanel(drawer,ctx,t,s,snap.armorRo,lines,&at);
-        QMarkHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
-        MapSignalHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
-        SupportWarnHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
+        QMarkHud(drawer,ctx,t,world,width,height,s,lines,&at);
+        MapSignalHud(drawer,ctx,t,world,width,height,s,lines,&at);
+        SupportWarnHud(drawer,ctx,t,world,width,height,s,lines,&at);
         FormationBanner(t,width,height,s,lines,&at);
         SweepBanner(t,width,height,s,lines,&at);
         RescueCueBanner(t,width,height,s,lines,&at);
@@ -907,17 +909,17 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         }
         ModuleBanner(t,width,height,s,lines,&at);
         NetBanner(t,width,height,s,lines,&at);
-        NpcPingHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
-        AuraHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
+        NpcPingHud(drawer,ctx,t,world,width,height,s,lines,&at);
+        AuraHud(drawer,ctx,t,world,width,height,s,lines,&at);
         if(ownPass) {
-            CombinedArmsHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
+            CombinedArmsHud(drawer,ctx,t,world,width,height,s,lines,&at);
             VehiclerHud(drawer,ctx,t,width,height,s,lines,&at);
             RuneBladeHud(drawer,ctx,t,width,height,s,lines,&at);
         }
         DebugSpawnHud(drawer,ctx,t,width,height,s,lines,&at);
         PerfPanel(drawer,ctx,t,width,height,s,lines,&at);
         if(Cfg().vehicleHud) {
-            if(worldFresh)at=Readouts(drawer,ctx,t,viewProj,width,height,s,lines,at,snap,&shown,now);
+            if(worldFresh)at=Readouts(drawer,ctx,t,world,width,height,s,lines,at,snap,&shown,now);
             float top=height*0.28f;
             for(int i=0;i<count && i<3;++i)top=Panel(drawer,ctx,t,panels[i],i,count,width,top,s,lines,&at)+10.0f*s;
         }
