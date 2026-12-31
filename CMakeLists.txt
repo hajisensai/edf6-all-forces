@@ -1696,6 +1696,7 @@ add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}
 add_test(NAME worldmap_buildings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_buildings.py")
 add_test(NAME streamworld_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_guard.py")
 add_test(NAME streamworld_parked_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" streamworld_parked_guard)
+add_test(NAME worm_carry_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" worm_carry_guard)
 add_test(NAME sound_async_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" sound_async_guard)
 set_tests_properties(sound_async_guard PROPERTIES TIMEOUT 170)
 add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_underlay_writer_settled.py")

@@ -3,6 +3,8 @@
 // by gpufx_gpu.cpp (mech_worm_gpu.inc). Player projectiles are registered from damagestats.cpp SpawnHook.
 #include "mech_worm.h"
 #include "bench_view.h"
+#include "config.h"
+#include "streamworld.h"
 #include "origin_shift.h"
 #include "mech_worm_logic.h"
 #include "edf_layout.h"
@@ -142,7 +144,7 @@ struct WorldState {
     float tailWait=0,gate=0,shipCd=0,scan=0;
     int passes=0;
     ObjRef passenger{},driver{};
-    bool vehicle=false,lethal=false;
+    bool vehicle=false,lethal=false,reportExit=false;
     float hitFlash[segments]{};
     V dir{1,0,0};
     V breachTarget{};
@@ -294,12 +296,27 @@ bool MovePassenger(unsigned char* o,V point,bool vehicle){
     const float p[]={point.x,point.y,point.z};
     return WarpHuman(o,p);
 }
+// Observe what the game actually published on the next advancing tick. A
+// successful move request, or the tail's target height, cannot prove this.
+// Game thread only. Do not hold the worm lock while checking terrain residency.
+void ReportExit(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
+    st.reportExit=false;
+    const auto* actor=foot?human:At<unsigned char*>(human,kHumanVehicleCtrl-sizeof(void*));
+    const bool same=(st.vehicle!=foot) && st.driver.Is(human) && objref::Exists(st.passenger) &&
+                    st.passenger.Is(actor);
+    float floor=0;
+    const bool measured=same && StreamWorldRouteReady(pos) &&
+                        MapGroundNear(pos[0],pos[2],pos[1],&floor,true) && std::isfinite(floor);
+    Log("MECHWORM release actor=%s same=%d alive=%d at=(%.3f,%.3f,%.3f) measured=%d floor=%.3f",
+        st.vehicle?"vehicle":"player",same,alive,pos[0],pos[1],pos[2],measured,measured?floor:0.f);
+}
 void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt,HitQueue& hits){
     auto& t=st.transit;
     auto* vehicle=foot?nullptr:At<unsigned char*>(human,kHumanVehicleCtrl-sizeof(void*));
     auto* o=foot?human:vehicle;
     if(t.held && (!alive || !st.driver.Is(human) || !objref::Alive(st.passenger) || !st.passenger.Is(o))){
         if(alive && foot && st.driver.Is(human))MovePassenger(human,st.safe,false);
+        if(Cfg().debug)Log("MECHWORM carry cancelled: rider changed or lost");
         t.held=false;t.cooldown=6;st.lethal=false;
     }
     if(!t.held){
@@ -312,6 +329,7 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
         }
         if(!t.take(maxHp))return;
         st.driver=ObjRef::Of(human);st.passenger=ObjRef::Of(o);st.vehicle=!foot;st.lethal=false;
+        if(Cfg().debug)Log("MECHWORM carry actor=%s object=%p",foot?"player":"vehicle",o);
         st.safe=riderPos;st.safe.y=GroundAt(riderPos.x,riderPos.z,riderPos.y)+(!foot?9.f:2.f);
         st.tailWait=0;
     }
@@ -334,8 +352,10 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
         st.gate=1;
     }
     if(!MovePassenger(o,point,st.vehicle)){
-        MovePassenger(o,st.safe,st.vehicle);t.held=false;t.cooldown=6;exited=true;
-    }
+        const bool restored=MovePassenger(o,st.safe,st.vehicle);
+        t.held=false;t.cooldown=6;exited=true;
+        if(Cfg().debug)Log("MECHWORM carry failed restored=%d",restored);
+    } else if(exited && Cfg().debug)st.reportExit=true;
     // The controller cannot transport a dead ragdoll. Reserve the lethal
     // point until the casualty has been placed at the exit.
     while(float damage=t.nextDamage()){
@@ -523,6 +543,13 @@ int TransitPulse() noexcept {
     return st.transit.held?st.transit.pulse:0;
 }
 
+bool Carries(const void* actor) noexcept {
+    // Transit owns movement even before the first damage pulse. Check the
+    // live object's control block, not just the address saved on intake.
+    if(!st.transit.held)return false;
+    return st.passenger.Is(actor) || st.driver.Is(actor);
+}
+
 void Snapshot(Frame& frame) noexcept {
     AcquireSRWLockShared(&stateLock);
     frame=published;
@@ -561,6 +588,7 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
     const ULONGLONG now=GameMs();
     const bool paused=GamePaused();
     const V playerPos{pos[0],pos[1],pos[2]};
+    if(st.reportExit && !paused && now>st.lastMs)ReportExit(human,pos,foot,alive);
     HitQueue hits{};
 
     AcquireSRWLockExclusive(&stateLock);
