@@ -1,4 +1,5 @@
 #include "perf_bodies.h"
+#include "perf_wake.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "perf_census.h"
@@ -220,11 +221,14 @@ void Observe(const StepCost& cost) noexcept {
         mission=current;
         refused=false;
         room->seen.worldId=0;
+        perfwake::Reset();
     }
     if(room->seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
         watch.Reset();
+        perfwake::Reset();
         lastSample=-15000.;
     }
+    perfwake::Step(world);
     if(!world)return;
     const double now=static_cast<double>(GetTickCount64());
     const double base=watch.Baseline();
@@ -247,6 +251,10 @@ void Observe(const StepCost& cost) noexcept {
         Caches caches{};
         ReadCaches(world,caches);
         Burst(shot,base,cost,hits,caches);
+    } else if(sample.tally.stillActive[static_cast<unsigned>(Kind::moving)]) {
+        // Loading can produce several empty censuses before the first
+        // motion manager or owner property exists.
+        perfwake::Choose(world);
     }
     sample.cut=room->owners.overflow || !room->owners.probes.left;
     room->owners.Clear();
@@ -258,7 +266,7 @@ void Observe(const StepCost& cost) noexcept {
 }  // namespace
 
 void AfterStep(const StepCost& cost) noexcept {
-    if(disabled || !Cfg().debug || Cfg().perfProbe<1)return;
+    if(disabled || !Cfg().debug || Cfg().perfProbe<1){perfwake::Reset();return;}
     if(!MakeRoom()) {
         disabled=true;
         Log("PERF BODIES no memory");
@@ -269,6 +277,7 @@ void AfterStep(const StepCost& cost) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         disabled=true;
         room->owners.Clear();
+        perfwake::Reset();
         Log("PERF BODIES FAULT");
     }
 }

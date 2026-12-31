@@ -78,7 +78,7 @@ __declspec(noinline) void Collect(void* store,void* stream,void* dispatcher,cons
             if(!command.Pair())continue;
             for(unsigned side=0;side<2;++side)Describe(stream,world,command.ids[side],data.bodies[i][side]);
         }
-        __try {CountPairs(data,stream,world,chosen);}
+        __try {if(Cfg().perfProbe==1)CountPairs(data,stream,world,chosen);}
         __except(EXCEPTION_EXECUTE_HANDLER) {data.counted=false;}
     } __except(EXCEPTION_EXECUTE_HANDLER){return;}
     AcquireSRWLockExclusive(&longLock);
