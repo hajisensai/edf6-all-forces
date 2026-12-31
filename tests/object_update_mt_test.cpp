@@ -20,7 +20,8 @@ namespace {
 using namespace crew::objmt;
 unsigned char* image=nullptr;
 int failures=0;
-#define CHECK(cond,...) do{if(!(cond)){std::printf("FAIL %s:%d: ",__FILE__,__LINE__);std::printf(__VA_ARGS__);std::puts("");++failures;}}while(0)
+unsigned checks=0;
+#define CHECK(cond,...) do{++checks;if(!(cond)){std::printf("FAIL %s:%d: ",__FILE__,__LINE__);std::printf(__VA_ARGS__);std::puts("");++failures;}}while(0)
 
 // ---- 假 Havok 世界：H+0x18 世界（激活 / 停用 / 设姿态），H+0x20 运动（是否已加入 / 运动记录 / 运动状态）----
 std::vector<unsigned char> calls;   // 记录（只在游戏线程上写：提交与原版都在游戏线程）
@@ -660,6 +661,100 @@ void FrozenRepose(World& w) {
     std::puts("repose: animation preserved, corruption and simultaneous binding changes rejected");
 }
 
+void AuditChanges(World& w) {
+    static const unsigned char* owners[kIds];
+    static bool retired=false;
+    const auto lookup=[](unsigned id)->const void* {return retired ? nullptr : &owners[id%kIds];};
+    const auto boneOf=[](const void* p) {
+        const auto* bind=At<const void*>(p,kPartBind);
+        return At<unsigned char*>(At<const void*>(bind,0x40),0)+0xB0;
+    };
+    for(unsigned workers:{0u,2u}) {
+        Engine e;
+        CHECK(e.Init(image,workers) && e.threadCount==workers,"audit workers %u",workers);
+        e.audit.imageBase=image;
+        e.audit.imageSize=0x2000;
+        e.audit.bodyOwner=lookup;
+        const auto l=Build(w,97,40,24,false);
+        std::vector<unsigned char*> containers;
+        std::vector<unsigned char*> matrices;
+        for(auto* c:l.containers) {
+            const auto* parts=At<const unsigned char*>(c,kCParts);
+            for(unsigned i=0;i<At<std::uint64_t>(c,kCPartCount);++i) {
+                const auto* p=parts+i*kPartStride;
+                const auto mode=At<unsigned>(p,kPartMode);
+                if(!p[kPartActive] || (mode!=1 && mode!=2))continue;
+                const auto id=At<unsigned>(At<const void*>(p,kPartBody),kBodyId);
+                owners[id%kIds]=image+0x1000+containers.size()*8;
+                containers.push_back(c);
+                matrices.push_back(boneOf(p));
+                break;
+            }
+            if(containers.size()==12)break;
+        }
+        CHECK(containers.size()==12,"audit needs twelve active poses");
+        if(containers.size()!=12){e.Shutdown();return;}
+        const auto run=[&](bool enabled) {
+            e.stats.Reset();
+            calls.clear();
+            e.audit.enabled=enabled;
+            e.Open();
+            for(unsigned i=0;i<10;++i) {
+                e.Register(containers[i],true);
+                if(i==0 || i==9)matrices[i][63]^=1;
+                if(i==4)e.Flush(Reason::kRayQuery);
+            }
+            e.Register(containers[10],false);
+            CHECK(e.stats.changedOwn==(enabled ? 2u : 0u),"live registration ends the previous pose");
+            for(unsigned i=0;i<10;++i)matrices[i][0]^=1;
+            e.Register(containers[11],true);
+            matrices[11][5]^=1;
+            e.Close();
+            CHECK(e.stats.committed==12 && !e.stats.handedBack && !e.stats.auditLost,"audit changed commit");
+            CHECK(e.audit.samples.empty() && e.audit.bones.empty() && !e.audit.awaiting,"audit outlived close");
+        };
+        run(false);
+        CHECK(!e.stats.changedOwn && !e.stats.changedLate && !e.stats.audited,"audit off");
+        const auto ref=Take(w);
+        Build(w,97,40,24,false);
+        run(true);
+        CHECK(Same(ref,Take(w),"audit"),"audit changed registered transforms or Havok calls");
+        CHECK(e.stats.changedOwn==3 && e.stats.changedLate==10 && e.stats.audited==11,
+              "audit own=%u late=%u total=%u",e.stats.changedOwn,e.stats.changedLate,e.stats.audited);
+        for(unsigned i=0;i<Stats::kLateSamples;++i)
+            CHECK(e.stats.lateOwners[i]==0x1000+i*8,"owner %u out of order",i);
+        e.stats.Reset();
+        e.Open();
+        e.Register(containers[0],true);
+        matrices[0][3]^=1;
+        e.Flush(Reason::kPlugin);
+        CHECK(e.stats.changedOwn==1 && !e.stats.changedLate,"explicit flush closes the own interval");
+        matrices[0][3]^=1;
+        e.Close();
+        CHECK(e.stats.changedLate==1 && e.stats.audited==1 && !e.stats.lateOwners[1],
+              "return to registration value after flush must count as late");
+        e.Open();
+        e.Register(containers[1],true);
+        e.Flush(Reason::kDelete);
+        retired=true;
+        e.Close();
+        retired=false;
+        CHECK(e.stats.auditLost==1 && e.stats.audited==1 && e.stats.changedLate==1,
+              "retired body counted as observed");
+        e.Open();
+        e.Register(containers[2],true);
+        e.Flush(Reason::kBoxQuery);
+        const auto count=At<std::uint64_t>(containers[2],kCPartCount);
+        std::memset(containers[2]+kCPartCount,0,sizeof(count));
+        e.Close();
+        std::memcpy(containers[2]+kCPartCount,&count,sizeof(count));
+        CHECK(e.stats.auditLost==2 && e.stats.audited==1 && e.stats.changedLate==1,
+              "removed part counted as a bone write");
+        e.Shutdown();
+    }
+    std::puts("PoseCommitAudit: own and late changes, query and explicit flush, retirement, first eight owners, 0/2 workers");
+}
+
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
 void HandBack(World& w) {
     {
@@ -1162,6 +1257,56 @@ void ParallelDetachedCommit(World& w) {
             while(!e.tasks[i].done.load(std::memory_order_acquire))SwitchToThread();
     };
 
+    // 同线程单步执行两轮并行提交，截在串行补交之前检查活刚体和调用者的 MXCSR。
+    // 节点 0 在容差内，节点 1 会移动。仅把后者的形状半径放到下一页，
+    // 让类型读取、写姿态和更新逆变换通过，直到 computeAabb 读尺寸才触发保护页。
+    {
+        const auto l=nativeScene(1,2);
+        auto* const body=At<unsigned char*>(w.base,0x38)+2*0xB0;
+        auto* const page=static_cast<unsigned char*>(w.Take(8192,4096))+4096;
+        auto* const shape=page-0x20;
+        std::memcpy(shape,At<const void*>(body,0x78),0x60);
+        std::memcpy(body+0x78,&shape,sizeof(shape));
+        calls.clear();
+        const auto initial=snapshot();
+        RunStock(l);
+        const auto ref=snapshot();
+        const auto offset=body-w.base;
+        CHECK(std::memcmp(body,initial.memory.data()+offset,0x30) &&
+              std::memcmp(body+0x60,initial.memory.data()+offset+0x60,24),"fixture must change pose and box");
+        restore(initial);
+        Engine e;
+        CHECK(e.Init(image,0),"guarded commit init");
+        e.Open();
+        e.Register(l.containers[0]);
+        drain(e);
+        auto& t=e.tasks[0];
+        e.GuardedCommitRange(1,0,1);
+        CHECK(t.r.nodes[1].eligible && t.r.nodes[1].bodyPtr==body,"moving body claimed");
+        static ULONG_PTR faultAddress;
+        faultAddress=0;
+        e.onFault=[](EXCEPTION_POINTERS* info,void*) {
+            const auto* const record=info->ExceptionRecord;
+            if(record->ExceptionCode==STATUS_GUARD_PAGE_VIOLATION && record->NumberParameters>=2)
+                faultAddress=record->ExceptionInformation[1];
+        };
+        DWORD old=0;
+        CHECK(VirtualProtect(page,4096,PAGE_READWRITE|PAGE_GUARD,&old),"guard shape extents");
+        const unsigned saved=_mm_getcsr();
+        t.mxcsr=saved^_MM_FLUSH_ZERO_MASK;
+        e.GuardedCommitRange(2,0,1);
+        const unsigned after=_mm_getcsr();
+        CHECK(after==saved,"commit fault leaked MXCSR %#x -> %#x",saved,after);
+        CHECK(e.commitFault.load() && faultAddress>=reinterpret_cast<ULONG_PTR>(page) &&
+              faultAddress<reinterpret_cast<ULONG_PTR>(page+12) && !t.r.nodes[1].committed,
+              "computeAabb must fault before publishing the moving node");
+        CHECK(!std::memcmp(body,initial.memory.data()+offset,0xB0),"commit fault changed live body");
+        CHECK(VirtualProtect(page,4096,old,&old),"restore shape extents");
+        e.CommitTask(t,true,true);
+        CHECK(Same(ref,snapshot(),"commit fault fallback"),"serial fallback differs from untouched stock");
+        e.Shutdown();
+    }
+
     // Include both the cold phase-1 path and the next batch's early claims.
     for(const unsigned count:{1u,63u,64u,65u,512u,2048u}) {
         const auto l=nativeScene(count,24);
@@ -1493,6 +1638,7 @@ int main(int argc,char** argv) {
     SparseArena();
     DetachedPose(w);
     FrozenRepose(w);
+    AuditChanges(w);
     HandBack(w);
     Triggers(w);
     ParallelDetachedCommit(w);
@@ -1500,6 +1646,6 @@ int main(int argc,char** argv) {
     Timing(w,false);
     Timing(w,true);
     if(failures){std::printf("object update multithread: %d failures\n",failures);return 1;}
-    std::puts("object update multithread: all checks passed");
+    std::printf("object update multithread: all checks passed (%u checks)\n",checks);
     return 0;
 }
