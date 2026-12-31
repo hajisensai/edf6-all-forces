@@ -109,10 +109,11 @@ def hud_src() -> str:
     return '\n'.join(src(p) for p in hud_parts())
 
 
-def registry(table: str) -> list[tuple[str, str, str, str]]:
+def registry(table: str) -> list[tuple[str, str, str, str, str]]:
     """The module registry's pass `table` (src/module_table.h kInstalls, kResets, kTicks, kVehicleSteps;
-    docs/notes/module-registry.md): its entries in run order, each (phase, module, what it runs, flags). The load, the mission's
-    start, the frame tick and each vehicle's input run these (plugin.cpp, mission.cpp, crew.cpp list no feature)."""
+    docs/notes/module-registry.md): its entries in run order, each (phase, module, what it runs, flags, vehicle classes); the
+    last two are the vehicle steps' columns, '' in the other tables. The load, the mission's start, the
+    frame tick and each vehicle's input run these (plugin.cpp, mission.cpp, crew.cpp list no feature)."""
     text = srcscan.code(src('src/module_table.h'))
     start = text.index(f' {table}[]={{')
     body = text[text.index('\n', start):text.index('\n};', start)]
@@ -129,13 +130,19 @@ def registry(table: str) -> list[tuple[str, str, str, str]]:
         m = re.match(r'\{(?:IP|RP|TP|VP)::(k\w+),Id::(k\w+),(.*)\},?\s*$', chunk.strip(), re.S)
         if not m:
             continue
-        run, flags = m.group(3), ''
-        f = re.search(r',(kNone|kOff)$', run)
-        if f:
-            run, flags = run[:f.start()], f.group(1)
-        entries.append((m.group(1), m.group(2), run, flags))
+        run, flags, classes = m.group(3), '', ''
+        if table == 'kVehicleSteps':
+            columns = [run[a:b].strip() for a, b in srcscan._split(run, 0, len(run))]
+            assert len(columns) == 3 and columns[1] in ('kNone', *vehicle_flags()), f'{table}: unrecognized columns {run}'
+            run, flags, classes = columns
+        entries.append((m.group(1), m.group(2), run, flags, classes))
     assert entries, f'src/module_table.h {table}: no entries read'
     return entries
+
+
+def vehicle_flags() -> dict[str, str]:
+    """The named flags of the vehicle steps (src/module_table.h constexpr std::uint8_t), each with what it is made of."""
+    return {name: value for name, value in re.findall(r'constexpr std::uint8_t (kO\w+)=([\w|]+);', srcscan.code(src('src/module_table.h')))}
 
 
 @functools.lru_cache(maxsize=None)
@@ -152,7 +159,7 @@ def registry_index(table: str, fn: str) -> int:
     """The run-order index of the first entry of `table` that runs `fn` (by name, directly, or through a wrapper the
     entry names: module_table.h's tick wrappers, crew.cpp's frame:: steps); -1: none."""
     word = re.compile(rf'(?<![\w:]){re.escape(fn)}\b')
-    for i, (_, _, run, _) in enumerate(registry(table)):
+    for i, (_, _, run, _, _) in enumerate(registry(table)):
         if word.search(run):
             return i
         for name in re.findall(r'&(?:frame::)?(\w+)', run):
@@ -189,10 +196,13 @@ def before_stock_input(fn: str) -> bool:
     return vehicle_phase(fn) in ('kBeforeGears', 'kBeforeStockInput')
 
 
-def runs_when_disabled(fn: str) -> bool:
-    """Every vehicle step of `fn` runs with the plugin off too (ini Enabled=0: the entry's kOff flag)."""
+def runs_when_disabled(fn: str, classes: str = 'kAllCls') -> bool:
+    """Every vehicle step of `fn` runs with the plugin off too (ini Enabled=0: a flag of the entry made of
+    kRunsWhenDisabled, which is what RunVehicle asks), for the vehicle classes `classes`."""
+    assert srcscan.has(src('src/modules.cpp'), 'if(!(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;')
+    off = {name for name, value in vehicle_flags().items() if 'kRunsWhenDisabled' in value.split('|')}
     steps = [e for e in registry('kVehicleSteps') if re.search(rf'(?<![\w:]){re.escape(fn)}\b', e[2])]
-    return bool(steps) and all(e[3] == 'kOff' for e in steps)
+    return bool(steps) and all(e[3] in off and e[4] == classes for e in steps)
 
 
 # ---------------------------------------------------------------- the code
@@ -2176,7 +2186,7 @@ def emc_copies_agree() -> None:
     assert before_stock_input('EmcInput') and not before_stock_input('EmcFrame'), \
         'src/module_table.h kVehicleSteps: EmcInput before the stock input, EmcFrame after'
     # The plugin off mid-charge: the frame and the tick still run (the charge let go, a gone EMC's loop stopped).
-    assert runs_when_disabled('EmcFrame') and runs_when_disabled('EmcTick'), 'EmcFrame / EmcTick run with the plugin off'
+    assert runs_when_disabled('EmcFrame', 'kCls510') and runs_when_disabled('EmcTick'), 'EmcFrame / EmcTick run with the plugin off'
     assert 'Cfg().enabled && Cfg().emcBeam' in emc, 'emc.cpp Ready: off with the plugin'
     # The HUD's EMC line is the EMC's own vehicle's (its position), as the Proteus readout is.
     assert 'float pos[3]; };' in src('src/emc.h').split('struct EmcCue', 1)[1].split('\n', 1)[0]
@@ -4334,7 +4344,7 @@ def proteus_wired() -> None:
         assert rva.upper().replace('0X', '0x') in doc or rva in doc, f'docs/re/proteus-re.md does not mention {rva}'
     assert resets('ResetProteus') and installs('InstallProteus')
     frame = crew.split('void __fastcall InputHook', 1)[1]
-    assert runs_when_disabled('ProteusFrame'), 'the Proteus step must run with the plugin off'
+    assert runs_when_disabled('ProteusFrame', 'kClsProteus'), 'the Proteus step must run with the plugin off'
     assert 0 <= registry_index('kVehicleSteps', 'ProteusFrame') < registry_index('kVehicleSteps', 'SeatSwitchFrame'), \
         'the seats it closes are closed before the seat switch asks'
     step = code.split('void Frame(unsigned char* v)', 1)[1].split('\n}', 1)[0]
