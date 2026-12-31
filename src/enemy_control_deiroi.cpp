@@ -440,43 +440,44 @@ bool Execute(const NativeLease& lease,unsigned key,bool automatic,std::uint64_t 
     if(sequence<=gun->sequence)return sequence==gun->sequence && seed==gun->seed && automatic==gun->lastAutomatic && gun->lastResult;
     gun->sequence=sequence;gun->seed=seed;gun->lastAutomatic=automatic;gun->lastResult=false;
     if(!Strong(root->ref))return false;
-    bool childHeld=false;
+    bool childHeld=false,done=false;
     __try {
         childHeld=Strong(gun->ref);
-        if(!childHeld || !Battery(gun->ref,root->ref))return false;
+        if(!childHeld || !Battery(gun->ref,root->ref))__leave;
         // Semantic input is intent on guests. The host-accepted stream alone
         // starts/cancels child native states and replays actual factory outcomes.
-        if(networked && !authority){gun->lastResult=true;return true;}
+        if(networked && !authority){gun->lastResult=done=true;__leave;}
         if(automatic) {
-            if(!SetSeed(lease,seed))return false;
+            if(!SetSeed(lease,seed))__leave;
             Put<std::uint64_t>(gun->ref.object,0x3E8,seed);
-            if(!Cancel(*root,*gun))return false;
+            if(!Cancel(*root,*gun))__leave;
             gun->manual=false;
             float point[3]{};if(gun->pointValid)std::memcpy(point,gun->confirmedPoint,sizeof(point));
-            if(networked && !QueueDeiroiAcceptedControl(lease,key,1,sequence,seed,point)){root->faulted=true;return false;}
-            gun->lastResult=true;return true;
+            if(networked && !QueueDeiroiAcceptedControl(lease,key,1,sequence,seed,point)){root->faulted=true;__leave;}
+            gun->lastResult=done=true;__leave;
         }
         // B00 is AI random selection delay, not a reload clock. Do not change it
         // or require a live AI target: manual blind fire is a normal native burst.
         // Idle, disabled/dead gates and the real B90 weapon lifecycle remain.
         enemy_control::Input input{};
         if(EnemyControlTargetActive(root->ref.object) &&
-           (!EnemyControlCurrentInput(root->ref.object,&input) || !input.absoluteAim || input.sequence!=sequence))return false;
+           (!EnemyControlCurrentInput(root->ref.object,&input) || !input.absoluteAim || input.sequence!=sequence))__leave;
         alignas(16) float point[4];
         if(gun->ref.object[0x639] || !AimPoint(*root,point) || !State(*gun,kIdle) ||
-           !Readable(gun->ref.object+kHolder,0x140,true))return false;
-        if(!SetSeed(lease,seed))return false;
+           !Readable(gun->ref.object+kHolder,0x140,true))__leave;
+        if(!SetSeed(lease,seed))__leave;
         Put<std::uint64_t>(gun->ref.object,0x3E8,seed);
         // Publish manual ownership only after a successful native transition.
         // A refused first press must not silently suppress automatic control.
         gun->owned=true;Set(*gun,kCharge);gun->manual=true;
         std::memcpy(gun->confirmedPoint,point,sizeof(point));gun->pointValid=true;
-        if(networked && !QueueDeiroiAcceptedControl(lease,key,0,sequence,seed,point)){root->faulted=true;return false;}
-        gun->lastResult=true;return true;
+        if(networked && !QueueDeiroiAcceptedControl(lease,key,0,sequence,seed,point)){root->faulted=true;__leave;}
+        gun->lastResult=done=true;
     } __finally {
         if(childHeld)Unstrong(gun->ref);
         Unstrong(root->ref);
     }
+    return done;
 }
 void Rollback(const NativeLease& lease,unsigned key,bool wasManual) noexcept {
     Root* root=Owner(lease,false);if(!root)return;
@@ -738,8 +739,9 @@ bool ApplyDeiroiAcceptedControl(const NativeLease& lease,unsigned key,unsigned p
                 // Main entry/idle consume no RNG. Do not rewind root RNG shared
                 // with the independent root action producer.
                 gun.acceptedSequence=acceptedSequence;gun.acceptedPhase=phase;gun.acceptedSeed=seed;
-                std::memcpy(gun.acceptedPoint,point,12);return true;
+                std::memcpy(gun.acceptedPoint,point,12);
             } __finally {Unstrong(root->ref);}
+            return true;
         }
         Entry entry{};
         if(!Select(lease,key,&entry)) {
@@ -752,17 +754,17 @@ bool ApplyDeiroiAcceptedControl(const NativeLease& lease,unsigned key,unsigned p
         Gun* gun=GunFor(*root,entry);if(!gun)return false;
         if(acceptedSequence<=gun->acceptedSequence)return acceptedSequence==gun->acceptedSequence && phase==gun->acceptedPhase && seed==gun->acceptedSeed && std::memcmp(point,gun->acceptedPoint,12)==0;
         if(!Strong(root->ref))return false;
-        bool childHeld=false;
+        bool childHeld=false,done=false;
         __try {
-            childHeld=Strong(gun->ref);if(!childHeld || !Battery(gun->ref,root->ref))return false;
-            if(phase<=1 && !SetSeed(lease,seed))return false;
+            childHeld=Strong(gun->ref);if(!childHeld || !Battery(gun->ref,root->ref))__leave;
+            if(phase<=1 && !SetSeed(lease,seed))__leave;
             // Idle consumes exactly one native LCG draw (32D114..32D156).
             // State observations carry its post-entry RNG value, so reconstruct
             // the pre-entry value rather than consuming a second random sample.
             const auto nativeSeed=phase==5 ? (seed-0x269EC3ull)*0xDEDCEDAE9638806Dull : seed;
             Put<std::uint64_t>(gun->ref.object,0x3E8,nativeSeed);
             if(phase==1) {
-                if(!Cancel(*root,*gun))return false;
+                if(!Cancel(*root,*gun))__leave;
                 gun->manual=false;
             } else {
                 const unsigned state=phase==0 || phase==2 ? kCharge : phase==3 ? kFire : phase==4 ? kClose : kIdle;
@@ -771,8 +773,9 @@ bool ApplyDeiroiAcceptedControl(const NativeLease& lease,unsigned key,unsigned p
                     gun->manual=true;std::memcpy(gun->confirmedPoint,point,12);gun->confirmedPoint[3]=1;gun->pointValid=true;
                 }
             }
-            gun->acceptedSequence=acceptedSequence;gun->acceptedPhase=phase;gun->acceptedSeed=seed;std::memcpy(gun->acceptedPoint,point,12);return true;
+            gun->acceptedSequence=acceptedSequence;gun->acceptedPhase=phase;gun->acceptedSeed=seed;std::memcpy(gun->acceptedPoint,point,12);done=true;
         } __finally {if(childHeld)Unstrong(gun->ref);Unstrong(root->ref);}
+        return done;
     } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
 }
 bool RestoreDeiroiControl(const NativeLease& lease) noexcept {

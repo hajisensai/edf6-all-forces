@@ -307,17 +307,18 @@ bool Empty(const NativeLease& l) noexcept {const auto* s=Find(l);return !s || (!
 bool Restore(const NativeLease& l) noexcept {
     auto* s=Find(l);if(!s)return true;if(s->restoring || s->cleanupUncertain)return false;if(s->retired)return true;
     if(s->count || s->applying || (activeScope && activeScope->root==l.object))return false;
-    s->restoring=true;
+    s->restoring=true;bool restored=false;
     __try {
         __try {
-            if(!RestoreNativeProjectileJournal(s->projectile) || !NativeProjectileJournalEmpty(s->projectile) || (s->rootHeld && !CanUnpin(s->root)))return false;
-            for(const auto& b:s->bindings)if((b.partHeld && !CanUnpin(b.part)) || (b.gunHeld && !CanUnpin(b.gun)) || (b.makerHeld && !CanUnpin(b.maker)))return false;
+            if(!RestoreNativeProjectileJournal(s->projectile) || !NativeProjectileJournalEmpty(s->projectile) || (s->rootHeld && !CanUnpin(s->root)))__leave;
+            for(const auto& b:s->bindings)if((b.partHeld && !CanUnpin(b.part)) || (b.gunHeld && !CanUnpin(b.gun)) || (b.makerHeld && !CanUnpin(b.maker)))__leave;
             for(auto& b:s->bindings) {
-                if(!DropStrong(*s,b.maker,&b.makerHeld) || !DropStrong(*s,b.gun,&b.gunHeld) || !DropStrong(*s,b.part,&b.partHeld))return false;
+                if(!DropStrong(*s,b.maker,&b.makerHeld) || !DropStrong(*s,b.gun,&b.gunHeld) || !DropStrong(*s,b.part,&b.partHeld))__leave;
             }
-            if(!DropStrong(*s,s->root,&s->rootHeld))return false;for(auto& b:s->bindings)b={};s->guns=0;s->retired=true;s->quiescing=true;return true;
-        } __except(EXCEPTION_EXECUTE_HANDLER){s->faulted=s->cleanupUncertain=true;return false;}
+            if(!DropStrong(*s,s->root,&s->rootHeld))__leave;for(auto& b:s->bindings)b={};s->guns=0;s->retired=true;s->quiescing=true;restored=true;
+        } __except(EXCEPTION_EXECUTE_HANDLER){s->faulted=s->cleanupUncertain=true;}
     } __finally {s->restoring=false;}
+    return restored;
 }
 bool Abort(const NativeLease& l) noexcept {
     if(auto* s=Find(l)){s->quiescing=true;if(s->restoring || s->cleanupUncertain || s->applying || (activeScope && activeScope->root==l.object))return false;s->head=s->count=0;}return Restore(l);

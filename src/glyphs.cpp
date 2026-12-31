@@ -50,15 +50,21 @@ void Enter(const char* entry) noexcept {
     Log("GLYPH thread %lu enters the glyph cache (first by %s): %d thread(s) so far",self,entry,threadCount);
 }
 
+// No `return` out of a guarded block: MSVC turns that into a local unwind (RtlUnwindEx walks the stack) on every call,
+// for every character looked up. The result is kept, the block falls off its end, the finally is then a plain call.
 Arg __fastcall LookupHook(Arg a,Arg b,Arg c,Arg d) {
     Enter("lookup");
-    __try { return reinterpret_cast<PtrFn>(image+kLookup)(a,b,c,d); }
+    Arg out{};
+    __try { out=reinterpret_cast<PtrFn>(image+kLookup)(a,b,c,d); }
     __finally { LeaveCriticalSection(&lock); }
+    return out;
 }
 float __fastcall AdvanceHook(Arg a,Arg b,Arg c,Arg d) {
     Enter("advance");
-    __try { return reinterpret_cast<FloatFn>(image+kAdvance)(a,b,c,d); }
+    float out=0.0f;
+    __try { out=reinterpret_cast<FloatFn>(image+kAdvance)(a,b,c,d); }
     __finally { LeaveCriticalSection(&lock); }
+    return out;
 }
 void __fastcall SweepHook(Arg a,Arg b,Arg c,Arg d) {
     Enter("sweep");
@@ -67,8 +73,10 @@ void __fastcall SweepHook(Arg a,Arg b,Arg c,Arg d) {
 }
 Arg __fastcall UploadHook(Arg a,Arg b,Arg c,Arg d) {
     Enter("upload");
-    __try { return reinterpret_cast<PtrFn>(image+kUpload)(a,b,c,d); }
+    Arg out{};
+    __try { out=reinterpret_cast<PtrFn>(image+kUpload)(a,b,c,d); }
     __finally { LeaveCriticalSection(&lock); }
+    return out;
 }
 
 struct Entry { unsigned target; const unsigned char* sig; std::size_t sigSize; const unsigned* sites; std::size_t count; void* hook; };

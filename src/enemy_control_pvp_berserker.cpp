@@ -425,9 +425,9 @@ bool ExecuteParts(void* raw,int index,ShootFn actualOriginal,bool(*validate)(voi
  __try {
   __try {
    state.root=candidate;state.owned=controlledCall;const auto* t=TypeOf(state.root);
-   if(!t || !RootKind(t->kind)){Fault(state.root,controlled_pvp::Result::unsupported);return false;}
+   if(!t || !RootKind(t->kind)){Fault(state.root,controlled_pvp::Result::unsupported);__leave;}
    if(!EnemyControlBerserkerPvpReady() || globalUnsafe || !ActionCount(state.root,index,&state.expected) || Room()<state.expected ||
-      (state.owned && state.expected && !controlled_pvp::PrepareSpawns(state.root,Proof(),state.expected,&state.token))) {Fault(state.root,controlled_pvp::Result::capacity);return false;}
+      (state.owned && state.expected && !controlled_pvp::PrepareSpawns(state.root,Proof(),state.expected,&state.token))) {Fault(state.root,controlled_pvp::Result::capacity);__leave;}
    active=&state;actualOriginal(raw,index);
    completed=!state.failed && state.created==state.expected && state.tracked==state.expected;
    if(completed && validate)completed=validate(context);
@@ -513,11 +513,11 @@ unsigned char* __fastcall RocketCtor(void* memory,void* init) noexcept {
   // This shallow local copy keeps the original caller resources alive for the synchronous rejection constructor.
   // The native caller at 34045F dereferences the returned body without a null check.
   alignas(16) unsigned char original[0x148];
-  if(!Readable(init,sizeof(original))){ConstructionFailure();return nullptr;}
+  if(!Readable(init,sizeof(original))){ConstructionFailure();__leave;}
   std::memcpy(original,init,sizeof(original));
   void* bridge=enemy_native::InvokeWalkingPartConstructor(memory,init,&OriginalRocketConstructor);
   if(!state.entered) {RejectRocket();OriginalRocketConstructor(memory,original);}
-  if(!state.completed || !state.result || state.result!=memory){ConstructionFailure();return nullptr;}
+  if(!state.completed || !state.result || state.result!=memory){ConstructionFailure();__leave;}
   result=static_cast<unsigned char*>(state.result);
   if(bridge!=result)RejectRocket();
   const ObjRef child=ObjRef::Of(result);const auto* row=Recorded(child);
@@ -617,12 +617,12 @@ unsigned char* __fastcall BombCtor(void* memory,void* init) noexcept {
     }
    }
    result=Native<CtorFn>(kBombCtor)(memory,init);
-   if(!result)return result;
+   if(!result)__leave;
    const ObjRef child=ObjRef::Of(result);ObjRef owner{};
-   if(!PartParent(child,&owner))return result;
+   if(!PartParent(child,&owner))__leave;
    const bool leased=controlled_pvp::OwnsMember(owner);int pt=-1,pl=-1;
    const bool captured=Original(owner,&pt,&pl) && Record(owner,child,At<int>(child.obj,kTeam),At<int>(child.obj,0x318),pt,pl,controlled_pvp::HasTemporaryTeam(owner));
-   if(!leased){if(!captured)globalUnsafe=true;return result;}
+   if(!leased){if(!captured)globalUnsafe=true;__leave;}
    Born* row=captured ? Recorded(child) : nullptr;
    bool admitted=row && activeBomb && Same(activeBomb->root,owner) && activeBomb->allowed && activeBomb->token;
    if(admitted){row->adopted=true;admitted=controlled_pvp::AdoptSpawn(activeBomb->token,owner,child);}
@@ -641,13 +641,13 @@ unsigned char* __fastcall CreateBomb(void* manager,const float* matrix,const wch
  if(!guarded)return Native<FactoryFn>(0x11945E0)(manager,matrix,path,init);
  __try {
   __try {
-   if(!Weak(init,0x30,&birth.root) || !birth.root)return Native<FactoryFn>(0x11945E0)(manager,matrix,path,init);
+   if(!Weak(init,0x30,&birth.root) || !birth.root){result=Native<FactoryFn>(0x11945E0)(manager,matrix,path,init);__leave;}
    const auto* type=TypeOf(birth.root);birth.owned=controlled_pvp::OwnsMember(birth.root);
-   if(!type || type->kind!=Kind::bommer || !birth.owned)return Native<FactoryFn>(0x11945E0)(manager,matrix,path,init);
+   if(!type || type->kind!=Kind::bommer || !birth.owned){result=Native<FactoryFn>(0x11945E0)(manager,matrix,path,init);__leave;}
    birth.allowed=EnemyControlBerserkerPvpReady() && Room()>0 && controlled_pvp::PrepareSpawns(birth.root,Proof(0),1,&birth.token);
-   if(!birth.allowed){Fault(birth.root,controlled_pvp::Result::capacity);return nullptr;}
+   if(!birth.allowed){Fault(birth.root,controlled_pvp::Result::capacity);__leave;}
    activeBomb=&birth;result=Native<FactoryFn>(0x11945E0)(manager,matrix,path,init);
-   if(birth.failed)return nullptr;
+   if(birth.failed)result=nullptr;
   } __except(EXCEPTION_EXECUTE_HANDLER){if(birth.owned)Fault(birth.root);}
  } __finally {activeBomb=previous;controlled_pvp::FinishSpawns(birth.token);}
  return result;

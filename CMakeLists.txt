@@ -1651,6 +1651,8 @@ add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_S
 add_test(NAME zw_build_groups COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_zw_build_groups.py")
 add_test(NAME jet_extents_once COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_jet_extents_once.py")
 add_test(NAME gltf_glb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gltf_glb_test.py")
+# No `return` out of a __try with a __finally (a stack walk each time: the glyph hooks, 2026-12-31).
+add_test(NAME seh_finally_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" seh_finally_guard)
 add_test(NAME input_source_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" input_source_guard)
 # The soldiers' parallel Decide reads only (tests/npc_parallel_guard.py: its call graph, the memo wrappers).
 add_test(NAME npc_parallel_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_parallel_guard.py")

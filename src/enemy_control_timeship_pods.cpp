@@ -325,8 +325,9 @@ bool ExecuteTimeShipPodAbility(const NativeLease& l,const NativeAbility& a,std::
         if(online){if(r->scriptSequence==UINT64_MAX)return false;r->result[slot]=ExecuteTimeShipPodsNetwork(l,a.argument,++r->scriptSequence);return r->result[slot];}
         if(slot==2) {
                                     bool pinned=false;const Ref heldRoot=r->ref;
-            __try {pinned=Pin(heldRoot);if(!pinned)return false;r->executing=true;Fn<CreateFn>(0x3EC680)(l.object,configured);}
+            __try {pinned=Pin(heldRoot);if(!pinned)__leave;r->executing=true;Fn<CreateFn>(0x3EC680)(l.object,configured);}
             __finally {r->executing=false;if(pinned)Unpin(heldRoot);}
+            if(!pinned)return false;
                         Roster after{};
             const auto mask=configured==64 ? UINT64_MAX : ((std::uint64_t{1}<<configured)-1)<<before.count;
             r->result[slot]=Current(r->ref) && ReadRoster(l,&after) && after.count==before.count+configured && after.attached==mask;
@@ -337,8 +338,9 @@ bool ExecuteTimeShipPodAbility(const NativeLease& l,const NativeAbility& a,std::
             const double scaled=static_cast<double>(((((point[0]+point[1])+point[2])+inner)+outer)*100.0f);
             if(scaled<(std::numeric_limits<int>::min)() || scaled>(std::numeric_limits<int>::max)())return false;
                                     bool pinned=false;const Ref heldRoot=r->ref;
-            __try {pinned=Pin(heldRoot);if(!pinned)return false;r->executing=true;Fn<DropFn>(0x3ECC40)(l.object,point,inner,outer,static_cast<int>(scaled));}
+            __try {pinned=Pin(heldRoot);if(!pinned)__leave;r->executing=true;Fn<DropFn>(0x3ECC40)(l.object,point,inner,outer,static_cast<int>(scaled));}
             __finally {r->executing=false;if(pinned)Unpin(heldRoot);}
+            if(!pinned)return false;
             Roster after{};r->result[slot]=Current(r->ref) && ReadRoster(l,&after) && Dropped(before,after);
         }
         if(!r->result[slot])r->faulted=true;return r->result[slot];

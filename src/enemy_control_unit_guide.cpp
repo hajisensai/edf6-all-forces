@@ -121,11 +121,11 @@ bool __fastcall Guide(void* unit,const void* owner,const void* frameControl,Weak
     bool owned=false;
     __try {owned=Owner(unit,owner,frameControl);} __except(EXCEPTION_EXECUTE_HANDLER){owned=false;}
     if(!owned)return true;
-    Journal* journal=nullptr;
+    Journal* journal=nullptr;bool guided=false;
     __try {
         __try {
-            if(!Integrity() || !Readable(destination,sizeof(*destination),true) || !WritableNow(destination,sizeof(*destination)))return false;
-            journal=Begin(owner,frameControl);if(!journal){faulted=true;return false;}
+            if(!Integrity() || !Readable(destination,sizeof(*destination),true) || !WritableNow(destination,sizeof(*destination)))__leave;
+            journal=Begin(owner,frameControl);if(!journal){faulted=true;__leave;}
             // Transfer the already-owned shot weak to a PERSISTENT ledger, with
             // no count change. The original descriptor is now safely empty.
             journal->old=*destination;*destination={};
@@ -134,20 +134,21 @@ bool __fastcall Guide(void* unit,const void* owner,const void* frameControl,Weak
             __except(EXCEPTION_EXECUTE_HANDLER){canonical=false;}
             // Core CopyLock validates its selected LOCAL ordinal. Portable wire
             // IDs are not a prerequisite for legitimate offline lock points.
-            if(!canonical && !Drop(*journal,journal->next)){faulted=true;return false;}
-            if(journal->next.control && !journal->next.object){faulted=true;return false;}
+            if(!canonical && !Drop(*journal,journal->next)){faulted=true;__leave;}
+            if(journal->next.control && !journal->next.object){faulted=true;__leave;}
             journal->publishingToken=journal->next;journal->publishing=true;
             Move(destination,&journal->next); // destination empty; old release is separately journaled
             RecoverPublish(*journal,destination);
-            if(journal->uncertain || journal->next.control || journal->next.object){faulted=true;return false;}
+            if(journal->uncertain || journal->next.control || journal->next.object){faulted=true;__leave;}
             // Same native +C/vslot1 release, but consumed is known only AFTER the
             // atomic instruction. Read-only refusals keep the exact owned token.
-            if(!Cleanup(*journal)){faulted=true;return false;}
-            journal=nullptr;return true;
+            if(!Cleanup(*journal)){faulted=true;__leave;}
+            journal=nullptr;guided=true;
         } __except(EXCEPTION_EXECUTE_HANDLER) {
-            faulted=true;if(journal)RecoverPublish(*journal,destination);return false;
+            faulted=true;if(journal)RecoverPublish(*journal,destination);
         }
     } __finally {if(journal)journal->busy=false;}
+    return guided;
 }
 void Jump(Code& c,const void* p) noexcept {constexpr unsigned char op[]={0xFF,0x25,0,0,0,0};c.Data(op,sizeof(op));c.Ptr(p);}
 void Vectors(Code& c,bool load) noexcept {
