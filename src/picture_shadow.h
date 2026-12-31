@@ -1,0 +1,22 @@
+#pragma once
+#include <cstdint>
+
+namespace crew::picture {
+enum class Shadow : std::uint8_t { kOk,kUnknownCamera,kUnavailable,kBroken };
+bool InstallShadow() noexcept;
+Shadow RefreshShadow(void* system) noexcept;
+void* ShadowSystem() noexcept;
+void* RecordSystem() noexcept;
+const void* CameraId(const void* camera) noexcept;
+void* ShadowOf(const void* camera) noexcept;
+// Called only for a mapped camera, after the original registered turns.
+void CopyProjectionInputs(void* camera) noexcept;
+// A trace camera can be selected during viewport zero's projection.
+// The factory and the native activate/deactivate calls always use the owner.
+void* BindLens(void* camera,void* control) noexcept;
+void AbortShadow() noexcept;
+void KeepShadow() noexcept;
+void CollectShadow() noexcept;
+void CheckRecord() noexcept;
+void DropShadow() noexcept;
+} // namespace crew::picture
