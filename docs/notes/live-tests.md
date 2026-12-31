@@ -22,6 +22,16 @@ cmake --build build --target EDF6VehicleCrew EDF6Autopilot rip_sampler
 - 旧的 `EDF6Autopilot.dll`（没有静音）会被拒绝安装，重新编译即可。
 - 管不到别的进程（Steam 界面的提示音）。`testrange/run_test.py` 和 `tools/steel_support_launch.py` 不装 Autopilot，会正常出声。
 
+## 钢铁洪流分段对照的固定机位
+
+`tools/combined_bench.py <输出目录> --step …` 默认从固定高处拍战场（`src/bench_view.h`，命令 `probe benchview`），
+主角不吃伤害、不会被炸飞、不会被蚂蚁叼走或被机械蠕虫吞下（仍是敌人的目标），站在三艘陆战舰航道之间的空地上，被船体推开就放回去。任务脚本不改，玩家装的插件不会启用它。
+
+- 机位 (-420, 80, -760) 看向 (-180, 0, 60)，主角 (-450, -420)。换机位用 `--bench-view "eye=X,Y,Z look=X,Y,Z stand=X,Z"`，关掉用 `--no-bench-view`。
+- 插件每秒记一行 `BENCHVIEW`。某段里主角阵亡、离开站位超过 10 米、镜头偏离超过 1 米或 1 度、任务已结束（含段后 10 秒内结束）、或超过 3 秒没有记录，该段判无效，`steps.md` 写明原因，整局不给判定，退出码非 0。
+- 关掉固定机位时仍看 `PERF OBJECTS` 的主角方人数，为 0 同样判无效。
+- `SimLod` 按单位到镜头和到主角的较近距离、以及是否在画面内降低骨骼、动画和碰撞体的更新频率，所以换机位会改变这部分耗时。只比较同一机位的结果，不和跟随主角的旧局比。
+
 ## 保存后重跑
 
 例如在已安装的测试场看帧率，改 `FrameRateCap` 或 `ObjectUpdateMT` 后保存。控制台输出每轮的内存和帧率。

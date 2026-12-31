@@ -42,6 +42,7 @@
 // is dropped, its copies freed. A new mission drops every wave. The model switched off settles what is travelling at
 // once (stock damage rules then: the GDI as captured).
 #include "blast_wave.h"
+#include "bench_view.h"
 #include "ammo_ballistics.h"
 #include "blast_effects.h"
 #include "blast_physics_logic.h"
@@ -484,7 +485,7 @@ void FlushAll() noexcept {
 }
 
 void ApplyHumanPush(Group& g,const blast::HumanPushPlan& plan) noexcept {
-    if(plan.tier==blast::HumanTier::brace)return;
+    if(plan.tier==blast::HumanTier::brace || BenchViewHolds(g.mover.obj.obj))return;
     const gravity::Liveness l=gravity::Update(g.mover);
     if(l==gravity::Liveness::gone || gravity::IsAttachedHuman(g.mover.obj.obj)){g.pushing=false;return;}
     if(l==gravity::Liveness::settling) {

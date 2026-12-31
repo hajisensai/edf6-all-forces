@@ -8,9 +8,15 @@
 //  6. Motion-property deduplication compares only an index of the shared (flag 0) entries.
 //  7. Lock-on cone test (0x22DF30) skips the redundant 4x4 stack transpose and avoids atan2f on out-of-cone enemies.
 //  8. Umbra occlusion query read (0x1631790) polls with D3D11_ASYNC_GETDATA_DONOTFLUSH first, avoiding per-query flushes.
+//  9. Bullet broadphase collector (0x232AA0) caches RTTI vtable casts, skips atomic weak_ptr lock when owner!=target,
+//     and inlines stock hknpWorld body-property lookups.
+// 10. Cling contact callback (0x6DAC10) deduplicates the double 0x11AD2E0 lookup and inlines stock hknpWorld property reads.
 #include "native_body_math.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "scene_draw/view_events.h"
+#include "scene_draw/measure.h"
 #include <d3d11.h>
 #include <intrin.h>
 #include <algorithm>
@@ -682,9 +688,72 @@ bool InstallLockConeFastPath() noexcept {
 //    with flags=0 (forcing an implicit command-buffer Flush on every pending query, up to ~317 times/frame).
 //    Poll with D3D11_ASYNC_GETDATA_DONOTFLUSH first; on wait==0 return immediately on S_FALSE with zero flushes
 //    and zero clock calls. On wait==1, flush at most once so a same-frame query can never deadlock, then poll
-//    with DONOTFLUSH until ready, device-removed, or the original 1.0 s timeout elapses.
+//    with DONOTFLUSH until ready, device-removed, or the timeout elapses. On timeout (never on device-removed),
+//    return true with *outPixels=100 (> 0xA at 0x11E4255) so Umbra treats the cell conservatively visible rather
+//    than consuming its -1 sentinel as occluded (which would cause disappearing geometry).
 constexpr unsigned kOcclQueryFn=0x1631790,kOcclQueryEnd=0x16318E4,kOcclQueryCall=0x11E4244;
 using StockOcclQueryFn=bool(__fastcall*)(unsigned char*,void* const*,unsigned char*,std::uint64_t*,std::uint8_t);
+std::atomic<bool> umbraLatentInstalled{false};
+std::atomic<bool> sceneReady{false};
+
+struct SceneView {
+    unsigned char* commander;
+    int mode;
+    bool replacePrepass=false;
+    bool opaqueStarted=false;
+};
+thread_local std::vector<SceneView> sceneViews;
+thread_local int recordingMode=-1;
+thread_local int queuedMode=-1;
+
+int EffectiveSceneOcclusion(bool beginView=false) noexcept {
+    if(!sceneReady.load(std::memory_order_acquire))return 0;
+    if(!beginView) {
+        if(recordingMode>=0)return recordingMode;
+        if(!sceneViews.empty())return sceneViews.back().mode;
+    }
+    const auto& cfg=Cfg();
+    if(!cfg.enabled || (!cfg.frameRateCap && cfg.sceneOcclusion>=2))return 0;
+    return cfg.sceneOcclusion;
+}
+
+// 11B6B14 resolves visibility on the producer. 11B5AF9 processes it later on the
+// render thread. Keep the snapshot with this command, even for two queued views
+// of the same camera. Both copy routines skip padding +18..+1F between the three
+// pointers and the aligned view block. Only the type-0 producer writes this byte.
+using RecordViewFn=void(__fastcall*)(void*,void*,void*);
+using CopyViewFn=void*(__fastcall*)(unsigned char*,const unsigned char*);
+void __fastcall RecordMainView(void* world,void* queue,void* view) {
+    const int saved=recordingMode;
+    recordingMode=EffectiveSceneOcclusion(true);
+    __try {
+        reinterpret_cast<RecordViewFn>(image+0x11B6AA0)(world,queue,view);
+    } __finally {
+        recordingMode=saved;
+    }
+}
+void* __fastcall QueueMainView(unsigned char* dst,const unsigned char* src) {
+    auto* const result=reinterpret_cast<CopyViewFn>(image+0x11B41F0)(dst,src);
+    dst[0x18]=static_cast<unsigned char>(EffectiveSceneOcclusion());
+    return result;
+}
+void* __fastcall ReadQueuedView(unsigned char* dst,const unsigned char* src) {
+    auto* const result=reinterpret_cast<CopyViewFn>(image+0x11B51F0)(dst,src);
+    queuedMode=edf::At<int>(dst,0x24)==0 && sceneReady.load(std::memory_order_acquire) ? src[0x18] : -1;
+    return result;
+}
+void SceneViewEdge(void*,unsigned char* commander,bool begin) noexcept {
+    if(!begin) {
+        sceneViews.pop_back();
+        return;
+    }
+    const int mode=queuedMode>=0 ? queuedMode : EffectiveSceneOcclusion(true);
+    queuedMode=-1;
+    sceneViews.push_back({commander,mode});
+}
+bool ReplacePrepass(unsigned pass) noexcept {
+    return pass==1 && !sceneViews.empty() && sceneViews.back().replacePrepass;
+}
 
 bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* queryWrap,unsigned char* renderCtx,
                                        std::uint64_t* outPixels,std::uint8_t wait) noexcept {
@@ -712,8 +781,10 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
     if(hr==S_OK)return true;
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     if(!wait)return false;
+    if(EffectiveSceneOcclusion()==1){*outPixels=100;return true;}
 
-    const ULONGLONG deadline=GetTickCount64()+1000ull;
+    const ULONGLONG waitBudgetMs=umbraLatentInstalled.load(std::memory_order_relaxed) ? 2ull : 1000ull;
+    const ULONGLONG deadline=GetTickCount64()+waitBudgetMs;
     hr=pollOnce(0);   // flush at most once so same-frame queries are submitted to the GPU
     if(hr==S_OK)return true;
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
@@ -725,8 +796,10 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
         if(hr==S_OK)return true;
         if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     }
-    *outPixels=0;
-    return false;
+    // Never return false on timeout when wait==1: EDF.dll+0x11E4249 skips setResult() and Umbra reads
+    // sentinel -1 as occluded (<= 0). Report conservatively visible (> 0xA at EDF.dll+0x11E4255).
+    *outPixels=100ull;
+    return true;
 }
 
 bool InstallOcclusionQueryFastPath() noexcept {
@@ -738,6 +811,597 @@ bool InstallOcclusionQueryFastPath() noexcept {
     return edf::RedirectCall(image+kOcclQueryCall,image+kOcclQueryFn,
                              reinterpret_cast<void*>(&ReadOcclusionQueryFast),changed) && changed;
 }
+
+// 11. Umbra Camera::setProperties (0x12D611C -> IAT 0x1756888):
+//     EDF.dll configures every camera with 0x0B (frustum | occlusion | contribution) without LATENT_QUERIES (0x04),
+//     forcing same-frame CHC waits (18+ ms GPU pipeline drain on heavy scenes). GraphicsServices::allocateQueryObject
+//     (0x11E45A0) dynamically allocates ID3D11Query objects on the heap, so enabling LATENT_QUERIES |
+//     CONSERVATIVE_LATENT_QUERIES (0x84) whenever occlusion culling (0x02) is active lets Umbra read previous-frame
+//     queries with zero GPU stall while conservative expansion suppresses fast-camera pop-in.
+constexpr unsigned kUmbraSetPropsThunk=0x12D611C;
+constexpr unsigned kMainSetPropsCall=0x11B6B14;
+constexpr unsigned kUmbraSetPropsCalls[]={0x11B6800,kMainSetPropsCall,0x11B6FF9,0x11B71C4,0x11D4526};
+using UmbraSetPropsFn=void(__fastcall*)(void*,unsigned);
+
+void __fastcall SetUmbraCameraPropertiesFast(void* camera,unsigned props) noexcept {
+    if(props&0x02u)props|=0x84u;
+    reinterpret_cast<UmbraSetPropsFn>(image+kUmbraSetPropsThunk)(camera,props);
+}
+
+void __fastcall SetMainCameraPropertiesFast(void* camera,unsigned props) noexcept {
+    if(EffectiveSceneOcclusion()>=2)props&=~0x86u;
+    SetUmbraCameraPropertiesFast(camera,props);
+}
+
+bool SkipMainPrepass(unsigned char* commander,unsigned command) noexcept {
+    if((command!=4 && command!=1) || sceneViews.empty())return false;
+    auto& view=sceneViews.back();
+    if(view.commander!=commander || view.mode<2 || edf::At<int>(commander,0xE4)!=0)return false;
+    // Several command-4 batches still lead to just one opaque traversal. With
+    // occlusion disabled Umbra may omit command 4 entirely; command 1 is the
+    // last opportunity to arm the same work. Never append on a second traversal.
+    view.replacePrepass=!view.opaqueStarted;
+    if(command==1) {
+        view.opaqueStarted=true;
+        return false;
+    }
+    // The skipped draw normally empties this list before the next collection.
+    edf::Put(commander,0x70,std::uint64_t{0});
+    return true;
+}
+
+bool RedirectCamera(unsigned site,UmbraSetPropsFn hook,bool& changed) noexcept {
+    return edf::RedirectCall(image+site,image+kUmbraSetPropsThunk,reinterpret_cast<void*>(hook),changed);
+}
+
+template<class Redirect> bool InstallUmbraLatentQueries(const Redirect& redirect) noexcept {
+    constexpr unsigned char kThunkBytes[6]{0xFF,0x25,0x66,0x07,0x48,0x00};
+    if(!edf::Readable(image+kUmbraSetPropsThunk,sizeof(kThunkBytes)) ||
+       std::memcmp(image+kUmbraSetPropsThunk,kThunkBytes,sizeof(kThunkBytes))!=0)return false;
+    for(const unsigned site:kUmbraSetPropsCalls) {
+        if(!edf::Readable(image+site,5) || image[site]!=0xE8 ||
+           static_cast<std::int64_t>(site)+5+edf::At<std::int32_t>(image,site+1)!=kUmbraSetPropsThunk)
+            return false;
+    }
+    unsigned patched=0;
+    for(const unsigned site:kUmbraSetPropsCalls) {
+        bool changed=false;
+        const auto hook=site==kMainSetPropsCall ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
+        if(redirect(site,hook,changed) && changed)++patched;
+    }
+    if(patched!=sizeof(kUmbraSetPropsCalls)/sizeof(kUmbraSetPropsCalls[0]))return false;
+    umbraLatentInstalled.store(true,std::memory_order_release);
+    return true;
+}
+
+// 12. LeafRenderer::Billboard::Draw_Slot02 (0x16C890, vtable slot 0x178FBB0):
+//     Called from 0x16CA90 during Umbra Cmd 4 (pass==0, ~25x/frame), deferred G-buffer (pass==1, 1x/frame),
+//     and shadow pass (pass==3). On pass==0, 0x16C890 runs the compute shader 0x16AE40 on every non-empty group
+//     and then skips drawing (0x16C9B6: test edi, edi; je 0x16ca3b). Every intermediate pass==0 dispatch is
+//     overwritten before pass==1 ever reads the vertex UAV (83+ redundant dispatches/frame on heavy scenes).
+//     Defer pass==0 and run 0x16AE40 once per non-empty group right before pass==1 draws.
+constexpr unsigned kBillboardDrawSlot=0x178FBB0,kBillboardDrawFn=0x16C890,kBillboardDrawEnd=0x16CA75;
+constexpr unsigned kBillboardCsCall=0x16C9B1,kBillboardCsFn=0x16AE40;
+using BillboardDrawFn=void(__fastcall*)(unsigned char*,void*,unsigned,void*);
+using BillboardCsFn=void(__fastcall*)(unsigned char*,void*,void*);
+
+struct DeferredBillboards {
+    unsigned char* items[16]{};
+    unsigned count=0;
+    bool Push(unsigned char* self) noexcept {
+        for(unsigned i=0;i<count;++i)if(items[i]==self)return true;
+        if(count>=16)return false;
+        items[count++]=self;
+        return true;
+    }
+    bool Take(unsigned char* self) noexcept {
+        for(unsigned i=0;i<count;++i)if(items[i]==self) {
+            items[i]=items[--count];
+            return true;
+        }
+        return false;
+    }
+};
+thread_local DeferredBillboards deferredBillboards;
+
+void __fastcall BillboardDrawSlot02Fast(unsigned char* self,void* renderCtx,unsigned pass,void* camera) {
+    if(pass==0u) {
+        if(edf::At<std::uint64_t>(self,0x28)==0)return;
+        if(deferredBillboards.Push(self))return;
+    } else if(pass==1u) {
+        // Without pass 0 there is no deferred entry to refresh the camera-facing vertices.
+        const bool deferred=deferredBillboards.Take(self);
+        if(deferred || ReplacePrepass(pass)) {
+            auto* const begin=edf::At<unsigned char*>(self,0x18);
+            const auto count=edf::At<std::uint64_t>(self,0x28);
+            const auto cs=reinterpret_cast<BillboardCsFn>(image+kBillboardCsFn);
+            for(std::uint64_t i=0;i<count;++i) {
+                auto* const group=begin+i*0xA0u;
+                if(edf::At<std::uint64_t>(group,0x38)!=0)cs(group,renderCtx,camera);
+            }
+        }
+    } else {
+        deferredBillboards.Take(self);
+    }
+    reinterpret_cast<BillboardDrawFn>(image+kBillboardDrawFn)(self,renderCtx,pass,camera);
+}
+
+bool InstallBillboardPass0Dedup() noexcept {
+    if(!NativeCodeMatches(kBillboardDrawFn,kBillboardDrawEnd,0x2974FCA6ED30DD9Dull))return false;
+    if(!edf::Readable(image+kBillboardCsCall,5) || image[kBillboardCsCall]!=0xE8 ||
+       static_cast<std::int64_t>(kBillboardCsCall)+5+edf::At<std::int32_t>(image,kBillboardCsCall+1)!=kBillboardCsFn)
+        return false;
+    auto** const slot=reinterpret_cast<void**>(image+kBillboardDrawSlot);
+    if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBillboardDrawFn)return false;
+    return edf::PatchVtableSlot(slot,image+kBillboardDrawFn,reinterpret_cast<void*>(&BillboardDrawSlot02Fast));
+}
+
+// Commander submits bit-28 nodes at 11E255C, drains batched nodes at 11E2572,
+// then 11E2589 -> Map +38 -> 170FED draws the two leaf renderers. The normal
+// group reset is later (11E3A6C -> Map +58 -> 1716A0), not between passes 0/1.
+void __fastcall CollectTreeCard(unsigned char* tree,void* context,unsigned pass,void* view) {
+    if(pass!=0 && !ReplacePrepass(pass))return;
+    const auto collect=edf::At<BillboardDrawFn>(edf::At<void*>(tree,0),0x30);
+    collect(tree,context,0,view);
+}
+using CollectLeavesFn=void(__fastcall*)(void*,unsigned,float,void*);
+void __fastcall CollectTreeLeaves(void* tree,unsigned lod,float fraction,unsigned pass) {
+    if(pass==0 || pass==3 || ReplacePrepass(pass))
+        reinterpret_cast<CollectLeavesFn>(image+0x178010)(tree,lod,fraction,nullptr);
+}
+void __fastcall ComputeTreeLeaves(unsigned char* group,void* context,void* camera,unsigned pass) {
+    if(pass==0 || pass==3 || ReplacePrepass(pass))
+        reinterpret_cast<BillboardCsFn>(image+0x16B370)(group,context,camera);
+}
+void __fastcall CollectGrass(unsigned char* block,void* context,unsigned pass,void* view) {
+    // The entire GrassBlock slot is pass-0-only. Keep its distance checks and
+    // 16778F submission (also used by terrain destruction) in the native body.
+    reinterpret_cast<BillboardDrawFn>(image+0x167620)(block,context,ReplacePrepass(pass) ? 0 : pass,view);
+}
+
+// Replace a complete condition + call at an existing Win64 call boundary.
+// The prefix only moves arguments into volatile registers. The original
+// function still owns its stack, unwind information, LOD tests and loop.
+bool PatchTreeCall(unsigned site,unsigned end,void* hook,std::initializer_list<unsigned char> args) noexcept {
+    const auto size=end-site;
+    if(size>edf::kMostRedirectBytes || size<args.size()+5)return false;
+    unsigned char stock[edf::kMostRedirectBytes],code[edf::kMostRedirectBytes];
+    std::memcpy(stock,image+site,size);
+    std::copy(args.begin(),args.end(),code);
+    auto* const thunk=edf::AllocateNearThunk(image+site,hook);
+    if(!thunk)return false;
+    if(edf::BuildRedirect(image+site+args.size(),size-args.size(),thunk,edf::Branch::kCall,code+args.size()) &&
+       edf::PatchCode(image+site,stock,code,size))return true;
+    VirtualFree(thunk,0,MEM_RELEASE);
+    return false;
+}
+const char* InstallTreePasses() noexcept {
+    if(!NativeCodeMatches(0x17A020,0x17A155,0xE4C7AA60D0438940ull))return "tree collection";
+    if(!NativeCodeMatches(0x17A170,0x17A605,0xE1046E6129582EC7ull))return "skinned tree collection";
+    if(!NativeCodeMatches(0x16CB10,0x16CCF5,0x9B734236849E9A1Full) ||
+       !edf::Readable(image+0x178FB88,sizeof(void*)) || edf::At<void*>(image,0x178FB88)!=image+0x16CB10)
+        return "leaf draw";
+    if(!NativeCodeMatches(0x167620,0x1677DF,0xF11FB475189CA1B6ull))return "grass collection";
+    auto* const card=reinterpret_cast<void*>(&CollectTreeCard);
+    if(!PatchTreeCall(0x17A0E1,0x17A0EC,card,{}))return "17A0E1";
+    if(!PatchTreeCall(0x17A249,0x17A257,card,{0x49,0x8B,0xCE}))return "17A249"; // tree from r14
+    // Keep edx (LOD) and xmm2 (fraction), supply the pass from edi in r9d.
+    if(!PatchTreeCall(0x17A112,0x17A123,reinterpret_cast<void*>(&CollectTreeLeaves),
+                      {0x44,0x8B,0xCF}))return "17A112";
+    // Inside the original 0xA8 loop, after +38 and before +A0. The four
+    // arguments are group (rbx-16), context (rsi), camera (r14), pass (ebp).
+    if(!PatchTreeCall(0x16CC1B,0x16CC33,reinterpret_cast<void*>(&ComputeTreeLeaves),
+                      {0x48,0x8D,0x4B,0xF0,0x48,0x8B,0xD6,0x4D,0x8B,0xC6,0x44,0x8B,0xCD}))return "16CC1B";
+    auto** const grass=reinterpret_cast<void**>(image+0x178CED0);
+    if(!edf::Readable(grass,sizeof(void*)) ||
+       !edf::PatchVtableSlot(grass,image+0x167620,reinterpret_cast<void*>(&CollectGrass)))return "grass block slot";
+    return nullptr;
+}
+
+bool InstallSceneCall(unsigned site,unsigned stock,void* hook) noexcept {
+    bool changed=false;
+    return edf::Readable(image+site,5) && image[site]==0xE8 &&
+           edf::RedirectCall(image+site,image+stock,hook,changed) && changed;
+}
+
+const char* InstallSceneViews() noexcept {
+    if(!scenedraw::ViewsInstalled())return "ProcessView/WorldCommand";
+    if(const char* failure=InstallTreePasses())return failure;
+    if(!NativeCodeMatches(0x11B41F0,0x11B43CC,0xDBD1115950D74CD6ull) ||
+       !NativeCodeMatches(0x11B51F0,0x11B5409,0xCBC0BD0EC566A7B3ull))return "view command layout";
+    if(!InstallSceneCall(0x1198656,0x11B6AA0,reinterpret_cast<void*>(&RecordMainView)))return "record view";
+    if(!InstallSceneCall(0x11B6DDA,0x11B41F0,reinterpret_cast<void*>(&QueueMainView)))return "queue view";
+    if(!InstallSceneCall(0x11B5ABD,0x11B51F0,reinterpret_cast<void*>(&ReadQueuedView)))return "read view";
+    if(!scenedraw::AddViewEdge(&SceneViewEdge))return "view edges";
+    scenedraw::SkipFn empty=nullptr;
+    if(!scenedraw::onSkip.compare_exchange_strong(empty,&SkipMainPrepass))return "command callback";
+    return nullptr;
+}
+
+// The latent-query optimization has its own lifetime. Even a redirect which
+// wrote successfully but failed to restore protection must leave mode 0 active.
+template<class Redirect> unsigned InstallSceneOcclusion(const Redirect& redirect) noexcept {
+    const bool query=InstallOcclusionQueryFastPath();
+    const bool cameras=InstallUmbraLatentQueries(redirect);
+    const bool billboard=InstallBillboardPass0Dedup();
+    const char* const failure=!query ? "query" : !cameras ? "camera properties" :
+                              !billboard ? "billboard draw" : InstallSceneViews();
+    if(failure)Log("SceneOcclusion disabled: %s",failure);
+    else {
+        sceneReady.store(true,std::memory_order_release);
+        Log("SceneOcclusion ready");
+    }
+    return query+cameras+billboard+(failure==nullptr);
+}
+
+// ---- Shared stock hknpWorld reader + body property map inline reader (0xDAC200, 0xDAC070, 0xDAB360, 0xE3E770) ----
+constexpr unsigned kStockReaderVtable=0x18BC9C0;
+constexpr unsigned kPhysicsSystemGlobal=0x20B2958,kTeamRelationGlobal=0x20B2978;
+constexpr unsigned kBulletAddBodySlot=0x179E128,kBulletAddBodyFn=0x232AA0,kBulletAddBodyEnd=0x232E72;
+constexpr unsigned kBulletAddBodyBase=0x109DA0,kBulletBarrierCheck=0x22E800,kBulletDistThresh=0x17659F8;
+constexpr unsigned kRtDynamicCastFn=0x12DA7AA;
+constexpr unsigned kRttiSceneObj=0x2006450,kRttiGameObj=0x2006400,kRttiHumanBase=0x2016A98;
+constexpr unsigned kClingContactFn=0x6DAC10,kClingContactEnd=0x6DAE4E;
+constexpr unsigned kClingGetManifold=0xDD2480,kClingNormal=0x11BADB0,kClingPoint=0x11BADF0,kClingDiscard=0xD6A2F0;
+
+using StockValidFn=int(__fastcall*)(const void*,std::uint32_t);
+using StockHasPropFn=bool(__fastcall*)(const void*,std::uint32_t,std::uint16_t);
+using StockGetPropFn=const void*(__fastcall*)(const void*,std::uint32_t,std::uint16_t,std::size_t);
+using RtDynamicCastFn=void*(__cdecl*)(void*,std::int32_t,void*,void*,std::int32_t);
+
+// Live lookup into hknpWorld's hkPointerMap (0xE3E770) with a thread-local slot-offset hint.
+// Never caches the value pointer itself: hknpWorld can replace a property buffer pointer in-place
+// inside `elem` when body properties grow while (reader, elem, numElems, hashMod) stay unchanged.
+inline const unsigned char* LookupPropLive(const unsigned char* reader,std::uint16_t key,std::size_t& hintOff) noexcept {
+    const auto* const elem=edf::At<const unsigned char*>(reader,0xB8);
+    const int hashMod=edf::At<int>(reader,0xC4);
+    if(hashMod<=0 || !elem)return nullptr;
+    const std::uint32_t mod=static_cast<std::uint32_t>(hashMod);
+    const std::size_t off=hintOff;
+    if((off>>4)<=mod && edf::At<std::uint16_t>(elem,off)==key)
+        return edf::At<const unsigned char*>(elem,off+8u);
+    const std::uint32_t h=static_cast<std::uint32_t>(key)*0x9E3779B1u;
+    std::uint32_t slot=_byteswap_ulong(h)&mod;
+    for(;;) {
+        const std::size_t curOff=static_cast<std::size_t>(slot)*16u;
+        const std::uint16_t cur=edf::At<std::uint16_t>(elem,curOff);
+        if(cur==0xFFFFu)return nullptr;
+        if(cur==key){hintOff=curOff;return edf::At<const unsigned char*>(elem,curOff+8u);}
+        slot=(slot+1u)&mod;
+    }
+}
+
+struct ThreadPropHints {
+    std::size_t off0=0,off2=0,off5=0,off9=0,off8000=0,off8001=0,offOther=0;
+    const unsigned char* Get(const unsigned char* reader,std::uint16_t key) noexcept {
+        switch(key) {
+        case 0: return LookupPropLive(reader,key,off0);
+        case 2: return LookupPropLive(reader,key,off2);
+        case 5: return LookupPropLive(reader,key,off5);
+        case 9: return LookupPropLive(reader,key,off9);
+        case 0x8000: return LookupPropLive(reader,key,off8000);
+        case 0x8001: return LookupPropLive(reader,key,off8001);
+        default: return LookupPropLive(reader,key,offOther);
+        }
+    }
+};
+thread_local ThreadPropHints propHints;
+
+inline bool PropHasBit(const unsigned char* prop,std::uint32_t bodyId) noexcept {
+    if(!prop)return false;
+    const std::uint32_t idx=bodyId&0xFFFFFFu;
+    if(idx>=edf::At<std::uint32_t>(prop,0x18))return false;
+    const auto* const bits=edf::At<const std::uint32_t*>(prop,8);
+    return ((bits[idx>>5]>>(idx&31u))&1u)!=0u;
+}
+inline const void* PropDataAt(const unsigned char* prop,std::uint32_t bodyId,std::size_t elemSize) noexcept {
+    if(!PropHasBit(prop,bodyId))return nullptr;
+    const std::uint32_t idx=bodyId&0xFFFFFFu;
+    return edf::At<const unsigned char*>(prop,0x20)+static_cast<std::size_t>(idx)*elemSize;
+}
+inline bool StockBodyValid(const unsigned char* reader,std::uint32_t bodyId) noexcept {
+    const std::uint32_t idx=bodyId&0xFFFFFFu;
+    if(idx==0xFFFFFFu || idx>=edf::At<std::uint32_t>(reader,0x20))return false;
+    const auto* const bodies=edf::At<const unsigned char*>(reader,0x18);
+    const auto* const b=bodies+static_cast<std::size_t>(idx)*0xB0;
+    return (b[0x54]&3u)!=0u && edf::At<std::uint32_t>(b,0x50)==bodyId;
+}
+inline const unsigned char* StockBodyWrapper(const unsigned char* world,std::uint32_t bodyId) noexcept {
+    const auto* const hknp=edf::At<const unsigned char*>(world,0x58);
+    const auto* const reader=hknp+0x20;
+    if(edf::At<const void*>(reader,0)==image+kStockReaderVtable) {
+        if(!StockBodyValid(reader,bodyId))return nullptr;
+        const auto* const slot=PropDataAt(propHints.Get(reader,0x8001),bodyId,8);
+        return slot ? edf::At<const unsigned char*>(slot,0) : nullptr;
+    }
+    const auto* const vt=edf::At<void* const*>(reader,0);
+    if(!reinterpret_cast<StockValidFn>(vt[0x68/8])(reader,bodyId))return nullptr;
+    const auto* const slot=reinterpret_cast<StockGetPropFn>(vt[0xE8/8])(reader,bodyId,0x8001,8);
+    return slot ? edf::At<const unsigned char*>(slot,0) : nullptr;
+}
+inline bool ReaderHasProp(const unsigned char* reader,std::uint32_t bodyId,std::uint16_t key) noexcept {
+    if(edf::At<const void*>(reader,0)==image+kStockReaderVtable)
+        return PropHasBit(propHints.Get(reader,key),bodyId);
+    return reinterpret_cast<StockHasPropFn>(edf::At<void* const*>(reader,0)[0xE0/8])(reader,bodyId,key);
+}
+inline const void* ReaderGetProp8(const unsigned char* reader,std::uint32_t bodyId,std::uint16_t key) noexcept {
+    if(edf::At<const void*>(reader,0)==image+kStockReaderVtable)
+        return PropDataAt(propHints.Get(reader,key),bodyId,8);
+    return reinterpret_cast<StockGetPropFn>(edf::At<void* const*>(reader,0)[0xE8/8])(reader,bodyId,key,8);
+}
+
+// Lock-free direct-mapped vtable -> dynamic_cast offset cache (1024 slots).
+// State encoding: 0=empty, 1=writing, otherwise published vtable pointer (always >= 0x10000).
+struct VtableCastCache {
+    static constexpr unsigned kSlots=1024,kMask=kSlots-1;
+    struct Entry {
+        std::atomic<std::uintptr_t> vt{0};
+        std::int32_t delta=0;
+        std::uint8_t ok=0;
+    };
+    Entry entries[kSlots]{};
+
+    static unsigned Slot(std::uintptr_t vt) noexcept {
+        return static_cast<unsigned>(((vt>>3)*0x9E3779B97F4A7C15ull)>>54)&kMask;
+    }
+    unsigned char* Cast(void* obj,unsigned srcRtti,unsigned dstRtti) noexcept {
+        if(!obj)return nullptr;
+        const auto vt=edf::At<std::uintptr_t>(obj,0);
+        if(vt>=0x10000u) {
+            Entry& e=entries[Slot(vt)];
+            const std::uintptr_t cur=e.vt.load(std::memory_order_acquire);
+            if(cur==vt)return e.ok ? static_cast<unsigned char*>(obj)+e.delta : nullptr;
+            void* const res=reinterpret_cast<RtDynamicCastFn>(image+kRtDynamicCastFn)(
+                obj,0,image+srcRtti,image+dstRtti,0);
+            if(cur==0) {
+                std::uintptr_t expect=0;
+                if(e.vt.compare_exchange_strong(expect,1u,std::memory_order_acq_rel)) {
+                    if(res) {
+                        const auto diff=reinterpret_cast<std::intptr_t>(res)-reinterpret_cast<std::intptr_t>(obj);
+                        if(diff>=INT32_MIN && diff<=INT32_MAX) {
+                            e.delta=static_cast<std::int32_t>(diff);
+                            e.ok=1;
+                            e.vt.store(vt,std::memory_order_release);
+                        } else {
+                            e.vt.store(0,std::memory_order_release);
+                        }
+                    } else {
+                        e.delta=0;
+                        e.ok=0;
+                        e.vt.store(vt,std::memory_order_release);
+                    }
+                }
+            }
+            return static_cast<unsigned char*>(res);
+        }
+        return static_cast<unsigned char*>(reinterpret_cast<RtDynamicCastFn>(image+kRtDynamicCastFn)(
+            obj,0,image+srcRtti,image+dstRtti,0));
+    }
+};
+VtableCastCache castGameObj,castHumanBase;
+
+bool StockReaderFingerprintsMatch() noexcept {
+    return NativeCodeMatches(0xDAC200,0xDAC234,0x52B86E4E8BFBCCCEull) &&
+           NativeCodeMatches(0xDAC070,0xDAC0DA,0xDC698D936C4A35F6ull) &&
+           NativeCodeMatches(0xDAB360,0xDAB3F9,0xD1E1A4A52F786C96ull) &&
+           NativeCodeMatches(0xE3E770,0xE3E7E1,0x44DF076A08030DF3ull) &&
+           NativeCodeMatches(0x108200,0x108259,0x0C133FEE72185680ull) &&
+           NativeCodeMatches(0x11AD2E0,0x11AD340,0xD69F3A18130C4667ull);
+}
+
+// 9. Bullet_Collector_AddBody fast path (0x232AA0): exact logic with cached RTTI casts, zero-atomic owner fast-reject,
+//    and inlined stock hknpWorld property lookups.
+void __fastcall BulletCollectorAddBodyFast(void* collector,std::uint32_t bodyId) {
+    const auto* const core=edf::At<const unsigned char*>(collector,0x88);
+    const auto* const sys=edf::At<const unsigned char*>(image,kPhysicsSystemGlobal);
+    const auto* const bodyObj=StockBodyWrapper(sys+0x10,bodyId);
+    if(!bodyObj) {
+        reinterpret_cast<void(__fastcall*)(void*,std::uint32_t)>(image+kBulletAddBodyFn)(collector,bodyId);
+        return;
+    }
+    const auto* const w2=edf::At<const unsigned char*>(bodyObj,0x100);
+    const auto* const reader2=edf::At<const unsigned char*>(w2,0x58)+0x20;
+    const std::uint32_t id2=edf::At<std::uint32_t>(bodyObj,0xF0);
+    const auto* const objSlot=ReaderGetProp8(reader2,id2,0);
+    void* const sceneObj=objSlot ? edf::At<void*>(objSlot,0) : nullptr;
+    unsigned char* gameObj=nullptr;
+    if(sceneObj) {
+        gameObj=castGameObj.Cast(sceneObj,kRttiSceneObj,kRttiGameObj);
+        if(!(core[0xAF4]&0x80u)) {
+            if(edf::At<const void*>(core,0x9A8)==sceneObj) {
+                auto* const ctrl=edf::At<unsigned char*>(core,0x9B0);
+                if(ctrl) {
+                    auto* const uses=reinterpret_cast<volatile LONG*>(ctrl+8);
+                    LONG cur=*uses;
+                    while(cur!=0) {
+                        const LONG prev=_InterlockedCompareExchange(uses,cur+1,cur);
+                        if(prev==cur) {
+                            const bool same=edf::At<const void*>(core,0x9A8)==sceneObj;
+                            if(_InterlockedDecrement(uses)==0) {
+                                using Vfn=void(__fastcall*)(void*);
+                                edf::At<Vfn>(edf::At<const void*>(ctrl,0),0)(ctrl);
+                                if(_InterlockedDecrement(reinterpret_cast<volatile LONG*>(ctrl+0xC))==0)
+                                    edf::At<Vfn>(edf::At<const void*>(ctrl,0),8)(ctrl);
+                            }
+                            if(same)return;
+                            break;
+                        }
+                        cur=prev;
+                    }
+                }
+            }
+        }
+        if((edf::At<std::uint32_t>(core,0xAF4)&0x1000u)!=0u && gameObj && gameObj[0x2E8]!=0u)return;
+    }
+    const bool hasProp2=ReaderHasProp(reader2,id2,2);
+    bool skipTeam=false;
+    if(!hasProp2) {
+        const std::uint64_t val=reinterpret_cast<std::uintptr_t>(sceneObj);
+        std::uint64_t h=0xCBF29CE484222325ull;
+        for(unsigned shift=0;shift<64;shift+=8)h=(h^((val>>shift)&0xFFu))*0x100000001B3ull;
+        const std::uint64_t bucket=h&edf::At<std::uint64_t>(core,0x7F0);
+        const auto* const end=edf::At<const unsigned char*>(core,0x7C8);
+        const auto* const vec=edf::At<const unsigned char* const*>(core,0x7D8);
+        const auto* node=vec[bucket*2u+1u];
+        if(node!=end) {
+            const auto* const last=vec[bucket*2u];
+            bool found=false;
+            for(;;) {
+                if(edf::At<const void*>(node,0x10)==sceneObj){found=true;break;}
+                if(node==last)break;
+                node=edf::At<const unsigned char*>(node,8);
+            }
+            if(found) {
+                if(gameObj)return;
+                skipTeam=true;
+            }
+        }
+    }
+    if(!skipTeam && gameObj && (core[0xA27]!=0u || core[0xA28]!=0u)) {
+        const int targetTeam=edf::At<int>(gameObj,0x314);
+        const int bulletTeam=edf::At<int>(core,0xA00);
+        if(targetTeam!=-1 && bulletTeam!=-1) {
+            const auto* const relMgr=edf::At<const unsigned char*>(image,kTeamRelationGlobal);
+            const auto* const rows=edf::At<const unsigned char*>(relMgr,0x38);
+            const auto* const row=edf::At<const int*>(rows,static_cast<std::size_t>(targetTeam)*0x38u+0x18u);
+            if(row[bulletTeam]==1) {
+                if(core[0xA29]!=0u)return;
+                if((edf::At<std::uint32_t>(gameObj,0x380)&0x100000u)==0u)return;
+            }
+        }
+    }
+    if(core[0xA2A]!=0u && gameObj && castHumanBase.Cast(gameObj,kRttiGameObj,kRttiHumanBase)!=nullptr)return;
+    if(edf::At<float>(core,0x788)>edf::At<float>(image,kBulletDistThresh) && ReaderHasProp(reader2,id2,5))return;
+    if(edf::At<int>(core,0xB04)==3 && ReaderHasProp(reader2,id2,9))return;
+    if(hasProp2) {
+        const auto* const p2=ReaderGetProp8(reader2,id2,2);
+        if(p2) {
+            using BarrierFn=bool(__fastcall*)(const void*,int);
+            if(!reinterpret_cast<BarrierFn>(image+kBulletBarrierCheck)(edf::At<const void*>(p2,0),edf::At<int>(core,0xA00)))
+                return;
+        }
+    }
+    reinterpret_cast<void(__fastcall*)(void*,std::uint32_t)>(image+kBulletAddBodyBase)(collector,bodyId);
+}
+
+std::atomic<bool> bulletFastReady{false};
+
+bool InstallBulletCollectorFastPath() noexcept {
+    if(!StockReaderFingerprintsMatch())return false;
+    if(!NativeCodeMatches(kBulletAddBodyFn,kBulletAddBodyEnd,0x98F30590651A01B4ull))return false;
+    auto** const slot=reinterpret_cast<void**>(image+kBulletAddBodySlot);
+    if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBulletAddBodyFn)return false;
+    // jet_hooks.cpp (InstallBulletPass) is the sole owner of vtable slot 0x179E128 and chains
+    // onto BulletCollectorFastPath() instead of stock 0x232AA0 when verified.
+    bulletFastReady.store(true,std::memory_order_release);
+    return true;
+}
+
+// 10. CharacterControl_Cling contact callback (0x6DAC10): deduplicates the double 0x11AD2E0 lookup and inlines
+//     stock hknpWorld property reads inside Havok's serial PostCollide critical path.
+void __fastcall ClingContactFast(unsigned char* ctrl,unsigned char* info,unsigned char* event) noexcept {
+    auto* const p20=edf::At<unsigned char*>(event,0x20);
+    if(p20) {
+        const std::uint16_t old=edf::At<std::uint16_t>(p20,0x3E);
+        const std::uint16_t hi=static_cast<std::uint8_t>((((old>>4)&0xFEu)|6u)<<4);
+        const std::uint16_t updated=static_cast<std::uint16_t>((old&0xFF1Fu)|hi);
+        edf::Put(p20,0x3E,updated);
+    }
+    const auto* const sys=edf::At<const unsigned char*>(image,kPhysicsSystemGlobal);
+    const std::uint32_t otherId=edf::At<std::uint32_t>(event,edf::At<int>(info,0x20)==0 ? 8u : 0xCu);
+    const auto* const bodyObj=StockBodyWrapper(sys+0x10,otherId);
+    if(!bodyObj || bodyObj[0x28]!=0u)return;
+    const std::uint8_t evType=event[0x10];
+    if(evType==0u || (evType>2u && evType!=4u))return;
+
+    alignas(16) unsigned char manifoldBuf[0x80];
+    using ManifoldFn=void*(__fastcall*)(unsigned char*,void*,void*);
+    void* const manifold=reinterpret_cast<ManifoldFn>(image+kClingGetManifold)(event,edf::At<void*>(info,0),manifoldBuf);
+
+    const auto* const w2=edf::At<const unsigned char*>(bodyObj,0x100);
+    const auto* const reader2=edf::At<const unsigned char*>(w2,0x58)+0x20;
+    bool skip=ReaderHasProp(reader2,edf::At<std::uint32_t>(bodyObj,0xF0),0x8000);
+
+    alignas(16) float normal[4];
+    using NormalFn=void(__fastcall*)(float*,unsigned char*,void*);
+    reinterpret_cast<NormalFn>(image+kClingNormal)(normal,info,manifold);
+
+    auto* const filter=ctrl+0xC0;
+    const auto* const fvt=edf::At<void* const*>(filter,0);
+    using FilterOnFn=bool(__fastcall*)(void*);
+    using FilterCheckFn=bool(__fastcall*)(void*,const void*,const float*);
+    if(reinterpret_cast<FilterOnFn>(fvt[0x28/8])(filter) &&
+       !reinterpret_cast<FilterCheckFn>(fvt[0x08/8])(filter,bodyObj,normal))
+        skip=true;
+
+    auto* const cb=edf::At<unsigned char*>(ctrl,0x100);
+    if(cb) {
+        alignas(16) float pt[4];
+        using PointFn=void(__fastcall*)(float*,void*);
+        reinterpret_cast<PointFn>(image+kClingPoint)(pt,manifold);
+        struct alignas(16) CbArg {
+            std::uint32_t bodyId;
+            std::uint32_t pad;
+            unsigned char* event;
+            void* manifold;
+            std::uint64_t pad2;
+            float point[4];
+        };
+        static_assert(offsetof(CbArg,event)==8 && offsetof(CbArg,manifold)==0x10 && offsetof(CbArg,point)==0x20);
+        CbArg arg{};
+        arg.bodyId=edf::At<std::uint32_t>(event,edf::At<int>(info,0x20)==0 ? 8u : 0xCu);
+        arg.event=event;
+        arg.manifold=manifold;
+        std::memcpy(arg.point,pt,sizeof(pt));
+        using CbFn=int(__fastcall*)(void*,const CbArg*);
+        const int res=reinterpret_cast<CbFn>(edf::At<void* const*>(cb,0)[0x20/8])(cb,&arg);
+        if(res==1)return;
+        if(res==2) {
+            auto* const m20=edf::At<unsigned char*>(event,0x20);
+            if(m20) {
+                const auto addr=static_cast<std::uintptr_t>(edf::At<std::uint16_t>(m20,0x28))+
+                                edf::At<std::uintptr_t>(m20,0x20);
+                if(addr)reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(image+kClingDiscard)(addr);
+            }
+            return;
+        }
+    }
+    if(!skip) {
+        const __m128 cur=_mm_loadu_ps(reinterpret_cast<const float*>(ctrl+0x90));
+        const __m128 sum=_mm_add_ps(cur,_mm_load_ps(normal));
+        const __m128 keepW=_mm_load_ss(reinterpret_cast<const float*>(ctrl+0x9C));
+        __m128 out=_mm_shuffle_ps(sum,sum,0x93);
+        out=_mm_move_ss(out,keepW);
+        out=_mm_shuffle_ps(out,out,0x39);
+        _mm_storeu_ps(reinterpret_cast<float*>(ctrl+0x90),out);
+        ctrl[0x73]=1;
+    }
+}
+
+bool InstallClingContactFastPath() noexcept {
+    if(!StockReaderFingerprintsMatch())return false;
+    if(!NativeCodeMatches(kClingContactFn,kClingContactEnd,0x74E3E20511FAC3BAull))return false;
+    constexpr unsigned char kPrologue[5]{0x40,0x53,0x55,0x56,0x57};
+    auto* const site=image+kClingContactFn;
+    if(!edf::Readable(site,sizeof(kPrologue)) || std::memcmp(site,kPrologue,sizeof(kPrologue))!=0)return false;
+    auto* const thunk=edf::AllocateNearThunk(site,reinterpret_cast<void*>(&ClingContactFast));
+    if(!thunk)return false;
+    const auto delta=reinterpret_cast<std::intptr_t>(thunk)-reinterpret_cast<std::intptr_t>(site+5);
+    if(delta<INT32_MIN || delta>INT32_MAX){VirtualFree(thunk,0,MEM_RELEASE);return false;}
+    unsigned char jmp[5]{0xE9,0,0,0,0};
+    const auto rel=static_cast<std::int32_t>(delta);
+    std::memcpy(jmp+1,&rel,4);
+    if(!edf::PatchCode(site,kPrologue,jmp,sizeof(jmp))){VirtualFree(thunk,0,MEM_RELEASE);return false;}
+    return true;
+}
+}
+
+bool UmbraLatentQueriesActive() noexcept {
+    return umbraLatentInstalled.load(std::memory_order_acquire);
+}
+
+BulletAddBodyFn BulletCollectorFastPath() noexcept {
+    return bulletFastReady.load(std::memory_order_acquire) ? &BulletCollectorAddBodyFast : nullptr;
 }
 
 unsigned InstallNativeBodyMath() noexcept {
@@ -750,7 +1414,9 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallEmptyBodySignalGate();
     installed+=InstallEarlyProxyBodyPrefetch();
     installed+=InstallLockConeFastPath();
-    installed+=InstallOcclusionQueryFastPath();
+    installed+=InstallSceneOcclusion(RedirectCamera);
+    installed+=InstallBulletCollectorFastPath();
+    installed+=InstallClingContactFastPath();
     return installed;
 }
 }

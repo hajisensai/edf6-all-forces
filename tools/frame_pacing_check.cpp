@@ -26,9 +26,9 @@ void Expect(bool ok,const char* what,u64 a=0,u64 b=0) {
     std::printf("FAIL %s (%llu, %llu)\n",what,static_cast<unsigned long long>(a),static_cast<unsigned long long>(b));
 }
 void SurfaceMeasurement() {
-    for(unsigned flags=0;flags<512;++flags) {
-        const bool allow=MeasurementSurface(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64,flags&128,flags&256);
-        Expect(allow==(flags==159),"only explicit offline native 4K measurement",flags);
+    for(unsigned flags=0;flags<256;++flags) {
+        const bool allow=MeasurementSurface(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64,flags&128);
+        Expect(allow==(flags==95),"only explicit offline flip 4K measurement",flags);
     }
     constexpr TrialExtent desktop{1920,1080},other{1280,720},full=kMeasureExtent;
     for(auto s:{desktop,full})for(unsigned mode=0;mode<5;++mode)
@@ -41,6 +41,20 @@ void SurfaceMeasurement() {
     Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0,true,true),"foreign sample pattern");
     Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,false,true),"visible window");
     Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,true,false),"not an offline launch");
+    // Observe the physical 16:9 content, both possible visible regions
+    // and their *different* physical origins. Only rendering uses 0,0.
+    constexpr TrialExtent wide=kWideClient,bar{512,0};
+    for(unsigned cropped=0;cropped<2;++cropped)for(unsigned mask=0;mask<512;++mask) {
+        const auto visible=cropped ? desktop : wide;
+        const auto offset=cropped ? bar : TrialExtent{};
+        const bool allowed=MeasurementWindow(wide,mask&1 ? visible : other,mask&2 ? desktop : wide,
+            mask&4 ? 2 : 0,mask&8 ? 8 : 4,mask&16 ? 0xffffffffu : 0,(mask&32)!=0,(mask&64)!=0,
+            mask&128 ? wide : desktop,mask&256 ? offset : TrialExtent{256,0});
+        Expect(allowed==(mask==511),"hidden wide client requires a coherent original layout",mask,cropped);
+    }
+    Expect(!MeasurementWindow(wide,desktop,desktop,2,8,0xffffffffu,true,true,wide,{}),"missing side bars");
+    Expect(!MeasurementWindow(wide,wide,desktop,2,8,0xffffffffu,true,true,wide,bar),"raw viewport with offset");
+    Expect(!MeasurementWindow(wide,wide,wide,2,8,0xffffffffu,true,true,wide,{}),"unverified native crop");
     for(unsigned mask=0;mask<256;++mask) {
         const bool ok=MeasurementResult(mask&1 ? full : desktop,mask&2 ? full : desktop,mask&4 ? 8 : 1,
             mask&8 ? full : desktop,mask&16 ? full : desktop,mask&32 ? 1 : 8,mask&64,mask&128);
@@ -202,8 +216,8 @@ void ForeignWaits() {
 int main() {
     // Normal users, unrelated diagnostic modes and different presentation
     // paths never enter the isolated 4x/8x experiment.
-    for(int count=-2;count<18;++count)for(unsigned flags=0;flags<16;++flags) {
-        const bool on=MeasurementMsaa(count,(flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0);
+    for(int count=-2;count<18;++count)for(unsigned flags=0;flags<8;++flags) {
+        const bool on=MeasurementMsaa(count,(flags&1)!=0,(flags&2)!=0,(flags&4)!=0);
         Expect(on==((count==4 || count==8) && flags==3),"MSAA test admission");
     }
     DeviceParams original{},copy{};
@@ -244,11 +258,36 @@ int main() {
         Expect(policy.Submit(4)==(i%8==0),"bounded draw submission",i);
         Expect(policy.Submit(5),"shared call always submits occlusion queries",i);
     }
+    WorldFlushPolicy latentPolicy{0,true};
+    for(unsigned i=0;i<16;++i) {
+        Expect(!latentPolicy.Submit(5),"latent queries skip mid-view command 5 flush",i);
+        Expect(latentPolicy.Submit(4)==(i%8==0),"latent policy preserves bounded draw submission",i);
+    }
     for(unsigned i=0;i<32;++i)if(i!=0 && i!=1 && i!=4)
         Expect(policy.Submit(i),"unknown and non-draw commands submit immediately",i);
     Expect(policy.Submit(~0u),"foreign or nested command outside scope");
     policy={};
     Expect(policy.Submit(4),"first draw of a fresh view submits");
+    const auto checkInterval=[](bool latent,unsigned every,unsigned expected) {
+        WorldFlushPolicy view{0,latent,every};
+        Expect(!view.Submit(0),"command 0 batches",latent,every);
+        Expect(!view.Submit(1),"command 1 batches",latent,every);
+        Expect(view.Submit(2),"command 2 submits",latent,every);
+        Expect(view.Submit(5)==!latent,"only synchronous queries submit",latent,every);
+        unsigned submitted=0;
+        for(unsigned i=0;i<100;++i) {
+            const bool flush=view.Submit(4);
+            if(i==0)Expect(flush,"first draw submits at every interval",latent,every);
+            if(flush)++submitted;
+        }
+        Expect(submitted==expected,"submissions per 100 draw batches",latent,every);
+    };
+    checkInterval(true,8,13);
+    checkInterval(true,32,4);
+    checkInterval(true,0,1);
+    checkInterval(false,8,13);
+    checkInterval(false,32,13);
+    checkInterval(false,0,13);
     if(failures){std::printf("frame pacing: %d of %d checks failed\n",failures,checks);return 1;}
     std::printf("frame pacing: %d checks ok\n",checks);
     return 0;

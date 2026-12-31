@@ -180,7 +180,7 @@ EDF.dll TimeDateStamp 0x678CCB46，RVA。置信度：H 读代码确认，M 推�
   | RIM-162 ESSM | bullet_mediummissile01 | 0.912 | 0.33 / 0.57 | 3.66 / 0.254 / — |
   | Hydra 70 | bullet_rocket | 1.331 | 0.15 / 0.59 | 约 1.4（带 M151 战斗部；Mk 66 发动机 1.06）/ 0.07 / — |
   | Mk 82 | bullet_icbm01 | 1.776 | 0.21 / 0.51 | 2.22 / 0.273 / 约 0.38 |
-  | 沙扎比护盾导弹 | bullet_missile | 2.0 | 不变 | 原样（2.1 m） |
+  | 沙扎比护盾导弹 | bullet_missile | 1.219 | 0.12 / 0.38 | 虚构武器，代码取 1.28 m（2.0 时是 2.1 m） |
 
 - 自制模型：没有走。插件已证实能读的只有 `Mods/OBJECT` 的载具模型（`animation_model`）；弹体模型走 `AmmoModel` / `resource` 的读取路径，`Mods/WEAPON/*.rab` 或指向 `Mods/OBJECT` 的弹体模型都没在游戏里验证过，离线证明不了，所以不发。
 - 未实测：`bullet_rpg` 和 `bullet_mediummissile01` 原版没有武器用（材质 `snd_Common_Basic` 有原版弹体在用，贴图齐全），在游戏里的样子没看过；`MissileBullet01` 的尾焰 / 尾烟是否随 `AmmoSize` 缩放（AIM-120 / ESSM 从 2.0 降到 0.912）没确认。

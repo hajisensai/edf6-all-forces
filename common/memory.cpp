@@ -131,11 +131,19 @@ struct PageCache {
     ULONGLONG traceTick,priorTick,thirdTick;
     void Rotate(ULONGLONG now) noexcept {
         if(traceTick==now)return;
-        // At 20 fps one render can be 50 ms after the previous one.
-        // Keep only the addresses longer, never access flags or data.
-        third=!renderHistory && now-thirdTick<=80u ? older : 0;
-        older=now-priorTick<=(renderHistory ? 256u : 48u) ? previous : 0;
-        previous=now-traceTick<=(renderHistory ? 128u : 32u) ? count : 0;
+        if(count==0) {
+            // An idle OS tick (or back-to-back BeginPrediction before any new
+            // demand asks) must not push an empty slice and evict real history.
+            traceTick=now;
+            return;
+        }
+        // Heavy battles (Steel Tide / stress) span 35-100 ms per frame. Retaining
+        // candidate page *addresses* (never access flags or permissions, which are
+        // always queried fresh on the current tick) keeps background prefetch and
+        // batching active instead of dropping to 1-page syscalls below 31 FPS.
+        third=!renderHistory && now-thirdTick<=768u ? older : 0;
+        older=now-priorTick<=512u ? previous : 0;
+        previous=now-traceTick<=256u ? count : 0;
         thirdTick=priorTick;priorTick=traceTick;traceTick=now;
         cursor=count=0;
         writing=(writing+1)&3u;
@@ -352,7 +360,7 @@ void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
         ++cache->prefetched.dropped;
     }
     cache->Rotate(now);
-    if(q.scheduled==now || cache->Available()<512 || cache->cursor+128>cache->Available())return;
+    if(q.scheduled==now || cache->Available()<256 || cache->cursor+128>cache->Available())return;
     // Contiguous copies instead of a random walk through the live
     // page cache on the calling thread. No pointer into TLS leaves the thread.
     const unsigned first=(std::min)(cache->cursor,cache->previous);
@@ -467,8 +475,11 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     // Poll only on the slow path. If the worker has already answered,
     // recheck the range against those replies before asking the OS.
     if(cache->window)PumpPredictions(cache,now);
+    // Rotate before probing trail.After so the very first miss of a new OS tick
+    // still matches last tick's traversal instead of falling through to cursor[0].
+    cache->Rotate(now);
     unsigned remaining=0;
-    const auto* follow=cache->window && cache->Available()>=256 && cache->traceTick==now ?
+    const auto* follow=cache->Available()>=256 && cache->traceTick==now ?
         cache->trail.After(first,cache->recent,cache->writing,cache->previous,cache->older,cache->third,remaining) : nullptr;
     PSAPI_WORKING_SET_EX_INFORMATION ask[kPrefetchPages];
     int asked=0;
@@ -486,12 +497,14 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     }
     if(!asked)return true;
     const int required=asked;
+    const bool workerBusy=cache->window && cache->window->state.load(std::memory_order_relaxed)!=StepPrefetch::kIdle;
     if(follow) {
-        // Ask the OS once for the required pages and a short suffix of
-        // this same traversal. Never renew old access flags. Speculative
-        // replies cannot displace an entry already checked this tick.
-        const unsigned stop=(std::min)(remaining,24u);
-        for(unsigned i=0;i<stop && asked<required+12;++i) {
+        // Ask the OS once for the required pages and a suffix of this same
+        // traversal. Never renew old access flags. Speculative replies cannot
+        // displace an entry already checked this tick.
+        const int maxFollow=workerBusy ? (std::min)(kPrefetchPages,required+24) : kPrefetchPages;
+        const unsigned stop=(std::min)(remaining,96u);
+        for(unsigned i=0;i<stop && asked<maxFollow;++i) {
             const auto candidate=follow[i];
             if((candidate>=first && candidate<=last) || cache->Current(candidate,now))continue;
             ask[asked++]={reinterpret_cast<void*>(candidate),{}};
@@ -499,9 +512,9 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     }
     if(asked==required && cache->Available()>=256 && cache->cursor<cache->Available()) {
         // The background query already has a copy of the trace. Ask
-        // only a short prefix while it is in flight, always including
+        // a moderate prefix while it is in flight, always including
         // every required page. Outside that interval use the full batch.
-        const int maxAsk=cache->window && cache->window->state.load(std::memory_order_relaxed)!=StepPrefetch::kIdle ? kMaxPages : kPrefetchPages;
+        const int maxAsk=workerBusy ? 24 : kPrefetchPages;
         const unsigned stop=(std::min)(cache->Available(),cache->cursor+128);
         while(cache->cursor<stop && asked<maxAsk) {
             const auto candidate=cache->Candidate(cache->cursor++);

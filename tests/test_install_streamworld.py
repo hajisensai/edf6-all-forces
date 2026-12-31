@@ -58,6 +58,54 @@ def quiet(_):
     pass
 
 
+class PreStream(unittest.TestCase):
+    name = 'NW_DANTI01'
+    rel = 'MAP/NW_DANTI01.MAC'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.mods = Path(temp.name) / 'Mods'
+        self.live = self.mods / self.rel
+        self.live.parent.mkdir(parents=True)
+        self.live.write_bytes(b'extended')
+        self.old = self.mods / sw._backup(self.name, self.rel)
+        self.old.parent.mkdir(parents=True)
+        self.maps = SimpleNamespace(read={'NW_DANTI01.MAC': b'effective'}.get,
+                                    read_stock={'NW_DANTI01.MAC': b'stock'}.get)
+
+    def source(self, owner=None):
+        if owner is not None:
+            before = None if owner == sw.OWNER else sha256(b'original')
+            row = dict(owner=owner, before=before, after=sha256(b'extended'))
+            (self.mods / sw._record(self.name)).write_text(json.dumps({'files': {self.rel: row}}), encoding='utf8')
+        prior = sw.receipt_files(self.mods, self.name)
+        return sw.pre_stream(self.maps, self.mods, self.name, 'MAC', prior)
+
+    def test_no_receipt_reads_effective_map(self):
+        self.assertEqual(self.source(), (b'effective', False))
+
+    def test_stream_owned_reads_stock_despite_installed_file(self):
+        self.assertEqual(self.source(sw.OWNER), (b'stock', True))
+
+    def test_backup_precedes_installed_file(self):
+        self.old.write_bytes(b'original')
+        self.assertEqual(self.source('bigmap'), (b'original', False))
+
+    def test_changed_backup_is_rejected_even_if_installed_file_matches(self):
+        self.old.write_bytes(b'changed')
+        self.live.write_bytes(b'original')
+        with self.assertRaisesRegex(ValueError, '^NW_DANTI01: original MAC checksum mismatch$'):
+            self.source('bigmap')
+
+    def test_no_backup_requires_original_installed_file(self):
+        self.live.write_bytes(b'original')
+        self.assertEqual(self.source('bigmap'), (b'original', False))
+        self.live.write_bytes(b'extended')
+        with self.assertRaisesRegex(ValueError, '^NW_DANTI01: original MAC checksum mismatch$'):
+            self.source('bigmap')
+
+
 class Overlay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

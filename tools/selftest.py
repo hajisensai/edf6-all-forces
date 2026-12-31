@@ -109,10 +109,11 @@ def hud_src() -> str:
     return '\n'.join(src(p) for p in hud_parts())
 
 
-def registry(table: str) -> list[tuple[str, str, str, str]]:
+def registry(table: str) -> list[tuple[str, str, str, str, str]]:
     """The module registry's pass `table` (src/module_table.h kInstalls, kResets, kTicks, kVehicleSteps;
-    docs/notes/module-registry.md): its entries in run order, each (phase, module, what it runs, flags). The load, the mission's
-    start, the frame tick and each vehicle's input run these (plugin.cpp, mission.cpp, crew.cpp list no feature)."""
+    docs/notes/module-registry.md): its entries in run order, each (phase, module, what it runs, flags, vehicle classes); the
+    last two are the vehicle steps' columns, '' in the other tables. The load, the mission's start, the
+    frame tick and each vehicle's input run these (plugin.cpp, mission.cpp, crew.cpp list no feature)."""
     text = srcscan.code(src('src/module_table.h'))
     start = text.index(f' {table}[]={{')
     body = text[text.index('\n', start):text.index('\n};', start)]
@@ -129,13 +130,19 @@ def registry(table: str) -> list[tuple[str, str, str, str]]:
         m = re.match(r'\{(?:IP|RP|TP|VP)::(k\w+),Id::(k\w+),(.*)\},?\s*$', chunk.strip(), re.S)
         if not m:
             continue
-        run, flags = m.group(3), ''
-        f = re.search(r',(kNone|kOff)$', run)
-        if f:
-            run, flags = run[:f.start()], f.group(1)
-        entries.append((m.group(1), m.group(2), run, flags))
+        run, flags, classes = m.group(3), '', ''
+        if table == 'kVehicleSteps':
+            columns = [run[a:b].strip() for a, b in srcscan._split(run, 0, len(run))]
+            assert len(columns) == 3 and columns[1] in ('kNone', *vehicle_flags()), f'{table}: unrecognized columns {run}'
+            run, flags, classes = columns
+        entries.append((m.group(1), m.group(2), run, flags, classes))
     assert entries, f'src/module_table.h {table}: no entries read'
     return entries
+
+
+def vehicle_flags() -> dict[str, str]:
+    """The named flags of the vehicle steps (src/module_table.h constexpr std::uint8_t), each with what it is made of."""
+    return {name: value for name, value in re.findall(r'constexpr std::uint8_t (kO\w+)=([\w|]+);', srcscan.code(src('src/module_table.h')))}
 
 
 @functools.lru_cache(maxsize=None)
@@ -152,7 +159,7 @@ def registry_index(table: str, fn: str) -> int:
     """The run-order index of the first entry of `table` that runs `fn` (by name, directly, or through a wrapper the
     entry names: module_table.h's tick wrappers, crew.cpp's frame:: steps); -1: none."""
     word = re.compile(rf'(?<![\w:]){re.escape(fn)}\b')
-    for i, (_, _, run, _) in enumerate(registry(table)):
+    for i, (_, _, run, _, _) in enumerate(registry(table)):
         if word.search(run):
             return i
         for name in re.findall(r'&(?:frame::)?(\w+)', run):
@@ -189,10 +196,13 @@ def before_stock_input(fn: str) -> bool:
     return vehicle_phase(fn) in ('kBeforeGears', 'kBeforeStockInput')
 
 
-def runs_when_disabled(fn: str) -> bool:
-    """Every vehicle step of `fn` runs with the plugin off too (ini Enabled=0: the entry's kOff flag)."""
+def runs_when_disabled(fn: str, classes: str = 'kAllCls') -> bool:
+    """Every vehicle step of `fn` runs with the plugin off too (ini Enabled=0: a flag of the entry made of
+    kRunsWhenDisabled, which is what RunVehicle asks), for the vehicle classes `classes`."""
+    assert srcscan.has(src('src/modules.cpp'), 'if(!(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;')
+    off = {name for name, value in vehicle_flags().items() if 'kRunsWhenDisabled' in value.split('|')}
     steps = [e for e in registry('kVehicleSteps') if re.search(rf'(?<![\w:]){re.escape(fn)}\b', e[2])]
-    return bool(steps) and all(e[3] == 'kOff' for e in steps)
+    return bool(steps) and all(e[3] in off and e[4] == classes for e in steps)
 
 
 # ---------------------------------------------------------------- the code
@@ -207,12 +217,25 @@ def in_team_field(rel: str, text: str, at: int) -> bool:
     return start >= 0 and start < at < text.find('\n}\n', start)
 
 
+def raw_team_writes(text: str) -> list[tuple[int, str]]:
+    """The Put<T>(object, offset, value) calls in srcscan.code(text) whose object or offset is kTeam: (where, the call).
+    kTeam in the value is another object's team read."""
+    code, mask, found = srcscan.code(text), srcscan.masked(text), []
+    for m in re.finditer(r'\bPut\s*<[^>;]*>\s*\(', mask):
+        depth, end = 1, m.end()
+        while depth and end < len(mask):
+            depth += {'(': 1, ')': -1}.get(mask[end], 0)
+            end += 1
+        if any(re.search(r'\bkTeam\b', mask[a:b]) for a, b in srcscan._split(mask, m.end(), end - 1)[:2]):
+            found.append((m.start(), code[m.start():end]))
+    return found
+
+
 @test
 def team_changes_go_through_set_team() -> None:
     """No plugin writes an object's team (+0x314, kTeam) itself: the game's team manager finds the object's set by
     it, and a raw write leaves the object in its old team's set after it is freed (the crash at the next
     mission's start, seats.h SetObjectTeam). Every change goes through SetObjectTeam (the game's SetTeam)."""
-    raw = re.compile(r'Put\s*<[^>]*>\s*\([^;]*\bkTeam\s*[,)]')
     found = []
     for top in ('src', 'autoturret', 'common'):
         for folder, _, files in os.walk(os.path.join(ROOT, top)):
@@ -220,12 +243,16 @@ def team_changes_go_through_set_team() -> None:
                 if name.endswith(('.cpp', '.h', '.inc')):
                     rel = os.path.relpath(os.path.join(folder, name), ROOT).replace(os.sep, '/')
                     text = src(rel)
-                    found += [f'{rel}: {m.group(0)}' for m in raw.finditer(text) if not in_team_field(rel, text, m.start())]
+                    if 'kTeam' in text:
+                        found += [f'{rel}: {call}' for at, call in raw_team_writes(text)
+                                  if not in_team_field(rel, srcscan.code(text), at)]
     assert not found, 'raw team writes (use SetObjectTeam):\n' + '\n'.join(found)
     for write in ('Put<std::int32_t>(v,kTeam,own);',
                   'Put<int>(const_cast<void*>(ref.obj),edf::kTeam,team);',
                   'Put<int>(object+kTeam,0,team);'):
-        assert raw.search(write), f'the pattern no longer sees a raw write: {write}'
+        assert raw_team_writes(write), f'the pattern no longer sees a raw write: {write}'
+    # a damage record's team, read off the one who hits (src/melee_damage.h)
+    assert not raw_team_writes('Put<std::int32_t>(gdi,0x24,At<std::int32_t>(owner,kTeam));')
 
 
 @test
@@ -1523,7 +1550,7 @@ def supports_on_map_rows_are_placeholders() -> None:
                     record_room=lambda game_root: (cw.SAVE_WEAPONS, None)), \
             patched(cw.custom_request_assets, build=lambda r, read: {
                 rel: b'custom' for rel in cw._custom_files(cw.custom_request_names.weapon_id(r.token), r)}), \
-            patched(pw, build=lambda game_root, stock: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
+            patched(pw, build=lambda game_root, stock, *, stock_digest=None: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
             patched(zw, build_sgo=lambda w, template, sub=None: f'sgo {w.id}'.encode(),
                     text_row=lambda template, w, lang: dsgo.Node([w.id, 'zw', dsgo.Node([])])):
         def check_rows(ids: list[str], at: dict[str, int]) -> None:
@@ -1698,7 +1725,7 @@ def store_looks() -> None:
     the game the stock weapon of the holder they hang beside). With the game: each model measures as STORE_MODELS says on
     Root.cpk (and _look refuses one that does not); each store SGO jet_guns writes fires its look's model at its size,
     preloads exactly that model, keeps the template's contact sphere and every other value of the build without the look;
-    the Sazabi's shield missile (its look the template's) is that build byte for byte."""
+    the Sazabi's shield missile the same."""
     import make_stock_stores as mss
     looks = {kind: s.weapon.look for kind, s in vc.STORES.items() if not isinstance(s.weapon, vc.Shell)}   # a gun round flies its template's
     every = [*looks.values(), vc.SAZABI_MISSILE.weapon.look]
@@ -1733,10 +1760,11 @@ def store_looks() -> None:
     built = vc.jet_guns(game)
     with patched(vc, _look=lambda *_: None):
         plain, plain_sazabi = vc.jet_guns(game), vc.sazabi_weapons(game)
-    assert vc.sazabi_weapons(game)[vc.SAZABI_MISSILE_FILE] == plain_sazabi[vc.SAZABI_MISSILE_FILE], 'the Sazabi missile changed'
+    built[vc.SAZABI_MISSILE_FILE] = vc.sazabi_weapons(game)[vc.SAZABI_MISSILE_FILE]
+    plain[vc.SAZABI_MISSILE_FILE] = plain_sazabi[vc.SAZABI_MISSILE_FILE]
     shape = ('AmmoModel', 'AmmoSize', 'AmmoHitSizeAdjust', 'resource')
-    for name in vc.STORE_FILES:
-        look = looks[kind(name)]
+    for name in (*vc.STORE_FILES, vc.SAZABI_MISSILE_FILE):
+        look = vc.SAZABI_MISSILE.weapon.look if name == vc.SAZABI_MISSILE_FILE else looks[kind(name)]
         got, was = (dsgo.to_py(dsgo.parse(files[name]).root) for files in (built, plain))
         assert list(got) == list(was) and all(got[k] == was[k] for k in got if k not in shape), name
         child_models = []
@@ -2176,7 +2204,7 @@ def emc_copies_agree() -> None:
     assert before_stock_input('EmcInput') and not before_stock_input('EmcFrame'), \
         'src/module_table.h kVehicleSteps: EmcInput before the stock input, EmcFrame after'
     # The plugin off mid-charge: the frame and the tick still run (the charge let go, a gone EMC's loop stopped).
-    assert runs_when_disabled('EmcFrame') and runs_when_disabled('EmcTick'), 'EmcFrame / EmcTick run with the plugin off'
+    assert runs_when_disabled('EmcFrame', 'kCls510') and runs_when_disabled('EmcTick'), 'EmcFrame / EmcTick run with the plugin off'
     assert 'Cfg().enabled && Cfg().emcBeam' in emc, 'emc.cpp Ready: off with the plugin'
     # The HUD's EMC line is the EMC's own vehicle's (its position), as the Proteus readout is.
     assert 'float pos[3]; };' in src('src/emc.h').split('struct EmcCue', 1)[1].split('\n', 1)[0]
@@ -4334,7 +4362,7 @@ def proteus_wired() -> None:
         assert rva.upper().replace('0X', '0x') in doc or rva in doc, f'docs/re/proteus-re.md does not mention {rva}'
     assert resets('ResetProteus') and installs('InstallProteus')
     frame = crew.split('void __fastcall InputHook', 1)[1]
-    assert runs_when_disabled('ProteusFrame'), 'the Proteus step must run with the plugin off'
+    assert runs_when_disabled('ProteusFrame', 'kClsProteus'), 'the Proteus step must run with the plugin off'
     assert 0 <= registry_index('kVehicleSteps', 'ProteusFrame') < registry_index('kVehicleSteps', 'SeatSwitchFrame'), \
         'the seats it closes are closed before the seat switch asks'
     step = code.split('void Frame(unsigned char* v)', 1)[1].split('\n}', 1)[0]
@@ -5212,9 +5240,9 @@ def ini_sections_match_windows() -> None:
 # ---------------------------------------------------------------- interrupted runs
 
 
-def _mods_only_maps(mmu):  # make_map_underlay
-    """make_map_underlay.Maps of a stand-in game with no Chunk02.cpk: Mods/MAP alone, no stock maps."""
-    class ModsOnly(mmu.Maps):
+def _mods_only_maps(module, name: str = 'Maps'):
+    """make_map_underlay.Maps (or rootcpk.MapOverlay) of a stand-in game with no Chunk02.cpk: Mods/MAP alone, no stock maps."""
+    class ModsOnly(getattr(module, name)):
         def __init__(self, root: str) -> None:
             self.root = root
             self.mods = os.path.join(root, 'Mods', 'MAP')
@@ -5915,6 +5943,7 @@ def pack_install_upgrade_uninstall() -> None:
             # maps to read; their ledger install / release and the texture pool run for real
             mmu = importlib.import_module('make_map_underlay')
             enter(patched(mmu, Maps=_mods_only_maps(mmu)))
+            enter(patched(rootcpk, MapOverlay=_mods_only_maps(rootcpk, 'MapOverlay')))   # the routes' (tools/nav_geometry.py)
             enter(patched(importlib.import_module('make_destruct_data'), plan=lambda game: ([], [])))
             # two real places and their packs of objects, through every step over Mods/MAP and out again
             places = RealPlaces(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='edf6vc-places-'))), stack)
@@ -7310,7 +7339,10 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp', 'close_combat.cpp']), f'a new key reader: make it give way to the map ({readers})'
+    fist = srcscan.function(src('src/close_combat.cpp'), 'Key')
+    assert re.match(r'\{\s*if\(MapHoldsKeys\(\)\)return false;', fist) and src('src/close_combat.cpp').count('edf::AsyncKey(') == fist.count('edf::AsyncKey(') == 1, \
+        "the walkers' melee key gives way to the map"
     vent = srcscan.function(src('src/wind_runtime.cpp'), 'HearOne')
     assert srcscan.has(vent, 'const int key=wind::CanopyKey(Cfg().windCanopyKey,armed,offline,pilot,cockpit);')
     assert srcscan.has(vent, 'm.canopy.Update(i==0 && VentPressed(key),[]() noexcept {return !MapHoldsKeys() && !GamePaused();})')
@@ -7895,8 +7927,10 @@ def npc_ai_asks_less() -> None:
     assert srcscan.has(navh, 'bool GroundNavigateDeferred(const npc::navigation::State& state) noexcept;')
     prompt = body(crew, 'void __fastcall PromptHook(void* functor,void* object) {')
     assert 'const auto vtable=At<const void*>(object,0);' in prompt and 'ClassOfVtable(vtable)<0' in prompt
-    assert 'ClassOf(object)' not in prompt and prompt.count('IsJet(object)') == 2 and         prompt.count('body506 && IsJet(object)') == 1 and prompt.count('body506 && ((IsJet(object)') == 1,         'the ride prompt: IsJet asked of a 506 alone'
-    assert prompt.count('IsSub(object)') == 1 and '|| IsSub(object))))return;' in prompt, 'the ride prompt: IsSub asked of a 506 alone'
+    assert 'ClassOf(object)' not in prompt and prompt.count('IsJet(object)') == 1 and \
+        'const bool jet=body506 && IsJet(object);' in prompt and 'const bool allowed=jet && PlayerJetBoardable(object);' in prompt, 'the ride prompt: IsJet asked of a 506 alone'
+    assert prompt.count('IsSub(object)') == 1 and \
+        'if(ClassOfVtable(vtable)<0 || (jet && !allowed) || (body506 && IsSub(object)))return;' in prompt, 'the ride prompt: IsSub asked of a 506 alone'
     assert srcscan.has(memh, 'void PrefetchReadableSpans(const ReadSpan* spans,int n) noexcept;')
     assert srcscan.has(mem, 'void PrefetchReadableSpans(const ReadSpan* spans,int n) noexcept {') and 'class PrefetchBatch' in mem
     for test in ('npc_core_check', 'common_host_check'):
@@ -8219,8 +8253,11 @@ def air_chase_wired() -> None:
     assert srcscan.has(heli, 'f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); });') and heli.count('held())return;') >= 3
     assert srcscan.has(src('src/ground.cpp'), 'if(HoldFire(p.self,object))return;')
     hook = src('src/damagestats.cpp').split('std::uintptr_t __fastcall DamageHook(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const Before b=Read(obj);' in hook and 'if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a))' in hook
-    assert '\n        }\n        NoteWasted(obj,a,b);' in hook, 'feedback must run outside the statistics/kill block'
+    # Read before stock and again after it: a lethal call can take the enemy's lock points before it returns.
+    before, _, after = hook.partition('damageNext(obj,gdi,r8,r9)')
+    assert 'b=Read(obj);' in before and 'const bool observe=b.ok && (!b.dead || on)' in before
+    assert 'after=observe ? Read(obj)' in after and 'if(after.ok && ' in after
+    assert '\n        NoteWasted(obj,a,b);' in after, 'feedback must run outside the statistics/kill block'
     assert hook.count('HitTag(a,tag)') == 1 and '!b.dead && a.dead && VehiclerLogisticsWanted()' in hook
     assert resets('ResetWastedFire')
     cm = src('CMakeLists.txt')
@@ -9591,7 +9628,6 @@ def weapon_table_fits_the_save() -> None:
     """stack refuses, before building anything, a table its rows would take past the weapon records the game keeps
     (0x800 natively, the plugin's relocation src/weapon_records_logic.h kSlots: the game writes past them for every row
     beyond); a table exactly full is fine. The installer's bound is the plugin's."""
-    import types
     import ported_weapons as pw
     with open(os.path.join(ROOT, 'src', 'weapon_records_logic.h'), encoding='utf-8') as f:
         slots = re.search(r'constexpr std::uint32_t kSlots=(0x[0-9A-Fa-f]+);', f.read())
@@ -9600,10 +9636,10 @@ def weapon_table_fits_the_save() -> None:
     ours = len(cw.plan_rows([]).appended)
     full = [f'OTHER{i}' for i in range(cw.SAVE_WEAPONS - ours + 1)]
 
-    def built(*_a: object) -> None:
+    def built(*_a: object, **_k: object) -> None:
         raise AssertionError('stack built the weapons before refusing the table')
 
-    with patched(cw, load_shared=lambda game_root: types.SimpleNamespace(ids=full)), patched(pw, build=built):
+    with patched(cw, base=lambda game_root, rel: b'', row_ids=lambda table: full), patched(pw, build=built):
         try:
             cw.stack('nowhere')
         except SystemExit as e:
@@ -9726,13 +9762,13 @@ def edf5_weapons_stack_real() -> None:
     # A weapon this machine cannot build (its game missing): the same rows, a placeholder for it.
     real_build = pw.build
 
-    def edf6_only(game_root: str, stock):  # noqa: ANN001, ANN202
-        built, why = real_build(game_root, stock)
+    def edf6_only(game_root: str, stock, *, stock_digest=None):  # noqa: ANN001, ANN202
+        built, why = real_build(game_root, stock, stock_digest=stock_digest)
         cut = {k for k in built if pw.BY_ID[k].source != 'edf6'}
         return {k: v for k, v in built.items() if k not in cut}, {**why, **{k: 'Unavailable: test' for k in cut}}
 
-    def refused(game_root: str, stock):  # noqa: ANN001, ANN202
-        built, why = edf6_only(game_root, stock)
+    def refused(game_root: str, stock, *, stock_digest=None):  # noqa: ANN001, ANN202
+        built, why = edf6_only(game_root, stock, stock_digest=stock_digest)
         return built, {k: v.replace('Unavailable', 'Unsupported') for k, v in why.items()}
 
     with _stock_only_mods(), patched(pw, build=edf6_only):
@@ -12395,8 +12431,12 @@ def edf41_outfits_install() -> None:
     import zipfile
     from pathlib import Path
     from unittest.mock import patch
+    # A package without the model pack: the machine's own models (the build VM names them) are not this case's.
+    # Models without the vehicles made with the same DLL are refused (tools/build_release.py pack_assets): the second half.
+    bare = {k: v for k, v in os.environ.items() if k not in ('EDF6VC_MODELS', 'EDF6VC_VEHICLES')}
     with tempfile.TemporaryDirectory() as root, patch.object(build_release, 'ROOT', root), \
-            patch.object(build_release, 'WORK', root), patch.object(build_release.wt_sound, 'out_names', return_value=[]):
+            patch.object(build_release, 'WORK', root), patch.object(build_release.wt_sound, 'out_names', return_value=[]), \
+            patch.dict(os.environ, bare, clear=True):
         member = 'edf41port/outfits/fixture/example.sgo'
         asset = Path(root) / member
         asset.parent.mkdir(parents=True)
@@ -12404,6 +12444,13 @@ def edf41_outfits_install() -> None:
         build_release.pack_assets()
         with zipfile.ZipFile(Path(root) / 'installer-assets.zip') as archive:
             assert archive.read(member) == b'outfit'
+        os.environ['EDF6VC_MODELS'] = root
+        try:
+            build_release.pack_assets()
+        except ValueError as e:
+            assert 'EDF6VC_VEHICLES' in str(e), e
+        else:
+            raise AssertionError('models were packed without their vehicles')
     plugin, mission = src('src/plugin.cpp'), src('src/mission.cpp')
     assert installs('InstallOutfit41') and srcscan.has(mission, 'Outfit41SessionPreload(sessionOrig,')
 

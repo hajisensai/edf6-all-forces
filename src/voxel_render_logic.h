@@ -3,6 +3,7 @@
 // vertex / index buffer swapped under the game's draw and put back. Header only.
 #pragma once
 #include "voxel_render.h"
+#include "render_coverage.h"
 #include <d3d11.h>
 #include <algorithm>
 #include <atomic>
@@ -339,7 +340,10 @@ public:
         if(r.vertices!=boundVertices_ || r.stride!=boundStride_)context_->IASetVertexBuffers(0,1,&r.vertices,&r.stride,&none);
         if(r.indices!=boundIndices_)context_->IASetIndexBuffer(r.indices,DXGI_FORMAT_R32_UINT,0);
         boundVertices_=r.vertices;boundStride_=r.stride;boundIndices_=r.indices;
+        // This is an independently generated voxel range, not a repeated
+        // invocation of the original draw instruction in the game image.
         context_->DrawIndexedInstanced(r.indexCount,instances,r.firstIndex,r.baseVertex,0);
+        coverage::Count(coverage::Channel::voxel_range,coverage::Op::DrawIndexedInstanced,coverage::Path::Extra11);
     }
     ~InputSwap() {
         context_->IASetVertexBuffers(0,1,&vertices_,&stride_,&offset_);

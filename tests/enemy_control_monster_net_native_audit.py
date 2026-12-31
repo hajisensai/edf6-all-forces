@@ -493,7 +493,8 @@ if source.is_file():
     check('if(!authority)returnnullptr;' in invoke[:capture_at]
           and 'ActualResources(l,s->family,descriptor)' in invoke[:capture_at],
           'guest autonomous emission is suppressed and host resources are checked before capture')
-    check(re.search(r'\bresult=InvokeOriginalNativeUnitFactory\([^;]+\);if\(!result\)returnnullptr;', invoke) is not None,
+    check(re.search(r'\bresult=InvokeOriginalNativeUnitFactory\([^;]+\);if\(!result\)__leave;', invoke) is not None
+          and invoke.count('__finally') == 1 and 'returnresult;' in invoke[invoke.find('__finally'):],
           'only a nonnull saved original factory return can reach the accepted event queue')
     check('s->lost=true' in invoke[create_at:queue_at]
           and '++s->count;++s->next;' in invoke[queue_at:],
@@ -610,7 +611,8 @@ if source.is_file():
     check('!NativeProjectileJournalEmpty(s->projectile)' in apply[:copied]
           and 's->faulted' in apply[:copied],
           'retained helper work or a previous emission fault blocks native copy and factory retry')
-    check('if(!WithNativeProjectileSampleInPlace(s->projectile,l,descriptor,s->muzzle,event.sample,Create,&unit)){s->faulted=true;returnResult::failed;}' in apply[:committed],
+    check('if(!WithNativeProjectileSampleInPlace(s->projectile,l,descriptor,s->muzzle,event.sample,Create,&unit)){s->faulted=true;__leave;}' in apply[:committed]
+          and 'Resultresult=Result::failed;' in apply[:copied] and 'returnresult;' in apply[apply.find('__finally'):],
           'helper cleanup failure faults the lease and cannot publish a receipt for an already-created projectile')
     check(0 <= apply.find('if(event.serial<=s->applied)') < copied
           and 'r.serial==event.serial&&r.hash==hash' in apply[:copied],

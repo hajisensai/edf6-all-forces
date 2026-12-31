@@ -28,10 +28,14 @@
 // device init 0x111B420 (its only caller 0x11A33DF) the plugin sets ini MaxFrameLatency (default 0: not set) on the device
 // (renderer 0x2136FF0 +0x80, the ID3D11Device the init QIs at 0x111B63C). The device is made once; the swap chain it
 // rebuilds (0x111B220) keeps the device's setting.
+#include "render_transfer11.h"
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 #include "native_material.h"
+#include "native_body_math.h"
 #include "native_bone_update.h"
+#include "scene_draw/measure.h"
+#include "scene_draw/view_events.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -41,12 +45,9 @@
 #include "thread_cpu.h"
 #include "memory.h"
 #include "edf/patch.h"
-#include "frame_material_redirect.h"
-#include <iterator>
 #include "edf/step_prefetch.h"
 #include <dxgi.h>
 #include <d3d11.h>
-#include <d3d12.h>
 #include <wrl/client.h>
 #include <atomic>
 #include <cstring>
@@ -122,15 +123,20 @@ constexpr unsigned char kProcessCall[]={0x48,0x8B,0x54,0x24,0x30,0x48,0x8B,0x4C,
 constexpr unsigned kCommands[]={0x11E21B8,0x11E2247,0x11E3B42,0x11E3E1C,0x11E3FD1,
                                 0x11E410C,0x11E41F5,0x11E42E6,0x11E42E6,0x11E4270};
 struct WorldView {
+    void* camera;
     void* commander;
     unsigned command;
     pacing::WorldFlushPolicy policy;
     unsigned requests,submits,queries;
 };
+// Every verified view consumes its recorded scene mode. Only activeView
+// opts in to batching and the other optional pacing work at render time.
+thread_local WorldView* verifiedView=nullptr;
 thread_local WorldView* activeView=nullptr;
 std::atomic<bool> batchReady{false};
 namespace trialsurface {
 std::atomic<bool> wantViewport{false};
+std::atomic<unsigned> windowEdge{};
 void Viewport(ID3D11DeviceContext*,const void*) noexcept;
 }
 std::atomic<std::uint64_t> flushViews{},flushRequests{},flushSubmits{},flushQueries{};
@@ -142,34 +148,40 @@ void ApplyMaterial(unsigned char* ctx,unsigned char* effect,std::uint64_t techni
     else reinterpret_cast<material::MaterialFn>(image+material::kMaterials)(ctx,effect,technique,pass);
 }
 constexpr unsigned materialSites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
-std::atomic<const unsigned char*> materialTargets[std::size(materialSites)]{};
 unsigned InstallMaterials() noexcept {
     if(!material::Matches(image))return 0;
     unsigned n=0;
-    for(unsigned i=0;i<std::size(materialSites);++i) {
-        const auto site=materialSites[i];
+    for(const auto site:materialSites) {
         bool changed=false;
         if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed) {
-            materialTargets[i].store(pacing::MaterialThunk(image+site),std::memory_order_release);
             ++n;
         }
     }
     return n;
 }
 void ProcessView(void* camera,void* commander) {
-    WorldView view{commander,~0u,{},0,0,0};
+    const auto& cfg=Cfg();
+    WorldView view{camera,commander,~0u,{0,UmbraLatentQueriesActive(),static_cast<unsigned>(cfg.worldFlushEvery)},0,0,0};
+    auto* const outer=verifiedView;
     auto* const previous=activeView;
-    activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
-    const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;
+    const bool installed=scenedraw::ViewsInstalled();
+    verifiedView=installed ? &view : nullptr;
+    activeView=cfg.enabled && cfg.frameRateCap ? verifiedView : nullptr;
+    const auto cycles=!previous && activeView && cfg.debug && cfg.perfCombat ? threadcpu::Cycles() : 0;
     const auto start=cycles ? perfprobe::work::Now() : 0;
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
     const bool palettes=(activeView || previous) && BeginPaletteView();
+    scenedraw::NoteView(true);
+    if(installed)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),true);
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
+        scenedraw::NoteView(false);
+        if(installed)scenedraw::NoteViewEdge(camera,static_cast<unsigned char*>(commander),false);
         if(palettes)EndPaletteView(Cfg().debug && (Cfg().perfCombat || Cfg().perfProbe));
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
+        verifiedView=outer;
     }
     if(cycles) {
         const auto ticks=perfprobe::work::Now()-start;
@@ -186,26 +198,34 @@ void ProcessView(void* camera,void* commander) {
         flushQueries.fetch_add(view.queries,std::memory_order_relaxed);
     }
 }
-void WorldCommand(void* commander,unsigned command) {
-    auto* const view=activeView;
+void WorldCommand(unsigned char* commander,unsigned command) {
+    auto* const view=verifiedView;
     const auto before=view ? view->command : ~0u;
     if(view)view->command=view->commander==commander ? command : ~0u;
+    scenedraw::NoteBarrier(command);
+    if(view && view->commander==commander && scenedraw::SkipCommand(commander,command)) {
+        view->command=before;
+        return;
+    }
     __try {
         reinterpret_cast<void(*)(void*,unsigned)>(image+kCommander)(commander,command);
+        if(view && view->commander==commander && command==3)scenedraw::NoteCollected(view->camera,commander);
     } __finally {
         if(view)view->command=before;
     }
 }
 void WorldFlush(ID3D11DeviceContext* context) noexcept {
     if(auto* const view=activeView) {
-        if(view->command==4 && trialsurface::wantViewport.load(std::memory_order_acquire))
+        // Without the depth prepass command 4 never runs, so command 1 must take the one-time viewport check.
+        if((view->command==4 || view->command==1) && (trialsurface::wantViewport.load(std::memory_order_acquire) ||
+                                                      trialsurface::windowEdge.load(std::memory_order_acquire)))
             trialsurface::Viewport(context,view->commander);
         ++view->requests;
         if(!view->policy.Submit(view->command))return;
         ++view->submits;
         if(view->command==5)++view->queries;
     }
-    context->Flush();
+    crew::coverage::Host11(crew::coverage::HostStage::world,context).Flush();
 }
 bool InstallWorldFlush() noexcept {
     if(!tickWaitInstalled || EdfVrInstalled() || !edf::Matches(image,kProcessSite-10,kProcessCall,sizeof(kProcessCall)) ||
@@ -324,8 +344,7 @@ bool MsaaSession() noexcept {
 }
 int TestMsaa() noexcept {
     const auto& c=Cfg();
-    if(c.nativePresent12)return 0;
-    if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12))return 0;
+    if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip))return 0;
     if(!MsaaSession() || EdfVrInstalled() ||
        !edf::Matches(image,0x7006BE,kMsaaDefaultSig,sizeof(kMsaaDefaultSig)) ||
        !edf::Matches(image,0x11A33C7,kMsaaParamSig,sizeof(kMsaaParamSig)) ||
@@ -376,7 +395,12 @@ bool DeviceInitHook(void* renderer,void* params) {
 }
 }  // namespace
 
+bool MeasurementSurfaceActive() noexcept { return trialsurface::active.load(std::memory_order_acquire); }
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
+bool scenedraw::ViewsInstalled() noexcept { return batchReady.load(std::memory_order_acquire); }
+ID3D11Device* scenedraw::ViewDevice() noexcept {
+    return edf::At<ID3D11Device*>(image+kRenderer,kRendererDevice);
+}
 bool RenderFencesPassed(std::uint64_t& count) noexcept {
     count=fencesPassed.load(std::memory_order_acquire);
     return fenceCounted.load(std::memory_order_acquire);
@@ -387,20 +411,6 @@ bool WaitRenderFence() noexcept {
     return true;
 }
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
-
-bool FrameMaterialRedirect(unsigned rva) noexcept {
-    if(!image)return false;
-    for(unsigned i=0;i<std::size(materialSites);++i)if(rva==materialSites[i]) {
-        const auto* installed=materialTargets[i].load(std::memory_order_acquire);
-        return pacing::IsMaterialRedirect(image+rva,installed,reinterpret_cast<std::uintptr_t>(&ApplyMaterial),
-            edf::CodeOwner,[](const void* p,unsigned size) noexcept {return edf::Readable(p,size);},
-            [](const void* p) noexcept {
-                MEMORY_BASIC_INFORMATION info{};
-                return VirtualQuery(p,&info,sizeof(info)) && info.State==MEM_COMMIT && info.Protect==PAGE_EXECUTE_READ;
-            });
-    }
-    return false;
-}
 
 WorldFlushStats TakeWorldFlushStats() noexcept {
     return {flushViews.exchange(0),flushRequests.exchange(0),flushSubmits.exchange(0),flushQueries.exchange(0)};

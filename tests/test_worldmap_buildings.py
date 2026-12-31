@@ -926,7 +926,7 @@ class PackCollision(unittest.TestCase):
 
 
 class Storeys(unittest.TestCase):
-    """A building's broken model is one piece a storey (pylib/building_hk.py pieces; docs/streamworld-buildings.md)."""
+    """A building's broken model is one piece a storey (pylib/building_hk.py pieces; docs/notes/streamworld-buildings.md)."""
 
     @staticmethod
     def shapes() -> list:

@@ -62,6 +62,30 @@ class ClusterCheck(unittest.TestCase):
         self.assertEqual(result["lights"], 441)
         self.assertTrue(review(log(*BOTH).replace("changed=0/0/0", "changed=512/48/7"))["verified"])
 
+    def test_generation_reset_uses_only_its_own_install_and_proof(self):
+        first = log(*BOTH)
+        empty = log(*EMPTY[1:]).replace("generation=3","generation=6")
+        result = review(first+"STREAMWORLD map B: current\n"+empty)
+        self.assertFalse(result["verified"])  # previous work outside an explicit map
+        text = "STREAMWORLD map A: first\n"+first+"STREAMWORLD map B: next\n"+empty
+        result = review(text)
+        self.assertTrue(result["verified"], result)
+        self.assertFalse(result["complete"])
+        self.assertEqual([s["native"] for s in result["scopes"]], [1798,1])
+        self.assertEqual(result["unobserved"], ["populated"])
+        self.assertEqual(result["scopes"][0]["native_profiles"], ["empty","populated"])
+        self.assertEqual(result["scopes"][1]["native_profiles"], ["empty"])
+        for invalid in ("", empty.replace("generation=6","generation=3"),
+                        empty.replace("generation=6","generation=2"),
+                        empty.replace("kind=empty","kind=populated"),
+                        empty.replace("n=1 ", "n=3 "),
+                        "\n".join(empty.splitlines()[3:]), "\n".join(empty.splitlines()[:3]),
+                        empty.replace("native=1 outputs=", "native=2 outputs=")):
+            malformed = review(text.replace(empty,invalid))
+            self.assertFalse(malformed["verified"],invalid)
+            self.assertFalse(malformed["complete"])
+        self.assertFalse(review(text.replace("changed=512/512/512","changed=0/0/0",1))["verified"])
+
     def test_populated_first(self):
         rows = [INSTALL, proof(1, 2048), summary(1, 0, 0, 2048, proofs=(0, 1), status="proof"),
                 publish(1, 2048, 2, 1), summary(2, 0, 1, 2048, 2048, (0, 1)),

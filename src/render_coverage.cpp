@@ -33,7 +33,7 @@ struct Lock {
 };
 enum class Phase {Cold,Ready,Active,Done};
 std::atomic<Phase> phase{Phase::Cold};
-std::atomic<U64> otherThread{};
+std::atomic<U64> otherThread{},otherTransfers{};
 std::atomic<unsigned> foreignWorld{},foreignPresent{};
 thread_local bool rendering=false;
 // A single render writer owns the accumulator. Losing offline eligibility
@@ -185,7 +185,7 @@ bool Prepare() noexcept {
     return true;
 }
 
-void FrameLog(unsigned index,const Frame<>& frame,U64 foreign) noexcept {
+void FrameLog(unsigned index,const Frame<>& frame,U64 foreign,U64 foreignHost) noexcept {
     char text[780]{};
     std::size_t pos=0;
     unsigned part=0,rows=0;
@@ -203,8 +203,25 @@ void FrameLog(unsigned index,const Frame<>& frame,U64 foreign) noexcept {
         ++rows;
     });
     send();
-    Log("RCOV frame id=%u worlds=%u calls=%llu rows=%u parts=%u untrusted=%llu other=%llu spill=%llu conflict=%llu",
-        index,frame.worlds,frame.calls,rows,part,frame.untrusted,foreign,frame.overflow,frame.conflict);
+    unsigned hostRows=0,hostParts=0;
+    auto sendHost=[&]() {
+        if(!pos)return;
+        text[pos]=0;
+        Log("RCOV host11 frame=%u part=%u data=%s",index,++hostParts,text);
+        pos=0;
+    };
+    if(frame.transfers)for(unsigned i=0;i<kHostStages;++i)for(unsigned j=0;j<kHostOps;++j) {
+        if(!frame.host[i][j])continue;
+        if(pos+32>=sizeof(text))sendHost();
+        const int n=std::snprintf(text+pos,sizeof(text)-pos,"%u.%u.%llu,",i,j,frame.host[i][j]);
+        if(n>0 && std::size_t(n)<sizeof(text)-pos)pos+=std::size_t(n);
+        ++hostRows;
+    }
+    sendHost();
+    Log("RCOV frame id=%u worlds=%u calls=%llu rows=%u parts=%u untrusted=%llu other=%llu spill=%llu conflict=%llu "
+        "transfers=%llu hostRows=%u hostParts=%u failedSync=%llu otherHost=%llu",
+        index,frame.worlds,frame.calls,rows,part,frame.untrusted,foreign,frame.overflow,frame.conflict,
+        frame.transfers,hostRows,hostParts,frame.failedSync,frame.otherHost+foreignHost);
     reported=index;
 }
 void End(const char* why) noexcept {
@@ -217,6 +234,12 @@ void End(const char* why) noexcept {
     }
 }
 } // namespace
+
+void TerrainDraw(ID3D11DeviceContext* context) noexcept {
+    constexpr auto field=logic::Find(0x10F8CE);
+    static_assert(field<logic::kSiteCount && logic::kSites[field].op==Op::DrawIndexed);
+    Raw(field,context);
+}
 
 void Owner(unsigned rva) noexcept {
     Lock lock;
@@ -273,7 +296,7 @@ void MarkWorld(const void* context,bool offline) noexcept {
         if(delayMs && !warmup.Ready(GetTickCount64(),delayMs))return;
         rendering=true;
         phase.store(Phase::Active,std::memory_order_release);
-        Log("RCOV begin version=2 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
+        Log("RCOV begin version=6 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
             requested,logic::kSiteCount,hooks.installed,hooks.owned,hooks.changed,hooks.failed,
             GetCurrentThreadId(),delayMs,warmup.elapsed);
         listening.store(true,std::memory_order_release);
@@ -286,12 +309,17 @@ void Record(unsigned source,Op op,Path path,unsigned count) noexcept {
     if(!rendering){otherThread.fetch_add(count,std::memory_order_relaxed);return;}
     current.Resolved(hooks.installed,source,op,path,count);
 }
+void HostTransfer(const void* receiver,HostStage stage,HostOp op,bool failed) noexcept {
+    if(!rendering){otherTransfers.fetch_add(1,std::memory_order_relaxed);return;}
+    current.Host(receiver,stage,op,failed);
+}
 void Boundary(const void* chain,bool success) noexcept {
     Lock lock;
     if(phase.load()!=Phase::Active || !permitted)return;
     if(!rendering){foreignPresent.fetch_add(1,std::memory_order_relaxed);return;}
     const auto outside=otherThread.exchange(0,std::memory_order_relaxed);
-    current.End(chain,success,[&](unsigned index,const Frame<>& frame){FrameLog(index,frame,outside);});
+    const auto outsideHost=otherTransfers.exchange(0,std::memory_order_relaxed);
+    current.End(chain,success,[&](unsigned index,const Frame<>& frame){FrameLog(index,frame,outside,outsideHost);});
     if(reported==requested)End("complete");
 }
 } // namespace detail

@@ -218,7 +218,9 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
 
 两组都经过原来的 `DeviceInitHook`，各用一份 48 字节的栈上副本，只有 Count 不同。初始化入口、参数布局、标准采样图案、原版上限与交换链存放位置均须匹配。原生 AA 开关和游戏配置不改写。测试程序用现有安装清单临时写入插件 INI，退出后按哈希核对还原。
 
-测试专用的 `PerfMsaa` 默认 0。4 和 8 只在自动驾驶会话标志存在、`Debug=1` 且 `PerfProbe>0` 或 `PerfCombat=1` 之一启用时生效。另要求 `FrameRateFlip=0`、`FrameD3D12=0`，没有 EDF6VR。只测 MSAA 时不改变 DXGI 排队深度。
+测试专用的 `PerfMsaa` 默认 0。4 和 8 只在自动驾驶会话标志存在、`Debug=1` 且 `PerfProbe>0` 或 `PerfCombat=1` 之一启用时生效。另要求 `FrameRateFlip=0` 且没有 EDF6VR。只测 MSAA 时不改变 DXGI 排队深度。
+
+独立的 4K 测量画布（`EDF6_MEASURE_SURFACE=3840x2160x8`）改用 `FrameRateFlip=1`。D3D11 将 8× MSAA 场景颜色解析到单采样翻转链。双缓冲链只检查可访问的 0 号缓冲，`RVIEW output` 应报告 `buffers=1/2`。
 
 ```powershell
 python tools/combined_bench.py build/steel8 --msaa 8

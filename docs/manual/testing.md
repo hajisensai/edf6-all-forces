@@ -166,7 +166,9 @@
 - 启动前拒绝（什么都不启动，直接说原因）：已有 `EDF6.exe` 或 `LaunchGame.exe` 在运行（可能是用户的游戏）、Steam 没在运行、
   Steam 日志（`<Steam>\logs\console_log.txt` 本次会话部分）里有一次没完成的 2291060 启动（停在等人回应的那一步会写出是哪一步，
   要在 Steam 里回应或取消、或重启 Steam：否则晚点回应会再起一个游戏）。
-- 哪个游戏是我们的：父进程是我们这次启动的 `LaunchGame.exe` 的那个 `EDF6.exe`。启动前已拒绝了任何在运行的游戏，所以不会认错。
+- 驱动确认 `EDF6.exe` 由本次 `LaunchGame.exe` 启动后就持有进程句柄，拿不到句柄或进程已退出时不会再发退出命令。
+- 每次安装测试插件都会生成一次性凭据，只有启动环境与 `EDF6Autopilot.run` 匹配时才会静音和挂钩，`drive.py` 会给每条命令（含 `quit`）和按键加上凭据。
+- `drive.py restore` 只还原有测试残留的目录，`Mods` 和 `Mods-AllForces` 都有残留时两处都不动，卸载挂载时若发现用户改过 `ModLoader.ini`，会保留改动并将原件另存为 `ModLoader.ini.before-allforces`（重名加序号）。
 - 失败马上停：游戏或引导程序弹出消息框（框里的文字写进报错）、`EDF6.exe` 没出窗口就退出、引导程序退出却没起游戏、超时。
   失败或中途中断时只收拾我们自己起的进程：先按游戏的正常退出（可关闭标志 + `WM_CLOSE`，只认 EDF.dll `0x678CCB46`），30 s 没退再结束进程。
   用户的游戏从不碰。
@@ -229,3 +231,35 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 - **限制**：只能单机用，联机时拒绝（插件直接生成的对象不会同步到别人的游戏里）。召唤的敌人计入敌方数量，任务里「消灭全部敌人」的条件会等它们被消灭。打开后每关多预载 29 种原版载具 / 敌人，进关稍慢、多占一些内存。原生生成出错的那一项在本次游戏里停用（日志写明），不会反复重试。
 - **日志**：每次召唤写一行 `DEBUGSPAWN`（成功：对象地址、位置、朝向、阵营；失败：原因，例如未预载、联机、`JetPilot=0`、类型检查不通过）；进关时写 `DEBUGSPAWN on: … preloaded`。
 - 离线检查：`debug_spawn_test`（菜单状态机、按键、放置点、目录）、`debug_spawn_ini`（默认关闭、升级后仍关闭、按键不与其它设置冲突）、`debug_spawn_resources`（对照本机 EDF.dll / Root.cpk 核对原生签名和每个 SGO；没装游戏时跳过）、`debug_spawn_launch_guard`（源码守卫：不调用 `JetLaunch` / `HeliLaunch`，有人机只走支援呼叫）。逆向依据见 `docs/notes/debug-spawn.md`。
+
+## D3D11 调用记录
+
+仅供我们自己的测试使用。插件在启动时读取 `EDF6VehicleCrew.ini` 的 `[VehicleCrew]` 下的 `D3DCalls`。修改后需重启。
+
+- `0`（默认）关闭记录。
+- `1` 按线程、方法和调用位置计数。
+- `2` 在计数的同时抽样计时。
+
+**模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 插件把文件写到 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据，`final` 停在 false，这是正常情况。`vptrLost`、`lostThreads`、`lostRows`、`unresolvedFrames`、`lost` 只算本段。`missedSegments` 是整个会话的累计。线程号是计数表号，先后运行的短线程会共用同一个号。
+
+`tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。判定帧耗时或 AI 步耗时的 `stock_ai_step.py`、`bigworld_run.py`、`streamworld_run.py`、`streamworld_props_run.py` 固定关闭。模式 0 也会写进本次运行的 ini，安装的 ini 手动开着记录时不会影响这一局。自己放置 ini 的运行（`--place …=Plugins/EDF6VehicleCrew.ini`）不记录。没有安装 ini 时跳过记录。
+
+游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除插件目录里的源文件。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
+
+**只想保留本地记录时，给 `drive.py run` 加 `--no-calls-upload`，或设置 `EDF6_D3D_CALLS_UPLOAD=0`。** 这个开关不影响记录模式。默认在游戏退出、临时文件还原且收集到记录后，由驱动使用 `EDF6_TESTHUB_AUTH` 或已保存的测试站账号提交。只有开发者账号会提交，测试员账号只保留本地文件。每局按本次提交的分段打包为 `d3d-calls-<匿名号>-<ZIP 内容 SHA-256 前 12 位>.zip`，只含调用记录 JSON，最多 8 MiB。同名附件跳过，补交分段会生成新附件。驱动按 UTC 月份复用自己账号的专用反馈，首次创建时就设为已关闭。每个请求超时 60 秒，不重试。无认证或提交失败时打印一行原因和本地目录，测试返回码不变。提交成功也保留本地文件。
+
+手动补交时指定本局目录或文件，避免重复提交。拉取可省略 `--month` 以获取所有月份，按 ZIP 文件名校验摘要，默认保存到 `tmp/d3d-calls/hub/<匿名号>-<摘要前 12 位>/`，跳过已有附件。拉取和直接生成报表时，同一匿名号的相同分段只保留一份，内容冲突时列出两个来源并报错。损坏的附件跳过并列出，命令返回 1，玩家反馈里的附件不拉。日常 `testhub.py pull` 跳过专用反馈，仍保留同标题的玩家反馈。
+
+```powershell
+python tools/testhub.py calls push tmp/d3d-calls/01dc7a3b5e9f1200
+python tools/testhub.py calls pull --month 2026-12 --out tmp/d3d-calls/hub
+python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
+```
+
+汇总工具不计 0 帧的段（加载途中退出）。`zero` 只在 B 丢过目标函数用到的方法时答「无法判断」，0 帧段里出现的调用仍算有调用。
+
+`tools/perfrun.py`、`tools/combined_bench.py` 和 `tools/combat_bench.py` 默认传 `--calls 0`，可显式改为 1 或 2。结果的 `d3dCalls` 写入启动时请求的模式，记录保存在本次输出目录下的 `d3d-calls/<会话号>/`。`perfrun.py` 的各段共用启动模式，不能用 `--flip` 切换。旧结果缺少该字段时按 0 处理。
+
+## 原生渲染记录
+
+使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。

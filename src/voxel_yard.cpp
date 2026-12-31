@@ -12,8 +12,6 @@
 namespace crew::voxel {
 namespace {
 
-using Clock=std::chrono::steady_clock;
-double Ms() noexcept { return std::chrono::duration<double,std::milli>(Clock::now().time_since_epoch()).count(); }
 constexpr int kMostAnew=3;                      // so many tries in a row and nothing of it ever stood: the building is not one for us
 constexpr double kAskReloaded=2;                // s after it came in: what a block lies on may still be on its way in
 constexpr float kInWall=0.25f;                  // of somebody's half size about his middle: that much of him in a wall that is new is no leaning on it
@@ -375,8 +373,10 @@ Carve Razed(const Yard::Place& p) noexcept {
     return c;
 }
 
-Yard::Yard(Port& port,Screen& screen,World& world,Wire& wire,Post post) :
-    port_(port),screen_(screen),world_(world),wire_(wire),post_(std::move(post)),ledger_(*this) {}
+double SteadyMs() noexcept { return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+Yard::Yard(Port& port,Screen& screen,World& world,Wire& wire,Post post,double (*clock)() noexcept) :
+    port_(port),screen_(screen),world_(world),wire_(wire),post_(std::move(post)),clock_(clock),ledger_(*this) {}
 Yard::~Yard() { End(); }
 
 void Yard::Begin(net::RunKey key,double now) {
@@ -2341,12 +2341,12 @@ bool Yard::Show(House& h,bool* one) {
         Lump& b=it->second;
         if(f->lying) {
             const Pose at=Unpack(h.place.at.pose,f->at.pose);
-            if(!b.body){b.start=at;b.lies=true;}
+            if(!b.body){b.start=at;b.lies=true;b.told=false;b.left=0;}
             else if(!b.body->Lying()) {
                 if(b.stillAt==0)b.stillAt=now_;
                 const Bounds was=BoundsOf(b.body->Shape(),b.body->Now());
                 const float down=b.body->Now().position[1]-at.position[1];
-                b.body->Lie(at);b.heldSaid=false;Harden(b);
+                b.body->Lie(at);b.told=false;b.left=0;b.heldSaid=false;Harden(b);     // the host's last word of that fall is no way for the next
                 const Bounds lies=BoundsOf(b.body->Shape(),b.body->Now()),before=b.layAt;
                 if(b.Left(lies))Loosen(before);
                 if(down>=kUnder)Loosen(was);    // what lies on it where it had stopped lies on nothing now

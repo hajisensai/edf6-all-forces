@@ -120,9 +120,12 @@ struct Bounds { float low[3]{1e30f,1e30f,1e30f},high[3]{-1e30f,-1e30f,-1e30f}; }
 // something failed, refused. `why`: the last thing that failed.
 struct Course { std::uint32_t asked=0,stood=0,again=0,refused=0;std::string why; };
 
+double SteadyMs() noexcept;                      // the machine's steady clock, ms
+
 class Yard final : public net::Env {
 public:
-    Yard(Port& port,Screen& screen,World& world,Wire& wire,Post post);
+    // `clock`: ms, never back; what a tick may take is told by it. The tests give one that goes on by the work done.
+    Yard(Port& port,Screen& screen,World& world,Wire& wire,Post post,double (*clock)() noexcept=&SteadyMs);
     ~Yard() override;
 
     // ---- The mission ----
@@ -292,6 +295,7 @@ private:
     World& world_;
     Wire& wire_;
     Post post_;
+    double (*const clock_)() noexcept;
     net::Ledger ledger_;
     std::map<BuildingKey,Place> places_;
     std::map<BuildingKey,std::unique_ptr<House>> houses_;
@@ -301,6 +305,7 @@ private:
     std::uint32_t device_=0;                    // Screen::Device: all that is drawn is its
     double now_=0;
     std::uint64_t ticks_=0;                     // of this run of the game, not of a mission
+    double Ms() const noexcept { return clock_(); }
     double tick_=0;                             // ms, when this tick began
     std::shared_ptr<const DrawTable> none_=std::make_shared<const DrawTable>();
     double reviewed_=0;                         // ms of this tick spent asking blocks whether they still lie

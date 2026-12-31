@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 namespace {
 int checks=0;
@@ -174,6 +175,31 @@ int main() {
     // 12. Reset clears all state.
     ug::Reset(st);
     Check(st.tracked==nullptr && !st.hasSafe && st.underSince==0 && st.lastRecoverMs==0,"Reset clears state");
+
+    // Blast 1B on streamed terrain: no measured play floor, only the surface above the player.
+    {
+        auto s=BaseSample(&objA,21000);
+        s.pos[0]=-252.5f;s.pos[1]=-24.0f;s.pos[2]=220.8f;
+        s.hasPlayFloor=false;s.hasGroundBelow=false;
+        s.hasSurfaceAbove=true;s.surfaceAboveY=-14.2f;
+        Check(ug::Step(st,s,0.5f).action==ug::Action::none,"1B: start confirmation");
+        s.ms+=500;
+        Check(ug::Step(st,s,0.5f).action==ug::Action::none,"1B: still falling at 500 ms");
+        s.ms+=100;
+        const auto d=ug::Step(st,s,0.5f);
+        Check(d.action==ug::Action::toSurface && Near(d.target[0],s.pos[0]) &&
+              Near(d.target[1],-13.7f) && Near(d.target[2],s.pos[2]),"1B: lift to the streamed surface at 600 ms");
+
+        ug::Reset(st);
+        ug::Step(st,s,0.5f);
+        Check(st.underSince==s.ms,"1B: timer armed before the block is unpublished");
+        s.valid=false;
+        for(unsigned elapsed:{0u,500u,600u,1200u}) {
+            s.ms=21600+elapsed;
+            Check(ug::Step(st,s,0.5f).action==ug::Action::none && st.underSince==0,
+                  "1B: unpublished ground cancels confirmation and cannot trigger recovery");
+        }
+    }
 
     std::printf("underground_recover_test: %d checks passed\n",checks);
     return 0;

@@ -1,5 +1,6 @@
 // The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
+#include "perf_bodies.h"
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
@@ -28,11 +29,17 @@
 #include "edf/step_prefetch.h"
 #include "net_counters.h"
 #include "object_update_mt.h"
+#include "sim_lod.h"
 #include "scene_pool.h"
 #include "havok_mt.h"
+#include "team_wake.h"
+#include "bullet_blocks.h"
 #include "bullet_expand_cull.h"
+#include "bullet_step.h"
 #include "particle_throttle.h"
 #include "perf_hud.h"
+#include "perf_standard.h"
+#include "step_ab.h"
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 
@@ -365,25 +372,7 @@ using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 // Combat-only timing. No graph copy, per-job scan or lock on the fast
 // path. Workers retain values only. The game thread logs after barriers.
 struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
-// BodyToObject property zero, read in the current observation only.
-const unsigned char* CollisionOwner(const unsigned char* world,unsigned index) noexcept {
-    const auto* slots=At<const unsigned char*>(world,0xD8);
-    const auto mask=At<unsigned>(world,0xE4);
-    if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return nullptr;
-    for(unsigned i=0;i<=mask;++i) {
-        const auto* slot=slots+i*16;
-        const auto key=At<unsigned short>(slot,0);
-        if(key==0xFFFFu)return nullptr;
-        if(key)continue;
-        const auto* prop=At<const unsigned char*>(slot,8);
-        if(!prop || index>=At<unsigned>(prop,0x18))return nullptr;
-        const auto* bits=At<const unsigned*>(prop,8);
-        const auto* owners=At<const void* const*>(prop,0x20);
-        if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return nullptr;
-        return static_cast<const unsigned char*>(owners[index]);
-    }
-    return nullptr;
-}
+using perfbodies::CollisionOwner;
 
 #include "havok_primer_watch.inc"
 
@@ -447,6 +436,7 @@ SRWLOCK longLock=SRWLOCK_INIT;
 LONGLONG longThreshold=0;
 unsigned longCount=0;
 std::atomic<unsigned> postedCommands{0},postDispatches{0};
+bool postedCounted=false;
 double cyclesPerMs=0;
 __declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table,const TreeSample* tree=nullptr,
                                        const MotionSeries* motions=nullptr) noexcept {
@@ -786,6 +776,8 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     const auto begin=Qpc();
     const auto cycles=cyclesPerMs>0. ? threadcpu::Cycles() : 0;
     const auto commands=postedCommands.load(std::memory_order_relaxed);
+    long long postBegin=0;
+    const bool postTimed=phase==0 && PostSolveTicks(postBegin);
     const auto dispatches=postDispatches.load(std::memory_order_relaxed);
     const auto build=havokGraphs[phase].build.ticks;
     const auto finish=havokGraphs[phase].finish.ticks;
@@ -801,9 +793,9 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     const auto took=static_cast<double>(end-begin)*tickMs;
     // Log only outliers, after both native graphs finished, on the game
     // thread. QPC brackets match the frame sampler and the worker stamps.
+    const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
+    const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
     if(took>=12.0) {
-        const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
-        const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
         const auto last=cycles ? threadcpu::Cycles() : 0;
         const double cpu=last>cycles ? static_cast<double>(last-cycles)/cyclesPerMs : -1.;
         Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f cpu_ms=%.4f post_dispatches=%u post_commands=%u",
@@ -811,6 +803,12 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
             postDispatches.load(std::memory_order_relaxed)-dispatches,postedCommands.load(std::memory_order_relaxed)-commands);
     }
     if constexpr(phase==0) {
+        long long postEnd=0;
+        const bool measured=PostSolveTicks(postEnd) && postTimed;
+        const double postMs=measured ? static_cast<double>(postEnd-postBegin)*tickMs : -1.;
+        // Dispatch counts event commands, not unique contacts.
+        const long long events=postedCounted ? static_cast<long long>(postedCommands.load(std::memory_order_relaxed)-commands) : -1LL;
+        perfbodies::AfterStep({took,buildMs,finishMs,postMs,begin,events});
         if(primerwatchdata::count)primerwatchdata::Step(context);
     }
 }
@@ -1221,7 +1219,7 @@ void Max(std::atomic<long long>& m,long long v) noexcept {
     while(v>was && !m.compare_exchange_weak(was,v,std::memory_order_relaxed)){}
 }
 
-void CloseFrame(LONGLONG now) noexcept {
+std::uint32_t CloseFrame(LONGLONG now) noexcept {   // the steps the frame took
     const double ms=static_cast<double>(now-cur.begin)*tickMs;
     const SceneStep s=SceneStepNow();
     const std::uint32_t steps=s.scene && s.scene==cur.scene ? s.count-cur.step : 0u;
@@ -1304,6 +1302,7 @@ void CloseFrame(LONGLONG now) noexcept {
             static_cast<double>(e.process-cur.cpu.process)/wall,
             all>0.0 ? static_cast<double>(e.busy-cur.cpu.busy)/all*cores : 0.0,cores);
     }
+    return steps;
 }
 
 void TryPresentHook() noexcept;
@@ -1342,7 +1341,10 @@ void __fastcall InputHook(void* input) {
        primerwatchdata::histories.Expired(Cfg().debug && Cfg().perfCombat,stepfresh::Now()))
         primerwatchdata::Reset();
     perfhud::FrameMarked(now);
-    if(cur.open)CloseFrame(now);
+    BulletBlocksFrame();
+    unsigned stepped=0;
+    if(cur.open)stepped=CloseFrame(now);
+    if(perfstandard::on)perfstandard::Frame(stepped);
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
     cur.startCycles=cycles;
@@ -1359,14 +1361,18 @@ void __fastcall InputHook(void* input) {
     if(split && !presentTried)TryPresentHook();
 }
 void __fastcall UpdateHook(void* system,float dt,std::uint32_t steps) {
+    if(perfstandard::on)perfstandard::UpdateBegin();
     const LONGLONG t=Qpc();
     nextUpdate(system,dt,steps);
     cur.update+=Qpc()-t;
+    if(perfstandard::on)perfstandard::UpdateEnd();
 }
 void __fastcall DrawHook(void* system,std::uint8_t a,std::uint8_t b) {
+    if(perfstandard::on)perfstandard::DrawBegin();
     const LONGLONG t=Qpc();
     nextDraw(system,a,b);
     cur.draw+=Qpc()-t;
+    if(perfstandard::on)perfstandard::DrawEnd();
 }
 void* __fastcall ResolveHook(void* a,void* b,void* c,void* d) {
     const LONGLONG t=Qpc();
@@ -1440,6 +1446,7 @@ void ReportCommands(unsigned frames) noexcept {
 }
 
 void* __fastcall FenceHook(void* a,void* b,void* c,void* d) {
+    if(perfstandard::on)perfstandard::Fence();
     if(!cur.fenceBegin && cur.startCycles) {
         const auto cycles=threadcpu::Cycles();
         if(cycles>cur.startCycles)cur.preFenceCycles=cycles-cur.startCycles;
@@ -1535,6 +1542,7 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
         ringTail.store(tail+1,std::memory_order_release);
     }
     presentInbox.Push(t,done,q.own,q.stepped);
+    if(perfstandard::on)perfstandard::Presented();
     return hr;
 }
 
@@ -1615,7 +1623,14 @@ template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
     long long begin=0,end=0;
     std::memcpy(&begin,p+0x10,sizeof(begin));std::memcpy(&end,p+0x18,sizeof(end));
     perfhud::ScopeEnded(I,end-begin);
-    if constexpr(I<perfhud::kStepScopes)cur.phase[I]+=end-begin;
+    if constexpr(I<perfhud::kStepScopes) {
+        cur.phase[I]+=end-begin;
+        if(perfstandard::on)perfstandard::PhaseEnd(I);
+    }
+    if constexpr(I==perfhud::kAi)stepab::Mark(stepab::Window::ai);
+    if constexpr(I==perfhud::kPre)stepab::Mark(stepab::Window::slot4);
+    if constexpr(I==perfhud::kHavok)stepab::Mark(stepab::Window::physics);
+    if constexpr(I==perfhud::kCamera)stepab::End();
     // These boundaries are active with and without diagnostic logging.
     // No frame or step waits for the speculative OS query.
     if constexpr(I==perfhud::kSafe || I==perfhud::kRender)edf::FinishStepPrefetch();
@@ -1704,6 +1719,7 @@ void Install() noexcept {
                 edf::Matches(image,0xEC1D90,firstBody,sizeof firstBody) &&
                 Chain(kMotionCall,kMotionProcess,reinterpret_cast<void*>(&MotionHook),reinterpret_cast<void**>(&nextMotion));
             const bool iterationProbe=moving && InstallMotionExit();
+            postedCounted=contacts && longThreshold!=0;
             Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d iterations=%d",tasks,contacts,moving,iterationProbe);
         }
         Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
@@ -1730,6 +1746,7 @@ void Install() noexcept {
     }
     Log("HOOK perf split=%d submits=%u/%zu meshes=%u/%zu (PerfProbe=1: the frame's parts, the draw counts)",whole,subs,
         std::size(kSubmitCalls),mesh,std::size(kMeshCalls));
+    if(whole && inputScopes)perfstandard::Start();   // the PERF STD rows: every boundary they count between is in
     bool commands=false;
     if(edf::Matches(image,kCommandReadCall-10,kCommandLoopSig,sizeof(kCommandLoopSig)))
         edf::RedirectCall(image+kCommandReadCall,image+kCommandRead,reinterpret_cast<void*>(&ReadCommand),commands);
@@ -1772,6 +1789,7 @@ Frames TakeFrames() noexcept {
 }
 
 void Report(unsigned frames) noexcept {
+    perfbodies::Report();
     for(unsigned step=0;step<2;++step)for(unsigned late=0;late<2;++late) {
         auto& d=deadlines[step][late];
         if(!d.frames)continue;
@@ -1835,8 +1853,12 @@ void Report(unsigned frames) noexcept {
     ReportWorldTasks(tickMs);
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);
+    simlod::Report(frames);
     ReportScenePool(frames);
+    ReportTeamWake(frames);
+    ReportBulletBlocks(frames);
     ReportBulletExpandCull(frames);
+    ReportBulletStep(frames);
     ReportParticleThrottle(frames);
     for(auto& graphs:havokGraphs)graphs={};
     presentInbox.Drain(presentWindow,latency.get(),presentHz);

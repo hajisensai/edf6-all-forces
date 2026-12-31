@@ -158,6 +158,7 @@ constexpr hudtext::Tx kSlotText[]={
     hudtext::Tx::kbVehiclerLogistics,
     hudtext::Tx::kbCamera,hudtext::Tx::kbCameraFollow,hudtext::Tx::kbCameraOff,hudtext::Tx::kbCameraPip,
     hudtext::Tx::kbCameraPhoto,hudtext::Tx::kbCameraRecord,hudtext::Tx::kbAmmoFuze,hudtext::Tx::kbWindCanopy,
+    hudtext::Tx::kbNixMelee,
 };
 static_assert(sizeof(kSlotText)/sizeof(kSlotText[0])==static_cast<std::size_t>(kb::kSlotCount),"a label for every slot");
 constexpr hudtext::Tx kPageText[kb::kPages]={hudtext::Tx::kbPageGeneral,hudtext::Tx::kbPageCamera,hudtext::Tx::kbPageAir,
@@ -200,6 +201,7 @@ constexpr KeyField kFields[]={
     {L"CameraPhotoKey",&Config::cameraPhotoKey},{L"CameraRecordKey",&Config::cameraRecordKey},
     {L"AmmoFuzeKey",&Config::ammoFuzeKey},
     {L"WindCanopyKey",&Config::windCanopyKey},
+    {L"NixMeleeKey",&Config::nixMeleeKey},
 };
 constexpr int kFieldCount=static_cast<int>(sizeof(kFields)/sizeof(kFields[0]));
 constexpr bool SameName(const wchar_t* a,const wchar_t* b) noexcept {

@@ -8,6 +8,10 @@
 #pragma once
 
 namespace crew {
+// All live completed and pending locks, including the mounted weapons of the player's ride.
+// False if even one list exceeds the caller's budget. Never accept a partial snapshot.
+using LockVisitor=void(*)(const void* object,const void* control) noexcept;
+bool VisitPlayerLocks(const unsigned char* human,LockVisitor visit,unsigned limit) noexcept;
 // Weapon `w`'s lock: 2 locked (`point` its first lock's target's lock point), 1 locking (`progress` 0..1 of its
 // LockonTime, `point` the target), 0 none.
 int WeaponLock(const unsigned char* w,float* point,float* progress) noexcept;

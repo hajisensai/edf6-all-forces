@@ -184,6 +184,8 @@ int main() {
         cc::Sequence attack;
         attack.Advance(true,dt);
         verify(attack.stage==0,"punch starts",static_cast<float>(attack.stage),0);
+        // Later input passes of the same frame take no time: `elapsed` is still 0 then, only Advance tells the start, and once.
+        for(int pass=0;pass<3;++pass)verify(!attack.Advance(false,0) && attack.elapsed==0,"a start is told once",attack.elapsed,0);
         for(int i=0;i<3;++i) {
             const auto& cut=cc::cuts[i];
             const auto ready=cc::Punch(i,0,-0.35f),drive=cc::Punch(i,cut.wind+cut.live,-0.35f);

@@ -560,7 +560,7 @@ struct Footing {
     bool See(float place,float ground) noexcept { held=std::fabs(place-ground)<=1.5f ? held+1 : 0;return held>=60; }
 };
 
-// ---- What a body does, by its flags at +0x54 (docs/gravity-re.md) ----
+// ---- What a body does, by its flags at +0x54 (docs/re/gravity-re.md) ----
 constexpr std::uint32_t kIsStatic=1,kIsDynamic=2,kIsKeyframed=4;
 // A wall stops what the solver moves. A keyframed part (it has the dynamic bit too) goes where it is told, through any wall: how
 // far that one reaches says nothing of the wall.

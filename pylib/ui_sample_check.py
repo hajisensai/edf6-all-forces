@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from render_lifetime import _MAP, _RESET, by_mission
+
 
 _ROWS = re.compile(r'\bUI12 (MS(?: |$)|(?=installed=))(.*)$')
 _NUMBER = re.compile(r'(?:0|[1-9][0-9]{0,19})')
@@ -47,6 +49,12 @@ def _layout(w, h, batch):
 
 
 def review(text: str, mode: str) -> dict:
+    """Each scene must supply its own eight-sample proof and publication."""
+    return by_mission(text, lambda part: _samples(part,mode),
+                      install=r'\bUI12 (?:MS )?installed=', activity=r'\bUI12 MS (?!installed=)')
+
+
+def _samples(text: str, mode: str) -> dict:
     """Read one plugin run. Native counters are cumulative, never additive per line."""
     problems = []
     hooks = set()
@@ -273,14 +281,24 @@ def _mask_group(rows, event, prior):
 
 def review_mask_keys(text: str, mode: str = 'native') -> dict:
     """Audit the mask cache without treating pre-key logs as slot evidence."""
-    rows = [line.split('UI12 ', 1)[1] for line in text.splitlines() if 'UI12 ' in line]
-    available = any(line.startswith('maskKey ') for line in rows)
+    boundary = _MAP if _MAP.search(text) else _RESET
+    available = 'UI12 maskKey ' in text
+    scenes, publications = [], set()
     problems, domains, pending = [], [], []
     event = None
     installed = False
     legacy = fallback = last = reports = 0
     totals = dict(calls=0, proofs=0, submitted=0, reused=0)
-    for index, body in enumerate(rows, 1):
+    for index, line in enumerate(text.splitlines(), 1):
+        if marker := boundary.search(line):
+            if pending or event or (domains and not scenes):
+                problems.append(f'UI12 line {index} mask operation outside its measured map')
+            scenes.append(marker[1] if boundary is _MAP else 'mission')
+            continue
+        if 'UI12 ' not in line:
+            continue
+        body = line.split('UI12 ',1)[1]
+        scene = max(0,len(scenes)-1)
         try:
             if body.startswith(('fallback ', 'stopped ', 'refused fullscreen')):
                 fallback += 1
@@ -321,6 +339,13 @@ def review_mask_keys(text: str, mode: str = 'native') -> dict:
                 old = domains[-1] if domains else None
                 same = old and (generation, domain) == (old['generation'], old['set'])
                 group = _mask_group(pending, event, old if same else None)
+                # A late retirement is a receipt for the old attachment.
+                # It cannot qualify the new scene or open a new generation.
+                if not generation or generation >= 1<<32:
+                    raise ValueError('invalid mask generation')
+                group['scene'] = old['scene'] if same and group['retired'] else scene
+                if old and generation==old['generation'] and group['scene']!=old['scene']:
+                    raise ValueError('reused mask generation across maps')
                 if not same:
                     if not old or generation > old['generation']:
                         if domain or group['first'] != 1 or (old and not old['retired']):
@@ -344,12 +369,21 @@ def review_mask_keys(text: str, mode: str = 'native') -> dict:
                             not group['reused'] <= hits <= n-group['submitted']+group['reused']):
                         raise ValueError('publication does not match material counters')
                     last = n
+                    publications.add(scene)
                     reports += 1
                 pending, event = [], None
         except (KeyError, ValueError) as err:
             if len(problems) < 16:
                 problems.append(f'UI12 record {index} {err}')
+    scopes = []
     if available:
+        for i,name in enumerate(scenes):
+            owned = [d for d in domains if d['scene']==i]
+            valid = bool(owned and (mode=='proof' or i in publications))
+            if not valid:
+                problems.append(f'UI12 {name}[{i}] no confirmed {mode} mask activity')
+            scopes.append(dict(map=name,index=i,observed=valid,
+                               **{k:sum(d[k] for d in owned) for k in totals}))
         if pending or event or not installed or not domains:
             problems.append('incomplete mask evidence')
         for k in totals:
@@ -359,4 +393,4 @@ def review_mask_keys(text: str, mode: str = 'native') -> dict:
     else:
         totals['submitted'] = legacy
     return dict(available=available, legacy=not available, verified=available and not problems,
-                problems=problems, mode=mode, domains=domains, fallback=fallback, **totals)
+                problems=problems, mode=mode, domains=domains, fallback=fallback, scopes=scopes, **totals)

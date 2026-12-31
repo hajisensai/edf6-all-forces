@@ -27,6 +27,7 @@ void ZwVehicleGearTick() noexcept {}   // the Vehicler's V4..V9 gear (zw_vehicle
 void TerrainDestructTick() noexcept {}   // terrain destruction (terrain_destruct.cpp, not linked here)
 void StreamWorldShiftTick() noexcept {}   // the origin shift probe (streamworld_shift.cpp, not linked here)
 void StreamWorldTick() noexcept {}   // the streamed world's blocks (streamworld.cpp, not linked here)
+bool StreamWorldRouteReady(const float*,bool*) noexcept { return true; }   // no streamed ground here: as off a streamed map
 void StreamWorldPropsTick() noexcept {}   // its site props (streamworld_props.cpp, not linked here)
 namespace voxel {void VoxelBuildingsTick() noexcept {}}   // the damaged buildings (voxel_runtime.cpp, not linked here)
 void StreamWorldObjectsTick() noexcept {}   // the map objects probe (streamworld_objects.cpp, not linked here)
@@ -173,6 +174,7 @@ void JetSoundTick(void) noexcept{unexpectedHook();if(!Cfg().enabled)++wingEngine
 void WindTick() noexcept{unexpectedHook();}
 void GunPunchBenchInput(unsigned char*) noexcept{unexpectedHook();}
 void GunPunchBenchTick() noexcept{unexpectedHook();}
+void BenchViewTick() noexcept{unexpectedHook();}
 void JetLeverFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LockSound(unsigned char *) noexcept{unexpectedHook();return;}
 void VehicleSoundAt(unsigned char* v,ULONGLONG) noexcept{unexpectedHook();if(v==testVehicle && !Cfg().enabled)++wingAudioStops;}
@@ -254,7 +256,8 @@ void ResetWalkers() noexcept {}
 void ClearBoardingMotion() noexcept{}
 bool HudReady() noexcept{return true;}
 void UseTextLanguage() noexcept{}   // crew.cpp's SharedFrameTick sets the words' language (hud.cpp, not linked here)
-bool PlayerStockOwnSight(void const *) noexcept{unexpectedHook();return {};}
+int ownSightAsks=0;
+bool PlayerStockOwnSight(void const *) noexcept{unexpectedHook();++ownSightAsks;return {};}
 void StockHudFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void BargaAimFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void PlayAreaTick(void) noexcept{unexpectedHook();return;}
@@ -443,13 +446,18 @@ int main(){
         testFloor=groundsnap::kNoFloor;
         Check(warpCount==0,"past the exit watch the soldier is the game's again");
     }
-    {   // With no line the owned sight stubs (unexpectedHook) must not be called.
+    {   // What the line is to be is settled before the holder's pages are touched: the player's seat asks for his own sight
+        // once a pass, line or none; a stand-in's never.
         Setup();Crew(testVehicle,0);Occupy(0,testHuman);
         unsigned char weapon[0x2000]{},holder[0x100]{};
         unsigned char* holders[]={holder};
         Put<void*>(holder,kHolderWeapon,weapon);
         Put<void*>(testSeats,kSeatWeapons,holders);Put<std::uint64_t>(testSeats,kSeatWeaponCount,1);
+        const int asked=ownSightAsks;
+        unexpectedHook=&NoopGlobalTick;
         AimLines(testVehicle);
+        unexpectedHook=&std::abort;
+        Check(ownSightAsks==asked+1,"the player's own sight is asked for once a pass");
         unsigned char line[0x200]{};
         Put<void*>(line,0,image+kAimLineVtable);Put<int>(line,kAimLineSegments,6);
         Put<void*>(weapon,kWeaponAimLine,line);Occupy(0,testDummy);AimLines(testVehicle);
@@ -688,6 +696,8 @@ int main(){
         Check(trafficCalls==2 && !calls,"active wing input runs the flight pass once without an automatic pilot");
         Check(At<int>(line,kAimLineSegments)==0 && HiddenOf(*FindState(testVehicle),line),"wing input hides an unused line while enabled");
         wingAudioStops=wingSightResets=wingEngineStops=0;
+        // Switched off between two frames, as in the game: the sound step is once a frame (module_table.h kOffOnce).
+        frameClock.Observe(testHuman,testHuman,frameClock.native+1);
         testConfig.enabled=false;
         aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
         Check(wingInputs==4 && trafficCalls==2 && !calls,"disabled wing still forwards exactly one input without flight or pilot updates");

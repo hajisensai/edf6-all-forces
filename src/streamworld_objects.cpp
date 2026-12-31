@@ -113,7 +113,7 @@ constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=1000,k
                     kDrainMs=120000;
 // The down ray ends kRoofClear over the slot's ground point: the ray meets the map's ground pieces (Preload_Fmex,
 // 0x152EA7: layer 0x11) as it does the buildings (Preload_Structure, 0x157BBF: 0xF), so one down to the ground meets
-// that too (docs/streamworld-objects-re.md §5.4).
+// that too (docs/re/streamworld-objects-re.md §5.4).
 constexpr float kRayUp=300.0f,kRoofClear=0.5f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
 // A building's origin need not be under its roof (a courtyard block's or an L's middle is open: the generated buildings,
 // docs/notes/streamworld-buildings.md): the down ray then misses a building that has a roof. So a second ray goes down just

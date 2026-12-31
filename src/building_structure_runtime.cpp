@@ -1,7 +1,7 @@
 // The hooks on the game's placed buildings (Structure, vtable 0x176B818). 0x142E70 handles a hit on an individual body; 0x1267A0 one on
 // the root. A building with voxels is made with every part a body of its own (ApplyPreloadModes) and its hits are the voxels'
 // (voxel_runtime.h OnStructureDamage); one that the voxels do not hold, or no longer, is felled the stock's way as the one body it was
-// (building_split_whole.h). docs/building-collapse-re.md.
+// (building_split_whole.h). docs/re/building-collapse-re.md.
 #include "building_structure_runtime.h"
 #include "building_parts.h"
 #include "building_split_whole.h"

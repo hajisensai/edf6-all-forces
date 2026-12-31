@@ -236,12 +236,33 @@ visual = {
     0x1183260:{0xF7F32,0x70584C,0x705BA6,0x7D89FC,0x801596,0x118D8C2,0x118E995},
     0x11832A0:{0xF7F23,0x1120FA6,0x118D8B5,0x118E988},
 }
-sites=[tuple(int(x,16) for x in row) for row in re.findall(r'\{0x([\dA-F]+),0x([\dA-F]+),0x([\dA-F]+)\}',surface)]
+def site_rows(name):
+    table = re.search(r'\b'+name+r'\[\]=\{([\s\S]*?)\n\};',surface)[1]
+    return [tuple(int(x,16) for x in row)
+            for row in re.findall(r'\{0x([\dA-F]+),0x([\dA-F]+),0x([\dA-F]+)\}',table)]
+
+sites=site_rows('kSites')
 check(len(sites)==21 and len(set(a for a,_,_ in sites))==21, 'complete visual size call set')
 for site,callee,stamp in sites:
     check(site in visual.get(callee,set()) and img[site]==0xe8 and rel_target(site,5)==callee and
           signature(site-8,13)==stamp,f'visual size arguments and target {site:X}')
-for addr,length in ((0x1183310,17),(0x1183260,43),(0x11832A0,17),(0x11997D1,16)):
+# The offset calls are independent of dimensions. Check both the
+# argument setup and the instructions immediately after each getter.
+origins = {
+    0x1183250:{0xF7F3E,0x705858,0x705BB2,0x7D90B7,0x111B37B,0x111BE72,0x111C636,0x111C8B3,0x118D8CE,0x118E9A1},
+    0x1183290:{0xF7F37,0x705851,0x705BAB,0x7D90BE,0x111B373,0x111BE6A,0x111C62F,0x111C8AC,0x118D8C7,0x118E99A},
+}
+offsets=site_rows('kOrigins')
+check(len(offsets)==20 and len({a for a,_,_ in sites+offsets})==41,'unique paired visual origins')
+for site,callee,stamp in offsets:
+    check(site in origins.get(callee,set()) and img[site]==0xe8 and rel_target(site,5)==callee and
+          signature(site-8,18)==stamp,f'visual offset result and target {site:X}')
+for call,expected in ((0x8150D5,0x1183250),(0x8150E4,0x1183290),(0x967DCE,0x1183290),(0x96A5CF,0x1183290)):
+    check(call not in origins[expected] and rel_target(call,5)==expected,f'physical input offset retained {call:X}')
+check(struct.unpack_from('<f',img,0x1812138)[0]*1080-1920 < 0.001 and
+      int(struct.unpack_from('<f',img,0x1812138)[0]*1080)==1920,'16:9 content at 1080')
+for addr,length in ((0x1183310,17),(0x1183260,43),(0x11832A0,17),(0x11997D1,16),
+                    (0x1183250,16),(0x1183290,16),(0x111B369,26),(0x11997B3,51)):
     check(f'0x{signature(addr,length):08X}' in surface,f'surface getter or slot layout {addr:X}')
 for native in (0xDE0C3,0x7C6EFA,0x111A9A7,0x111C464,0x111C788,0x814FFB,0x967DA5,0x96A5A4):
     check(native not in visual[0x1183310] and rel_target(native,5)==0x1183310,f'physical measurement retained {native:X}')
@@ -266,15 +287,6 @@ for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0
         h = ((h ^ byte)*16777619) & 0xffffffff
     check(f'0x{h:X}' in material, f'material signature {begin:X}')
 
-# An authorised E8 redirect covers exactly five bytes of each UI ribbon
-# producer. Both complete functions and everything outside the calls remain
-# byte-verified in the runtime guard, including the final stream dispatch.
-trails = open(os.path.join(ROOT, 'src', 'gpufx', 'gpufx_ui12_trails_game.inc'), encoding='utf-8').read()
-for start, end, site in ((0x11544F0, 0x11548E4, 0x1154736), (0x11548F0, 0x1154E30, 0x1154B46)):
-    check(f'FrameMaterialRedirect(0x{site:X})' in trails, f'owned UI material at {site:X}')
-    for a, b in ((start, end), (start, site), (site+5, end)):
-        check(f'Match(0x{a:X},0x{b-a:X},0x{signature(a,b-a):08X})' in trails,
-              f'UI producer span {a:X} through {b-1:X}')
 for site, expected in ((0x1154898, 0x113D4D0), (0x1154E1B, 0x113D470), (0x1155CDE, 0x113D470)):
     check(img[site] == 0xE8 and rel_target(site, 5) == expected, f'UI strip submit {site:X}')
 # A missing native writer invalidates the proof for all duplicate suppression.

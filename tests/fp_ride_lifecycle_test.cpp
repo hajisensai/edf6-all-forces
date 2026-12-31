@@ -38,18 +38,12 @@ unsigned SeatCount(const unsigned char* vehicle) noexcept {
 bool RedirectCall(unsigned char*,void*,void*,bool&,edf::Claim,const char*) noexcept { return false; }
 }
 namespace crew::gpufx { void ObserveSurface(ID3D11DeviceContext*,int) noexcept {} }
-namespace crew::mesh12 {
-unsigned opaqueInstalled=0,opaqueEnded=0;
-void OpaqueEndInstalled() noexcept {++opaqueInstalled;}
-void EndOpaque() noexcept {++opaqueEnded;}
-}
 namespace {
-unsigned stockPassEnds=0,closedAtStockEnd=0;
+unsigned stockPassEnds=0;
 const void* stockPassOwner=nullptr;
 int stockPassStage=-1;
 void __fastcall RecordPassEnd(void* owner,int stage) {
     ++stockPassEnds;
-    closedAtStockEnd=crew::mesh12::opaqueEnded;
     stockPassOwner=owner;stockPassStage=stage;
 }
 }
@@ -194,9 +188,8 @@ int main() {
         image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&RecordPassEnd)-kPassEnd);
         PassEndHook(drawSystem,1);
         image=nullptr;
-        check(mesh12::opaqueEnded==1 && closedAtStockEnd==1 && stockPassEnds==1 &&
-              stockPassOwner==drawSystem && stockPassStage==1 && !mesh12::opaqueInstalled,
-              "opaque work is closed once before native pass end without a selected camera");
+        check(stockPassEnds==1 && stockPassOwner==drawSystem && stockPassStage==1,
+              "native pass ends once without a selected camera");
     }
     unsigned char nativeImage[1024]{};
     image=nativeImage;
@@ -625,8 +618,29 @@ int main() {
     check(!toggled,"holding the view key across boarding does not toggle");
     keyDown=true;Toggle(human);keyDown=false;Toggle(human);
     check(toggled,"a new press and release in the vehicle still toggles");
-    resetKey();onFoot=false;sazabi=true;keyDown=true;Toggle(human);keyDown=false;Toggle(human);
-    check(!toggled,"the Sazabi melee key keeps ownership of its press");
+    {   // KeyTaken reads the vehicle the driver sits in: none, then nothing there takes the key.
+        const auto gesture=[&]{keyDown=true;Toggle(human);keyDown=false;Toggle(human);};
+        unsigned char ridden[0x10]{};
+        resetKey();onFoot=false;sazabi=true;gesture();
+        check(toggled,"with no vehicle under him no melee key owns the press");
+        Put<void*>(human,kHumanVehicle,ridden);
+        resetKey();onFoot=false;sazabi=true;gesture();
+        check(!toggled,"the Sazabi melee key keeps ownership of its press");
+        const auto wasKey=config.nixMeleeKey;const bool wasOn=config.nixMelee;
+        config.nixMeleeKey=config.firstPersonKey;
+        for(const std::uintptr_t type:{std::uintptr_t{0x17DD440},std::uintptr_t{0x17DA960}}) {
+            Put<const void*>(ridden,0,image+type);
+            config.nixMelee=true;resetKey();onFoot=false;gesture();
+            check(!toggled,"the Nix melee key keeps ownership of its press");
+            config.nixMelee=false;resetKey();onFoot=false;gesture();
+            check(toggled,"with the Nix melee off its key is the view's");
+        }
+        Put<const void*>(ridden,0,image+0x17DC620);config.nixMelee=true;
+        resetKey();onFoot=false;gesture();
+        check(toggled,"a vehicle that is no Nix leaves the key alone");
+        config.nixMeleeKey=wasKey;config.nixMelee=wasOn;
+        Put<void*>(human,kHumanVehicle,nullptr);
+    }
     toggled=true;camOk=true;drawOk=false;
     check(std::strcmp(NotWanted(cam,human),"hooks unavailable")==0,"a camera hook without a draw hook cannot activate first person");
     camOk=false;drawOk=true;

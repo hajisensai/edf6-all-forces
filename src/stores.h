@@ -118,13 +118,13 @@ bool IsStoreWeapon(const unsigned char* w) noexcept;
 const StoreSpec* StoreOf(const unsigned char* w) noexcept;
 // The store whose weapon files are `prefix` + rounds + ".SGO" (exactly that prefix, any case), else nullptr.
 const StoreSpec* StoreSpecOfPrefix(const wchar_t* prefix) noexcept;
-// Drops the per-mission ResourceNode classification cache at mission start.
-void ResetStores() noexcept;
 // The twin-barrel pair weapon `w` fires in turn within (its SGO one of kTwinBarrels'), else 0.
 unsigned TwinPairOf(const unsigned char* w) noexcept;
 // The file name of weapon `w`'s SGO (after the last separator of its resource key, upper case), `length` characters;
 // nullptr when it cannot be read. Not zero-terminated where the key goes on.
 const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept;
+// Same key and bounds, without writing to the game's shared page cache.
+const wchar_t* DiagnosticWeaponFile(const unsigned char* w,std::size_t* length) noexcept;
 // Whether weapon `w` is one the installer hung on a stock vehicle besides its own (its SGO file one of the plugin's,
 // EDF6VC_*: the jets' stores, tools/make_stock_stores.py's copies): the stock vehicles' switch goes round them.
 bool IsLoadoutWeapon(const unsigned char* w) noexcept;

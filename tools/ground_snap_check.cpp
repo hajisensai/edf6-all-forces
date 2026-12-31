@@ -21,7 +21,7 @@ void Check(bool ok,const char* what) {
 }
 
 // A floor at height `y` over all of x, z (two-sided, as the map's triangles), of body `body` (moving: a ragdoll).
-struct Floor { float y; std::uint32_t body; bool moving; };
+struct Floor { float y; std::uint32_t body; bool moving; bool parked=false; };
 std::vector<Floor> world;
 
 // The nearest floor a->b crosses (a start on a floor sees it): metres, the point, its normal (up: the triangle's own),
@@ -49,8 +49,12 @@ mapfloor::Body KindOf(std::uint32_t body) {
 float PlainRay(const float* a,const float* b,float* hit) { return WorldRay(a,b,hit,nullptr,nullptr); }
 float PlainHit(const float* a,const float* b,float* hit,float* normal) { return WorldRay(a,b,hit,normal,nullptr); }
 float GroundHit(const float* a,const float* b,float* hit,float* normal) {
+    const auto kind=[](std::uint32_t id) {
+        for(const Floor& f:world)if(f.body==id && f.parked)return mapfloor::Body::moving;
+        return KindOf(id);
+    };
     return mapfloor::FixedHit(a,b,[](const float* f,const float* t,float* p,float* n,std::uint32_t* id){ return WorldRay(f,t,p,n,id); },
-                              &KindOf,hit,normal);
+                              kind,hit,normal);
 }
 float GroundRay(const float* a,const float* b,float* hit) {
     return mapfloor::Floor(a,b,mapfloor::Normals::own,&GroundHit,hit);
@@ -82,6 +86,21 @@ void Reset() { world.clear();sea=Sea::land;seaSurface=0.0f;ceiling=-1e9f; }
 int main() {
     using namespace groundsnap;
     constexpr float kWade=0.35f;   // ground_navigation.h Profile maxWaterDepth
+
+    // Parked height fields are static bodies. Only the ground query skips them, regardless of depth.
+    {
+        const float start[3]={-252.5f,-24.f,220.8f},end[3]={start[0],-3024.f,start[2]};
+        float hit[3]{},y=0;
+        world={{-1200,1,false,true},{-1600,2,false,true},{-2000,3,false,true},{-2400,4,false,true}};
+        Check(FixedRay(start,end,hit)>=0 && hit[1]==-1200,"parked blocks really are fixed");
+        Check(GroundRay(start,end,hit)==-1.f,"four parked blocks leave no floor");
+        Check(!GroundNear(start[0],start[2],start[1],&y,false),"near skips every parked block");
+        world={{-1200,1,false,true},{-1500,2,false}};
+        Check(GroundRay(start,end,hit)>=0 && hit[1]==-1500,"ground under a parked block");
+        Check(GroundNear(start[0],start[2],start[1],&y,false) && y==-1500,"near finds the real ground below parking");
+        world={{-2100,1,false}};
+        Check(GroundRay(start,end,hit)>=0 && hit[1]==-2100,"deep real terrain has no height cutoff");
+    }
 
     // --- Find ---
     {

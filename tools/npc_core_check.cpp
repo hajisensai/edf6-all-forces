@@ -398,6 +398,15 @@ FirePeek WastedFirePeekFor(const void* self,const void* target,float speed,float
 int WastedFirePeek(const void* self,const void* target) noexcept { return WastedFirePeekFor(self,target,0.0f,0.0f).wasted; }
 void WastedFirePrime(const void* const*,int) noexcept {}
 std::uint64_t WastedFireVersion() noexcept { return wastedVersion; }
+// The parallel seat picks (unit_step.cpp), the fight's statistics and the distant units' rate: none on these fixtures.
+bool WastedFirePrimed() noexcept { return false; }
+bool SeatGuns(const unsigned char*,unsigned,seatpick::Guns&) noexcept { return false; }
+const enemypoints::StepPoints* EnemyPointsThisStep(const unsigned char*) noexcept { return nullptr; }
+bool unitstep::Add(const unitstep::Batch&) noexcept { return false; }
+bool unitstep::Split() noexcept { return false; }
+bool unitstats::active=false;
+unitstats::Execution unitstats::execution{};
+void simlod::NoteFire(const void*) noexcept {}
 MiniDumpWriteDumpFn MiniDumpWriter() noexcept { return nullptr; }   // crash_dump.cpp: no dump from the fixtures
 int coaxCalls=0;   // payload.cpp NpcOwnWeaponsFire: called beside every crew aim (no coax or keyed weapons on these fixtures)
 bool NpcOwnWeaponsFire(unsigned char*,unsigned,const void*,LineBlocked) noexcept { ++coaxCalls;return false; }
@@ -2185,11 +2194,12 @@ int main() {
             frameOf(true);
             Expect(mt::intents.size()==1 && mt::stats.differs==before+1,"a wrong kept pick: the shadow ask counts it (NPCMT SHADOW)");
             // The grid route's two floors (mt::FloorQ, RouteStartKept): asked in Decide when its last route was the frame
-            // before (routeFrame), used at Drive only for the same point bit for bit, anything else asked now; a route
+            // before (routeFrame) and its goal is known (the same twice running, or an object's), used at Drive only for the same point bit for bit, anything else asked now; a route
             // older than that (it rode, boarded or its Think stopped short of Drive) asks none.
             {
                 const float goal[3]={5.0f,3.0f,7.0f};
                 std::memcpy(s0->routeTo,goal,12);s0->routeAsked=true;s0->routeFrame=frame;
+                s0->routeToStable=true;s0->routeToObj=ObjRef{};
                 now+=16;++frame;world.frame=frame;s0->seen=now;
                 mt::Fork(GameFrame(),now);
                 float here[3],there[3];
@@ -2212,6 +2222,17 @@ int main() {
                     Expect(kept,"RouteStartKept: the same point bit for bit uses Decide's floor");
                     Expect(std::memcmp(offGot,offWant,12)==0 && mt::stats.hits==hits+1,"RouteStartKept: a point one ulp off is asked now");
                 }
+                // A goal that moved since the last route says nothing of the next one; the same goal twice running is asked with it.
+                const auto floorsAgain=[&]() {
+                    s0->routeFrame=frame;
+                    now+=16;++frame;world.frame=frame;s0->seen=now;
+                    mt::Fork(GameFrame(),now);
+                    return mt::intents.size()==1 ? static_cast<int>(mt::intents[0].floors) : -1;
+                };
+                s0->routeToStable=false;
+                Expect(floorsAgain()==1,"a goal that changed: only the floor where it stands is asked");
+                s0->routeToStable=true;
+                Expect(floorsAgain()==2 && std::memcmp(mt::intents[0].floor[1].at,goal,12)==0,"the same goal twice running: its floor is asked too");
                 s0->routeFrame=frame-3;
                 now+=16;++frame;world.frame=frame;s0->seen=now;
                 mt::Fork(GameFrame(),now);

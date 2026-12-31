@@ -11,7 +11,11 @@
 // simulator mission on NW_HENDEN with ViewDistance 3000: the far pass started at 2500 m, the mountain ring's slopes
 // nearer than that were cut away and its upper part hung in the sky as a band).
 #pragma once
+#include <cfloat>
 #include <cmath>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace viewclip {
 
@@ -38,10 +42,23 @@ constexpr float kUmbraMaxAxis=1.0e5f;
 constexpr float kUmbraMinCentre=1.0e5f;
 inline bool UmbraMatrixBad(const float* m,float maxAxis=kUmbraMaxAxis,float maxCentre=kUmbraMinCentre) noexcept {
     if(!m)return true;
+    const float limit=maxCentre>kUmbraMinCentre ? maxCentre : kUmbraMinCentre;
+#if defined(_M_X64) || defined(__SSE2__)
+    if(std::isfinite(maxAxis) && maxAxis>=0.0f && std::isfinite(limit) && limit>=0.0f) {
+        const __m128 absMask=_mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF));
+        const __m128 axisLim=_mm_set_ps(FLT_MAX,maxAxis,maxAxis,maxAxis);
+        const __m128 ctrLim=_mm_set_ps(FLT_MAX,limit,limit,limit);
+        const __m128 ok0=_mm_cmple_ps(_mm_and_ps(_mm_loadu_ps(m+0),absMask),axisLim);
+        const __m128 ok1=_mm_cmple_ps(_mm_and_ps(_mm_loadu_ps(m+4),absMask),axisLim);
+        const __m128 ok2=_mm_cmple_ps(_mm_and_ps(_mm_loadu_ps(m+8),absMask),axisLim);
+        const __m128 ok3=_mm_cmple_ps(_mm_and_ps(_mm_loadu_ps(m+12),absMask),ctrLim);
+        const __m128 allOk=_mm_and_ps(_mm_and_ps(ok0,ok1),_mm_and_ps(ok2,ok3));
+        return _mm_movemask_ps(allOk)!=0xF;
+    }
+#endif
     for(int i=0;i<16;++i)if(!std::isfinite(m[i]))return true;
     constexpr int kAxisIdx[]={0,1,2,4,5,6,8,9,10};
     for(int i:kAxisIdx)if(std::fabs(m[i])>maxAxis)return true;
-    const float limit=maxCentre>kUmbraMinCentre ? maxCentre : kUmbraMinCentre;
     for(int i=12;i<15;++i)if(std::fabs(m[i])>limit)return true;
     return false;
 }

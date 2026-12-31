@@ -1,4 +1,5 @@
 #include "native_bone_update.h"
+#include "scene_draw/measure.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "close_combat.h"
 #include "boarding_rig.h"
@@ -43,18 +44,30 @@ bool AvxAvailable() noexcept {
     return (registers[2]&kAvxAndOsxsave)==kAvxAndOsxsave && (_xgetbv(0)&6)==6;
 }
 
-bool TryUpdateBranch(unsigned char* skeleton,int root) noexcept {
+bool branchesInstalled=false;
+struct BranchRange {
+    unsigned char* records;
+    int begin,end;
+};
+bool CheckBranch(unsigned char* skeleton,int root,BranchRange& range) noexcept {
     if(!skeleton || root<0)return false;
     const auto count=edf::At<std::uint64_t>(skeleton,kCount);
     auto* const records=edf::At<unsigned char*>(skeleton,kRecords);
     if(!records || count>INT_MAX || static_cast<unsigned>(root)>=count)return false;
     const auto* base=records+static_cast<std::ptrdiff_t>(root)*kStride;
     const int begin=edf::At<int>(base,kFirstChild);
-    if(begin==-1)return true;
+    if(begin==-1){range={records,0,0};return true;}
     const int stop=edf::At<int>(base,kAfterBranch);
     const int end=stop==-1 ? static_cast<int>(count) : stop;
     if(begin<0 || end<begin || static_cast<unsigned>(end)>count)return false;
-    if(begin!=end)ApplyAvx(records,begin,end);
+    range={records,begin,end};
+    return true;
+}
+
+bool TryUpdateBranch(unsigned char* skeleton,int root) noexcept {
+    BranchRange range;
+    if(!CheckBranch(skeleton,root,range))return false;
+    if(range.begin!=range.end)ApplyAvx(range.records,range.begin,range.end);
     return true;
 }
 
@@ -93,6 +106,7 @@ std::atomic<std::uint64_t> paletteInterference{0};
 void __fastcall ObserveWrite(void* ctx,void* resource,unsigned sub,const void* box,const void* src,
                              unsigned pitch,unsigned slice) noexcept {
     const auto submit=reinterpret_cast<UpdateBuffer>(image+kUpdateBuffer);
+    scenedraw::NoteBuffer(resource);
     auto* const cache=viewHistory;
     if(!cache) {
         if(paletteViewOwned.load(std::memory_order_acquire))paletteInterference.fetch_add(1,std::memory_order_release);
@@ -132,6 +146,7 @@ enum class Upload {Skin,Rigid,Constant};
 template<Upload Kind>
 void __fastcall WriteExact(unsigned char* wrapper,void* ctx,const float* src) noexcept {
     const auto upload=reinterpret_cast<UploadFn>(image+kUpload);
+    if(auto* const h=edf::At<const unsigned char*>(wrapper,8))scenedraw::NoteWrite(static_cast<unsigned>(Kind),edf::At<unsigned>(h,0x18));
     auto* const cache=viewHistory;
     if(!cache || cache->updating || cache->generation!=paletteInterference.load(std::memory_order_acquire))
         return upload(wrapper,ctx,src);
@@ -153,7 +168,7 @@ void __fastcall WriteExact(unsigned char* wrapper,void* ctx,const float* src) no
         if(!bytes || !count || count>kPaletteLimit || bytes>count*48u)return upload(wrapper,ctx,src);
     }
     ++stats.eligible;
-    if(cache->Same(resource,holder,wrapper,src,bytes,stats))return;
+    if(cache->Same(resource,holder,wrapper,src,bytes,stats)){scenedraw::NoteSame(static_cast<unsigned>(Kind));return;}
     unsigned offset=cache->used;
     if constexpr(Kind==Upload::Constant) {
         // The material's CPU staging array is mutable. Snapshot before
@@ -404,6 +419,15 @@ bool InstallNativePalette() noexcept {
     return changed;
 }
 
+bool BuildWorldFrom(unsigned char* model,const float* matrix) noexcept {
+    BranchRange range;
+    if(!branchesInstalled || !matrix || !CheckBranch(model,0,range))return false;
+    model[0xB0]=1;
+    std::memcpy(range.records+native_bones::kWorld,matrix,64);
+    if(range.begin!=range.end)native_bones::ApplyAvx(range.records,range.begin,range.end);
+    return true;
+}
+
 unsigned InstallNativeBoneUpdate() noexcept {
     if(!image || !AvxAvailable() || !edf::Matches(image,kUpdateBranch,kUpdateSig,sizeof(kUpdateSig)) ||
        !edf::Matches(image,kBranchLoop,kLoopSig,sizeof(kLoopSig)) ||
@@ -411,9 +435,10 @@ unsigned InstallNativeBoneUpdate() noexcept {
     unsigned installed=0;
     for(const auto site:kSites) {
         bool changed=false;
-        edf::RedirectCall(image+site,image+kUpdateBranch,reinterpret_cast<void*>(&UpdateBranch),changed);
-        installed+=changed;
+        if(edf::RedirectCall(image+site,image+kUpdateBranch,reinterpret_cast<void*>(&UpdateBranch),changed) && changed)
+            ++installed;
     }
+    branchesInstalled=installed==std::size(kSites);
     return installed;
 }
 }

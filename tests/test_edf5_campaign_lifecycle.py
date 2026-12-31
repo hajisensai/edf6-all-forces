@@ -81,6 +81,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         import make_zw_classes
         import make_zw_vehicles
         import make_air_raider_npc
+        import rebuild_navigation
         import rootcpk
         import worldbuildings_pack
         import worldhires_pack
@@ -104,6 +105,7 @@ class CampaignLifecycleTests(unittest.TestCase):
                                         (make_zw_classes, 'build', {}), (make_zw_vehicles, 'build', {}),   # no Root.cpk here: no Ranger SGOs to derive from
                                         (make_air_raider_npc, 'build', {}),   # nor the Air Raider's
                                         (worldhires_pack, 'install', ([], [])), (worldbuildings_pack, 'install', ([], [])),   # nor the real places' shells
+                                        (rebuild_navigation, 'install', None),   # nor Dover's map in it
                                         (make_destruct_data, 'plan', ([], []))):   # no Chunk02.cpk: no maps
                 stack.enter_context(patch.object(module, name, return_value=value))
 

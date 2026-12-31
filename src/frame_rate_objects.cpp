@@ -59,6 +59,7 @@
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
 #include "distant_pose.h"
+#include "sim_lod.h"
 #include "creep_probe.h"
 #include "soldier_factory.h"
 #include "fp_view.h"
@@ -338,10 +339,9 @@ bool PoseModel(const Who& who,const Part& part,const float* d) noexcept {
             continue;
         }
         const std::size_t at=posedBefore.size();
-        posedBefore.insert(posedBefore.end(),pose,pose+floats);
-        // The backup is already an exact copy. Produce the transformed pose directly
-        // into reusable storage before touching the game's array.
-        framerate::MulBonesTo(&posedBefore[at],&posedAfter[at],n,d);
+        posedBefore.resize(at+floats);
+        // Single-pass backup and transform before writing to the game's pose array.
+        framerate::BackupAndMulBones(pose,&posedBefore[at],&posedAfter[at],n,d);
         posedIndex.Set(pose,1);
         posed.push_back(Posed{who,part,insts[i],pose,n,at});
         std::memcpy(pose,&posedAfter[at],floats*sizeof(float));
@@ -718,6 +718,7 @@ void Restore() noexcept {
 void SceneOver() noexcept {
 #if defined(EDF6VehicleCrew_EXPORTS)
     distant::Reset();
+    simlod::Reset();
 #endif
     if(!on)return;
     if(!posed.empty())RestoreAll();

@@ -148,7 +148,7 @@ def main(argv: list[str]) -> int:
                 try:
                     rc = drive.run(game, o['mission'], 1, seconds, None, place=tuple(files),
                                    ini=('RangePlace=1', 'TerrainDestruction=1', *(('Debug=1',) if o['battle'] else ())),
-                                   extra=(probe,), during=until_ended(log, start))
+                                   extra=(probe,), during=until_ended(log, start), calls=0)
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
                         f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')

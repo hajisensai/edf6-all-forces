@@ -30,6 +30,7 @@
 // that caught up (n > 1). With the gate on that count is in frames, not ticks; the plugin passes its own: 0 when the
 // cap is above the display's refresh rate or there is none, else 1 but for 8 ticks after a catch-up.
 #include "frame_rate.h"
+#include "scene_draw/view_events.h"
 #include "frame_rate_view.h"
 #include "frame_rate_objects.h"
 #include "frame_rate_tick_pose.h"
@@ -37,6 +38,7 @@
 #include "frame_pacing_logic.h"
 #include "frame_rate_logic.h"
 #include "frame_pacing.h"
+#include "step_ab_wait.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -318,6 +320,7 @@ float volumeDt=0.0f;   // the dt of the frames since the volume smoothing last r
 void VolumeGuard(void* sound,float dt) {
     volumeDt+=dt;
     if(!Steps())return;
+    const stepab::FrameWork work(false);
     reinterpret_cast<void(*)(void*,float)>(image+kVolume)(sound,volumeDt);
     volumeDt=0.0f;
 }
@@ -385,6 +388,7 @@ int WheelTakeHook(char take) noexcept {
 }
 
 void SyncHook(void* renderer,unsigned vsync) {
+    scenedraw::NoteFrameEnd();
     if(gateOn)vsync=vsyncWanted && !catchUp ? 1u : 0u;
     reinterpret_cast<SyncSubmitFn>(image+kSyncSubmit)(renderer,vsync);
 }
@@ -565,7 +569,9 @@ bool InstallInputMove() noexcept {
 bool InstallSync() noexcept {
     if(!edf::Matches(image,kSyncCall-sizeof(kSyncSig),kSyncSig,sizeof(kSyncSig)))return false;
     bool changed=false;
-    return edf::RedirectCall(image+kSyncCall,image+kSyncSubmit,reinterpret_cast<void*>(&SyncHook),changed);
+    if(!edf::RedirectCall(image+kSyncCall,image+kSyncSubmit,reinterpret_cast<void*>(&SyncHook),changed))return false;
+    scenedraw::sceneFrame.store(1,std::memory_order_release);
+    return true;
 }
 }  // namespace
 
@@ -581,7 +587,7 @@ void InstallFrameRate() noexcept {
     if(!GateSitesAsRead())return;                // another frame limiter (EDF6VR) or another MOD: nothing installed
     // The input move first: the gate needs it.
     const bool input=InstallInputMove();
-    const bool wantFlip=c.frameRateFlip || (c.nativePresent12 && !c.frameD3D12);
+    const bool wantFlip=c.frameRateFlip;
     const bool present=InstallSwapFlip(wantFlip);
     const bool flip=present && wantFlip;
     Log("FRAMERATE FrameRateCap=%d: input wrappers updated before the step=%d, Present statistics=%d, flip swap chain=%d "

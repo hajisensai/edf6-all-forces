@@ -19,6 +19,7 @@ bool Trusted(const void* obj) noexcept {return listed && listed==obj;}
 }
 namespace crew {
 unsigned char* image=nullptr;
+void Log(const char*,...) noexcept {}   // LazyRows says when a table cannot be made
 unsigned char* PlayerHuman() noexcept {return nullptr;}
 PluginBody BodyOf(const void*) noexcept {return PluginBody::none;}
 bool hasSea=false,foot=true;
@@ -49,6 +50,9 @@ int main() {
     using namespace crew;
     using namespace crew::gpufx;
     using namespace crew::gpufx::air;
+    // Gather makes the two pose sets before it hands out its first track; this drives what comes after it, so makes them too.
+    if(!storage.Allocate("particle airflow history")){std::puts("FAIL airflow history not made");return 1;}
+    last=storage[0].previous;next=storage[0].current;
     auto pool=std::make_unique<SlotPool<kGpuParticles>>();
     const auto desc=RegisterJetWash(*pool);
     unsigned char actor[32]{};

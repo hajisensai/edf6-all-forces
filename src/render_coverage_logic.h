@@ -9,6 +9,8 @@ using U64=std::uint64_t;
 constexpr unsigned kMaxFrames=600;
 constexpr std::size_t kPaths=static_cast<unsigned>(Path::Count);
 constexpr std::size_t kOps=static_cast<unsigned>(Op::Count);
+constexpr unsigned kHostStages=unsigned(HostStage::Count),kHostOps=unsigned(HostOp::Count);
+static_assert(kHostStages<100 && kHostOps<100);
 constexpr unsigned FrameGoal(const wchar_t* digits,std::size_t length) noexcept {
     if(!digits || !length || length>3 || digits[0]==L'0')return 0;
     unsigned n=0;
@@ -103,20 +105,35 @@ struct Frame {
     unsigned short slots[Capacity]{};
     U64 spill[kPaths][kOps]{};
     U64 calls=0,overflow=0,untrusted=0,conflict=0;
+    U64 host[kHostStages][kHostOps]{};
+    U64 transfers=0,failedSync=0,otherHost=0;
     unsigned used=0,worlds=0;
+    void Host(HostStage stage,HostOp op,bool failed,bool same) noexcept {
+        if(!same || unsigned(stage)>=kHostStages || unsigned(op)>=kHostOps) {
+            ++otherHost;return;
+        }
+        ++host[unsigned(stage)][unsigned(op)];
+        ++transfers;
+        if(failed)++failedSync;
+    }
     void Clear() noexcept {
+        if(transfers)std::memset(host,0,sizeof(host));
+        transfers=failedSync=otherHost=0;
         if(overflow)std::memset(spill,0,sizeof(spill));
         if(used)std::memset(slots,0,sizeof(slots));
         calls=overflow=untrusted=conflict=0;
         used=worlds=0;
+    }
+    static unsigned Key(unsigned source,Op op,Path path) noexcept {
+        unsigned hash=source*0x9E3779B1u ^ unsigned(op)*0x85EBCA6Bu ^ unsigned(path)*0xC2B2AE35u;
+        return hash^(hash>>16);
     }
     void Add(unsigned source,Op op,Path path,unsigned n=1) noexcept {
         if(!n)return;
         if(unsigned(op)>=kOps)op=Op::Unknown;
         if(unsigned(path)>=kPaths)path=Path::Unknown;
         calls+=n;
-        unsigned hash=source*0x9E3779B1u ^ unsigned(op)*0x85EBCA6Bu ^ unsigned(path)*0xC2B2AE35u;
-        hash^=hash>>16;
+        const auto hash=Key(source,op,path);
         for(unsigned j=0;j<Capacity;++j) {
             auto& index=slots[(hash+j)&(Capacity-1)];
             if(!index) {
@@ -148,6 +165,9 @@ struct Interval {
         context=next;
         if(armed)++frame.worlds;
     }
+    void Host(const void* receiver,HostStage stage,HostOp op,bool failed) noexcept {
+        if(armed)frame.Host(stage,op,failed,receiver && context==receiver);
+    }
     void Raw(const Site& site,const void* receiver,bool recognized=true) noexcept {
         if(!armed)return;
         const bool same=recognized && context && context==receiver;
@@ -156,8 +176,7 @@ struct Interval {
     }
     void Resolved(U64 intercepted,unsigned source,Op op,Path path,unsigned n) noexcept {
         if(!armed || !n)return;
-        // A stock tap already witnesses a forwarded call. The explicit
-        // destination hook may still claim a *replacing* DX12 command.
+        // A stock tap already witnesses a forwarded call.
         if(path==Path::Game11 && (intercepted&Bit(Find(source)))) {
             frame.conflict+=n;return;
         }

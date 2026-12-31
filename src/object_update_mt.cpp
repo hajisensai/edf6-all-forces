@@ -1,6 +1,8 @@
 // 对象更新的骨骼 -> 碰撞代理同步多线程（object_update_mt_logic.h、docs/re/object-update-mt-re.md）。
 // 这里只做安装与胶水：指纹核对、窗口与登记两组调用点、11 个闸门 cave、异常 minidump、PerfProbe / Debug 日志。
 #include "object_update_mt.h"
+#include "step_ab.h"
+#include "crowd_pose.h"
 #include "object_update_mt_logic.h"
 #include "object_update_pose_gate.h"
 #include "havok_primer_watch.h"
@@ -8,6 +10,7 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "crash_dump.h"
+#include "edf/host.h"
 #include "edf/memory.h"
 #include "edf/step_prefetch.h"
 #include "edf/patch.h"
@@ -22,6 +25,7 @@ using namespace objmt;
 
 Engine engine;
 bool installed=false;
+ObjectPoseSites poseSites{};
 const unsigned char* installedPoseGate=nullptr;
 const unsigned char* installedQueryGates[objmt::kQueryCount]{};
 // 过滤层表（[[image+0x20B2970]+8]+0x24，32 个 uint32）：每次开窗读一份；读不到时任何查询都 flush。
@@ -78,6 +82,9 @@ void WindowOpen(void* arg) noexcept {
     edf::FinishStepPrefetch();
     engine.stock.lock(arg);
     engine.measure=Cfg().perfProbe!=0;
+    engine.audit.enabled=Cfg().poseCommitAudit;
+    engine.foldCommit=Cfg().objectCommitFold && stepab::On(stepab::Item::commitFold);
+    engine.watchOn.store(Cfg().slot5Work && stepab::On(stepab::Item::slot5),std::memory_order_relaxed);
     engine.Open();
     // One decision for this complete update window. A worker fault stays latched in Engine::Open.
     if(!Cfg().objectUpdateMT)engine.open=false;
@@ -89,10 +96,17 @@ void WindowOpen(void* arg) noexcept {
         Log("OBJMT active=%d (update window)",last);
     }
 }
+// Every flush inside the window waits for the workers: that wait is part of what the step costs.
+void Flush(Reason why) noexcept {
+    stepab::Blocked b;
+    engine.Flush(why);
+}
 void WindowClose(void* arg) noexcept {
     edf::ObjectPrefetchWindow(false);
-    engine.Close();
+    crowdpose::EndWindow();
+    {stepab::Blocked b;engine.Close();}
     engine.stock.unlock(arg);
+    stepab::Mark(stepab::Window::slot5);
 }
 void RegisterContainer(unsigned char* c) noexcept {engine.Register(c);}
 
@@ -112,7 +126,7 @@ void SyncContainer(unsigned char* c) noexcept {
     const auto setter=reinterpret_cast<NodeWrite>(site+5+edf::At<std::int32_t>(site,1));
     if constexpr(Vehicle)++engine.stats.vehicleCalls;
     else ++engine.stats.fortressCalls;
-    Immediate(engine.stock,c,setter,engine.stats.syncBodies);
+    Immediate(engine.stock,c,setter,engine.stats.syncBodies,engine.stock.stepDt);
 }
 // The normal sync path has no pose observation branch.
 template<bool Vehicle>
@@ -192,17 +206,22 @@ void GateHit(unsigned char* src,unsigned gate) noexcept {
     if(!engine.pending || engine.inFlush || !engine.OnGameThread())return;
     switch(static_cast<Gate>(gate)) {
     case Gate::kRay:
-        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x20),layers))engine.Flush(Reason::kRayQuery);
+        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x20),layers))Flush(Reason::kRayQuery);
         break;
     case Gate::kBox:
-        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x10),layers))engine.Flush(Reason::kBoxQuery);
+        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x10),layers))Flush(Reason::kBoxQuery);
         break;
-    case Gate::kBody: engine.Flush(Reason::kBodyQuery);break;
-    case Gate::kPose: engine.Flush(Reason::kPoseMode);break;
-    case Gate::kSetPosition: engine.Flush(Reason::kSetPosition);break;
-    // 0x118A1C2：bit2（已删）时原版直接跳到尾声 0x118A3C3，什么都不碰，不必等工作线程
-    case Gate::kDelete: if(!(src[0x18]&4))engine.Flush(Reason::kDelete);break;
-    case Gate::kContainer: if(engine.IsPending(src))engine.Flush(Reason::kRecall);break;
+    case Gate::kBody: Flush(Reason::kBodyQuery);break;
+    case Gate::kPose: Flush(Reason::kPoseMode);break;
+    case Gate::kSetPosition: Flush(Reason::kSetPosition);break;
+    // 0x118A1C2：bit2（已删）时原版直接跳到尾声 0x118A3C3，什么都不碰，不必等工作线程；
+    // 当 vslot 8 为原版 ret 0（0x125690）且延迟删除路径指纹匹配时，0x118A1B0 仅入帧末销毁队列、不碰代理，子对象会递归再入本闸门。
+    case Gate::kDelete:
+        if(!(src[0x18]&4) &&
+           (!engine.stock.deleteNoop || edf::At<const void*>(edf::At<const void*>(src,0),0x40)!=engine.stock.deleteNoop))
+            Flush(Reason::kDelete);
+        break;
+    case Gate::kContainer: if(engine.IsPending(src))Flush(Reason::kRecall);break;
     }
 }
 
@@ -234,6 +253,10 @@ bool InstallObjectUpdateMultithread() noexcept {
     const unsigned workers=cores>1 ? (cores-1<Engine::kMaxThreads ? cores-1 : Engine::kMaxThreads) : 0;
     if(!workers){Log("OBJMT off: one processor");return false;}
     engine.onFault=&OnFault;
+    engine.audit.imageBase=image;
+    engine.audit.imageSize=edf::kImageSize;
+    if(Original(kAuditBodyOwner))Bind(engine.audit.bodyOwner,image,kAuditBodyOwner.begin);
+    else Log("OBJMT PoseCommitAudit: body owner lookup signature mismatch");
     if(Cfg().debug){engine.shadowEvery=64;engine.onMismatch=&OnMismatch;}
     writeDump=MiniDumpWriter();
     if(!DumpPath(dumpPath,std::size(dumpPath)))dumpPath[0]=0;
@@ -285,6 +308,7 @@ bool InstallObjectUpdateMultithread() noexcept {
     };
     const bool humanoid=models && capture(kRegisterHumanoid);
     const bool piece=humanoid && capture(kRegisterPiece);
+    poseSites=ObjectPoseSites::From(human,humanoid,piece);
     const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
     const bool basicAnim=Original(kBasicAnimPath) && capture(kRegisterBasicAnim);
     const bool ufo507=Original(kUfo507Path) && capture(kRegisterUfo507);
@@ -298,7 +322,8 @@ bool InstallObjectUpdateMultithread() noexcept {
     Log("OBJMT captured poses humanoid=%d piece=%d monster=%d basicAnim=%d ufo507=%d ufo515=%d nephila=%d "
         "deiroiFoot=%d missile=%d deiroi=%d ufoCarrier=%d ufoMother511=%d",
         humanoid,piece,monster,basicAnim,ufo507,ufo515,nephila,deiroiFoot,missile,deiroi,ufoCarrier,ufoMother511);
-    Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
+    Log("OBJMT body rotation=%d stockReader=%d parallelCommit=%d deleteNoop=%d",engine.stock.bodyQuaternion!=nullptr,
+        engine.stock.reader!=nullptr,engine.stock.parallelCommit,engine.stock.deleteNoop!=nullptr);
     installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila ||
         deiroiFoot || missile || deiroi || ufoCarrier || ufoMother511;
     bool vehicleSync=false,fortressSync=false;
@@ -314,12 +339,16 @@ bool InstallObjectUpdateMultithread() noexcept {
                                           reinterpret_cast<void*>(sample ? &ProfiledContainer<false> : &SyncContainer<false>),changed);
     }
     Log("OBJMT ordered synchronous vehicle=%d fortress=%d",vehicleSync,fortressSync);
+    stepab::Ready(stepab::Item::commitFold,&Config::objectCommitFold);
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
 }
 
 bool ObjectUpdateWorkersReady() noexcept { return installed && !engine.disabled; }
+ObjectPoseSites ReadyObjectPoseSites() noexcept {
+    return ObjectUpdateWorkersReady()?poseSites:ObjectPoseSites{};
+}
 bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept {
     const auto* site=image+objmt::kPoseGate;
     if(!ObjectUpdateWorkersReady() || !installedPoseGate || !edf::Readable(site,sizeof original) ||
@@ -350,13 +379,17 @@ bool ObjectQueryWindowIdle() noexcept {
     return !installed || (!engine.pending && !engine.inFlush && !engine.open);
 }
 
+void SetObjectUpdateSpan(unsigned steps) noexcept {
+    engine.span=steps>=1 && steps<=3?steps:1;
+}
+
 void FlushObjectUpdates() noexcept {
-    if(installed && engine.pending && engine.OnGameThread())engine.Flush(Reason::kPlugin);
+    if(installed && engine.pending && engine.OnGameThread())Flush(Reason::kPlugin);
 }
 
 bool PrepareTerrainQueries() noexcept {
     if(!installed || !engine.OnGameThread() || !engine.open || engine.inFlush || engine.disabled)return false;
-    engine.Flush(Reason::kPlugin);
+    Flush(Reason::kPlugin);
     return !engine.pending && !engine.disabled;
 }
 
@@ -376,9 +409,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
             static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
     if((Cfg().perfCombat || Cfg().perfProbe) && s.registered)
-        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u",
+        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u watched=%u spanDirect=%u",
             s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct,
-            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame);
+            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame,s.watched,s.spanDirect);
     if((Cfg().perfCombat || Cfg().perfProbe) && (s.vehicleCalls || s.fortressCalls))
         Log("PERF SYNCPOSE vehicles=%u fortresses=%u stockReads=%u",s.vehicleCalls,s.fortressCalls,s.syncBodies.direct);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
@@ -388,13 +421,18 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             if(s.flushes[i])at+=std::snprintf(reasons+at,sizeof(reasons)-static_cast<std::size_t>(at),"%s%s %u",at ? ", " : "",kReasonNames[i],s.flushes[i]);
         if(!at)std::snprintf(reasons,sizeof(reasons),"none");
         const double n=frames ? frames : 1.0;
-        Log("PERF PROXIES battery=%u attachment=%u positions=%u",s.batteries,s.attachments,s.preparedNodes);
+        Log("PERF PROXIES battery=%u attachment=%u positions=%u parallelNodes=%u parallelFlushes=%u",s.batteries,s.attachments,
+            s.preparedNodes,s.parallelNodes.load(std::memory_order_relaxed),s.parallelFlushes);
         Log("PERF OBJMT %u frames: %u registered (%.1f a frame), %u inline, %u committed, %u handed back (%u faults, %u overflows), "
             "%u run by the game thread; flushes %s; compute %.3f ms (parallel, %.3f a frame), commit %.3f ms (serial, %.3f a frame), "
-            "wait %.3f ms; shadow %u checked %u mismatched",frames,s.registered,s.registered/n,s.inlineCalls,s.committed,s.handedBack,
+            "wait %.3f ms; shadow %u checked %u mismatched changedOwn=%u changedLate=%u audited=%u auditLost=%u PoseCommitAudit=%d",
+            frames,s.registered,s.registered/n,s.inlineCalls,s.committed,s.handedBack,
             s.faults,s.overflows,s.ranByGame,reasons,static_cast<double>(s.computeTicks.load())*tickMs,
             static_cast<double>(s.computeTicks.load())*tickMs/n,static_cast<double>(s.commitTicks)*tickMs,
-            static_cast<double>(s.commitTicks)*tickMs/n,static_cast<double>(s.waitTicks)*tickMs,s.shadowed,s.mismatches);
+            static_cast<double>(s.commitTicks)*tickMs/n,static_cast<double>(s.waitTicks)*tickMs,s.shadowed,s.mismatches,
+            s.changedOwn,s.changedLate,s.audited,s.auditLost,engine.audit.enabled);
+        for(unsigned i=0;i<s.changedLate && i<Stats::kLateSamples;++i)
+            Log("PERF OBJMT LATE sample=%u ownerVtableRva=0x%X",i+1,s.lateOwners[i]);
     }
     s.Reset();
 }

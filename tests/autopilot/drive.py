@@ -67,6 +67,11 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            installed one, or an SGO the build needs); the original bytes are kept and put back
                            byte for byte afterwards (repeatable)
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
+          --calls 0|1|2    D3D11 calls: off, counts or sampled timing (default EDF6_D3D_CALLS or 1).
+                           --ini D3DCalls=N takes precedence. Recording affects frame times. 0 is written to the
+                           run's ini as well, so an installed ini with recording on cannot slow the run.
+          --calls-out DIR  collect new records under DIR/<session> after exit (default: repo tmp/d3d-calls)
+          --no-calls-upload  keep records local (also EDF6_D3D_CALLS_UPLOAD=0; only developer accounts upload)
           --audible        the run plays its sound (default: silent, checked at the end); ask the user first
           --normal-priority  the game at normal priority, no higher (default: below normal)
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
@@ -121,9 +126,11 @@ from collections.abc import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
+import modfiles  # noqa: E402
 TOOLS = os.path.join(ROOT, 'tools')   # tools/support_config.py (the ini's own editor)
 
 NAME = 'EDF6Autopilot'
@@ -298,7 +305,7 @@ def process_name(pid: int) -> str:
         kernel.CloseHandle(handle)
 
 
-SESSION_EXTS = ('.dll', '.keys', '.log', '.cmd', '.keys.tmp', '.cmd.tmp', '.audible')
+SESSION_EXTS = ('.dll', '.keys', '.log', '.cmd', '.keys.tmp', '.cmd.tmp', '.audible', '.run', '.run.tmp-edf6')
 AUDIBLE = '.audible'   # beside the DLL: the plugin does not mute (its default, without the file, is silence)
 MUTED = 'AUDIO muted peak='   # the plugin's row (audio_mute.cpp Watch)
 LOADOUT = 'EDF6TestRange.loadout.ini'   # EDF6VehicleCrew's forced loadout (src/loadout.cpp), next to the plugins
@@ -313,7 +320,6 @@ def require_closed() -> None:
 def test_mount(game: str):
     """Inside the game lease. Only unmount our own isolated install, after the process exits."""
     import allforces_launch
-    import modfiles
     require_closed()
     if allforces_launch.is_mounted(game) or not os.path.isdir(os.path.join(game, modfiles.AF_DIR)):
         yield
@@ -360,6 +366,8 @@ def install(game: str, binary: str | None = None, *, audible: bool = False) -> N
     if MUTED.encode() not in payload:
         raise RuntimeError(f'{src} was built before the test runs were muted: '
                            'cmake --build build --target EDF6Autopilot')
+    if b'EDF6_AUTOPILOT_RUN' not in payload:
+        raise RuntimeError(f'{src} lacks the run token check: rebuild EDF6Autopilot')
     marker = os.path.join(directory, NAME + '.session.json')
     # No files from a previous/manual installation may be adopted or overwritten.
     if os.path.lexists(placed_dir(game)):
@@ -369,22 +377,37 @@ def install(game: str, binary: str | None = None, *, audible: bool = False) -> N
         if os.path.lexists(os.path.join(directory, NAME + ext)):
             raise RuntimeError('Existing autopilot files must be preserved: ' + NAME + ext +
                                ' (a run that left it: python tests/autopilot/drive.py restore)')
+    token = os.urandom(16).hex()
     with open(marker, 'x', encoding='utf-8') as f:
-        json.dump({'sha256': hashlib.sha256(payload).hexdigest()}, f)
+        json.dump({'sha256': hashlib.sha256(payload).hexdigest(), 'run': token}, f)
     created = False
+    published = False
+    run_path = os.path.join(directory, NAME + '.run')
     dll = os.path.join(directory, NAME + '.dll')
     try:
         with open(dll, 'xb') as f:
             created = True
             f.write(payload)
+        modfiles.atomic_write(run_path, token.encode('ascii'))
+        published = True
         if audible:
             open(os.path.join(directory, NAME + AUDIBLE), 'x').close()
     except BaseException:
+        if published:
+            os.remove(run_path)
         if created:
             os.remove(dll)
         os.remove(marker)
         raise
     print('installed', os.path.join(directory, NAME + '.dll'))
+
+
+def run_token(game: str) -> str:
+    with open(os.path.join(plugins(game), NAME + '.session.json'), encoding='utf-8') as f:
+        token = json.load(f).get('run')
+    if not isinstance(token, str) or not re.fullmatch('[0-9a-fA-F]{32}', token):
+        raise RuntimeError('missing or invalid autopilot run token')
+    return token
 
 
 def uninstall(game: str) -> None:
@@ -427,10 +450,38 @@ def _write_manifest(game: str, entries: list[dict]) -> None:
         if os.path.exists(path):
             os.remove(path)
         return
-    os.makedirs(placed_dir(game), exist_ok=True)
-    with open(path + '.tmp', 'w', encoding='utf-8') as f:
-        json.dump(entries, f, indent=1)
-    os.replace(path + '.tmp', path)
+    modfiles.atomic_write(path, json.dumps(entries, indent=1).encode('utf-8'))
+
+
+def _remove_empty_placement_dirs(game: str) -> None:
+    folder = placed_dir(game)
+    for path in (os.path.join(folder, 'originals'), folder):
+        if os.path.isdir(path) and not os.listdir(path):
+            os.rmdir(path)
+
+
+def _backup(game: str, path: str, original: str) -> tuple[str, int]:
+    kept = os.path.join('originals', f'{NAME}.{os.urandom(16).hex()}.bak')
+    backup = os.path.join(placed_dir(game), kept)
+    part = os.path.splitext(backup)[0] + '.part'
+    os.makedirs(os.path.dirname(backup), exist_ok=True)
+    created = False
+    try:
+        with open(path, 'rb') as src, open(part, 'xb') as dst:
+            created = True
+            stamp = os.fstat(src.fileno()).st_mtime_ns
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        if _sha(part) != original:
+            raise OSError(f'{path}: backup digest mismatch')
+        os.rename(part, backup)
+        return kept, stamp
+    except BaseException:
+        if created and os.path.lexists(part):
+            os.remove(part)
+        _remove_empty_placement_dirs(game)
+        raise
 
 
 def _sha(path: str) -> str | None:
@@ -448,44 +499,61 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
     written, so whoever puts things back (restore_placed: the run's own end, or `drive.py restore` / `perfrun
     --restore` after a game that outlived the run) works from the disk, not from a driver that may be gone."""
     path = os.path.join(game, 'Mods', dest)
+    folder = placed_dir(game)
+    recovery = os.path.normcase(os.path.realpath(folder))
+    if os.path.commonpath([recovery, os.path.realpath(path)]) == recovery:
+        raise ValueError(f'{dest} is reserved for placement recovery')
     entries = _manifest(game)
     if any(os.path.normcase(e['dest']) == os.path.normcase(dest) for e in entries):
         raise RuntimeError(f'{dest} is already placed for this run')
     if new and os.path.lexists(path):
         raise FileExistsError(path)
-    os.makedirs(placed_dir(game), exist_ok=True)
-    original = _sha(path)
-    kept = None
-    if original is not None:
-        kept = dest.replace('/', '__').replace('\\', '__')
-        if os.path.lexists(os.path.join(placed_dir(game), kept)):
-            raise FileExistsError(os.path.join(placed_dir(game), kept))
+    original = None if new else _sha(path)
     # The folders this placement makes (none there yet), outermost first, under Mods: taken back with it (_unmake).
     made, up = [], os.path.dirname(dest.replace('\\', '/'))
     while up and not os.path.isdir(os.path.join(game, 'Mods', up)):
         made.insert(0, up)
         up = os.path.dirname(up)
-    # The entry (with its kept name) is on disk before the copy: no file in placed_dir is ever unrecorded. An entry
-    # whose copy or payload never came is harmless to restore_placed (the file still holds its original).
-    entries.append({'dest': dest, 'kept': kept, 'original_sha256': original,
-                    'payload_sha256': hashlib.sha256(payload).hexdigest(), 'made_dirs': made})
-    _write_manifest(game, entries)
+    # Record the unique sibling before creating it: restore can remove even a half-written file after a kill.
+    temp = f'{NAME}.{os.urandom(16).hex()}.tmp'
+    staged = os.path.join(os.path.dirname(path), temp)
+    digest = hashlib.sha256(payload).hexdigest()
+    kept, stamp = _backup(game, path, original) if original is not None else (None, None)
+    entries.append({'dest': dest, 'kept': kept, 'original_sha256': original, 'mtime_ns': stamp,
+                    'payload_sha256': digest, 'made_dirs': made, 'temp': temp})
+    created = False
     try:
-        if kept:
-            shutil.copy2(path, os.path.join(placed_dir(game), kept))   # bytes and mtime
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        f = open(path, 'xb' if new else 'wb')
-    except BaseException:
-        # nothing of the payload written: this placement never happened (its copy and its entry taken back)
-        if kept and os.path.lexists(os.path.join(placed_dir(game), kept)):
-            os.remove(os.path.join(placed_dir(game), kept))
-        _unmake(game, entries.pop())
         _write_manifest(game, entries)
-        if not entries and not os.listdir(placed_dir(game)):
-            os.rmdir(placed_dir(game))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(staged, 'xb') as f:
+            created = True
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        if _sha(staged) != digest:
+            raise OSError(f'{dest}: staged payload digest mismatch')
+        if original is not None:
+            if _sha(path) != original:
+                raise RuntimeError(f'{dest} changed during placement; left untouched')
+            # A writer outside the lease can still slip between this check and replace.
+            os.replace(staged, path)
+        else:
+            os.rename(staged, path)   # Windows: fails atomically if another file arrived meanwhile
+    except BaseException:
+        # An exclusive create that failed never owned the sibling. Never remove the destination here.
+        if created:
+            if os.path.lexists(staged):
+                os.remove(staged)
+            elif _sha(path) != original:
+                # Interrupted just after the rename: restore still needs the entry and the backup.
+                raise
+        _unmake(game, entries.pop())
+        if _manifest(game) != entries:  # publication may itself have been interrupted
+            _write_manifest(game, entries)
+        if kept:
+            os.remove(os.path.join(folder, kept))
+        _remove_empty_placement_dirs(game)
         raise
-    with f:   # a write failing from here on leaves the entry: restore_placed puts the original back
-        f.write(payload)
     print('placed', dest, 'over the original' if original is not None else '(new)')
 
 
@@ -501,12 +569,16 @@ def replace_placed(game: str, dest: str, payload: bytes) -> None:
     if _sha(path) != entry['payload_sha256']:
         raise RuntimeError(f'{dest} changed outside the test; left untouched')
     # A crash on either side of replace must leave the current bytes recognisable by restore_placed.
-    entry['previous_sha256'] = entry['payload_sha256']
-    entry['payload_sha256'] = hashlib.sha256(payload).hexdigest()
-    import modfiles
-    _write_manifest(game, entries)
-    modfiles.atomic_write(path, payload)
-    del entry['previous_sha256']
+    digest = hashlib.sha256(payload).hexdigest()
+    pending = dict(entry, previous_sha256=entry['payload_sha256'], payload_sha256=digest)
+    _write_manifest(game, [pending if e is entry else e for e in entries])
+    try:
+        modfiles.atomic_write(path, payload, expect=entry['payload_sha256'])
+    except modfiles.ChangedMeanwhile:
+        _write_manifest(game, entries)
+        raise
+    entry['payload_sha256'] = digest
+    entry.pop('previous_sha256', None)
     _write_manifest(game, entries)
 
 
@@ -515,6 +587,8 @@ def _unmake(game: str, entry: dict) -> None:
     (something else put in it since: it and those over it stay)."""
     for rel in reversed(entry.get('made_dirs', [])):
         path = os.path.join(game, 'Mods', rel)
+        if not os.path.exists(path):
+            continue  # an earlier restore may already have removed the inner folder
         if not os.path.isdir(path) or os.listdir(path):
             return
         os.rmdir(path)
@@ -534,51 +608,120 @@ def restore_placed(game: str) -> bool:
     uninstalled (when its session is there): a file still holding the payload gets its original back byte for byte
     (mtime too) or is removed when there was none; one already holding the original needs nothing; one changed by
     someone else is left as it is, with its original and its manifest entry kept (said so). The game must be closed.
-    True when nothing is left."""
+    True when nothing is left. Digest checks cannot cover a write between the final check and replacement (R4)
+    or distinguish a later byte-identical install (R5). Losing the manifest of additions only leaves no backups
+    from which to identify those additions (R8)."""
     require_closed()
-    left = []
-    for e in reversed(_manifest(game)):
+    try:
+        entries = _manifest(game)
+    except json.JSONDecodeError as exc:
+        print('invalid placement manifest, left untouched:', placed_dir(game), exc)
+        for name in unrecorded_placed(game, []):
+            print('unverified file kept at', os.path.join(placed_dir(game), name))
+        return False
+    for e in reversed(entries):
+        if e.get('restored') is True:
+            continue  # already committed, only the backup may still need removing
         path = os.path.join(game, 'Mods', e['dest'])
+        if 'temp' in e:
+            if not re.fullmatch(rf'{re.escape(NAME)}\.[0-9a-f]{{32}}\.tmp', e['temp']):
+                raise ValueError(f"invalid placement temporary name: {e['temp']!r}")
+            staged = os.path.join(os.path.dirname(path), e['temp'])
+            if os.path.lexists(staged):
+                os.remove(staged)
         kept = os.path.join(placed_dir(game), e['kept']) if e['kept'] else None
         now = _sha(path)
         if now in (e['payload_sha256'], e.get('previous_sha256', '')) and now != e['original_sha256']:
             if kept is None:
                 os.remove(path)
                 print('removed', path)
-            elif _sha(kept) == e['original_sha256']:
-                shutil.copy2(kept, path)
-                print('restored', path, 'byte for byte')
             else:
-                print('the kept original is missing or changed: left as it is:', path)
-                left.append(e)
-                continue
+                data = modfiles.read(kept)
+                if data is None or hashlib.sha256(data).hexdigest() != e['original_sha256']:
+                    print('the kept original is missing or changed: left as it is:', path)
+                    continue
+                stamp = e.get('mtime_ns', os.stat(kept).st_mtime_ns)
+                try:
+                    modfiles.atomic_write(path, data, mtime_ns=stamp, expect=now)
+                except modfiles.ChangedMeanwhile:
+                    print('changed by someone else during restore: left as it is:', path, 'original kept at', kept)
+                    continue
+                if _sha(path) != e['original_sha256']:
+                    raise OSError(f'{path}: restored digest mismatch')
+                print('restored', path, 'byte for byte')
         elif now != e['original_sha256']:
             print('changed by someone else during the run: left as it is:', path,
                   f'(its original kept at {kept})' if kept else '')
-            left.append(e)
             continue
-        if kept and os.path.exists(kept):
-            os.remove(kept)
+        elif kept:
+            # The payload may have been byte-identical to the original.
+            stamp = e.get('mtime_ns')
+            if stamp is None and _sha(kept) == e['original_sha256']:
+                stamp = os.stat(kept).st_mtime_ns
+            if stamp is not None:
+                stat = os.stat(path)
+                if stat.st_mtime_ns != stamp:
+                    os.utime(path, ns=(stat.st_atime_ns, stamp))
         _unmake(game, e)
-    left.reverse()
+        e['restored'] = True
+    # Commit before deleting originals. A replay must still verify the destination at deletion time.
+    if any(e.get('restored') is True for e in entries):
+        _write_manifest(game, entries)
+    left = []
+    for e in entries:
+        if e.get('restored') is not True:
+            left.append(e)
+        elif e['kept']:
+            kept = os.path.join(placed_dir(game), e['kept'])
+            if os.path.exists(kept):
+                path = os.path.join(game, 'Mods', e['dest'])
+                if _sha(kept) != e['original_sha256'] or _sha(path) != e['original_sha256']:
+                    print('backup or destination differs from the original:', path, 'backup kept at', kept)
+                    left.append(e)
+                    continue
+                os.remove(kept)
     _write_manifest(game, left)
-    if os.path.exists(os.path.join(placed_dir(game), 'manifest.json.tmp')):   # a manifest write that never finished
-        os.remove(os.path.join(placed_dir(game), 'manifest.json.tmp'))
-    stray = unrecorded_placed(game, left)
+    for name in ('manifest.json.tmp', 'manifest.json.tmp-edf6'):
+        tmp = os.path.join(placed_dir(game), name)
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    stray = []
+    for name in unrecorded_placed(game, left):
+        # Only a .part precedes the target swap for certain: it must become a .bak before
+        # publication. An unlisted .bak may be the only original after a lost manifest.
+        parent, leaf = os.path.split(name)
+        if parent == 'originals' and re.fullmatch(rf'{re.escape(NAME)}\.[0-9a-fA-F]{{32}}\.part', leaf):
+            os.remove(os.path.join(placed_dir(game), name))
+        else:
+            stray.append(name)
+    _remove_empty_placement_dirs(game)
     for name in stray:
+        hint = f'possible original: Mods/{name.replace("__", "/")}' if not os.path.dirname(name) else 'unknown destination'
         print('!!! not in the manifest, left as it is:', os.path.join(placed_dir(game), name),
-              '(an original kept by an earlier run: an older drive.py that recorded none, or a run killed while '
-              f'placing; it was Mods/{name.replace("__", "/")}): put it back or delete it by hand, then restore again')
-    if not left and not stray and os.path.isdir(placed_dir(game)):
-        os.rmdir(placed_dir(game))
+              f'({hint}, check by hand before restoring again)')
     if os.path.isfile(os.path.join(plugins(game), NAME + '.session.json')):
         uninstall(game)
     return not left and not stray
 
 
-def anything_left(game: str) -> bool:
-    """A run's placements (placed_dir) or its autopilot (its session) still in the game folder: restore_placed's work."""
-    return os.path.lexists(placed_dir(game)) or os.path.isfile(os.path.join(plugins(game), NAME + '.session.json'))
+def anything_left(game: str, profile: str = 'Mods') -> bool:
+    """A placement directory or owned autopilot session, even in an unmounted profile."""
+    directory = os.path.join(game, profile, 'Plugins')
+    return (os.path.lexists(os.path.join(directory, NAME + '.placed')) or
+            os.path.isfile(os.path.join(directory, NAME + '.session.json')))
+
+
+def restore(game: str) -> bool:
+    require_closed()
+    current, other = anything_left(game), anything_left(game, modfiles.AF_DIR)
+    if current and other:
+        print('both profiles have unfinished tests, neither touched:', plugins(game),
+              os.path.join(game, modfiles.AF_DIR, 'Plugins'))
+        return False
+    if other:
+        with test_mount(game):
+            return anything_left(game) and restore_placed(game)
+    return restore_placed(game)
 
 
 def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
@@ -589,17 +732,30 @@ def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
     except FileNotFoundError:
         return []
     known = {'manifest.json'} | {e['kept'] for e in entries if e['kept']}
+    originals = os.path.join(placed_dir(game), 'originals')
+    if os.path.isdir(originals):
+        names.remove('originals')
+        names.extend(os.path.join('originals', name) for name in os.listdir(originals))
     return sorted(n for n in names if n not in known)
 
 
 def ini_with(game: str, settings: tuple[str, ...]) -> bytes:
     """EDF6VehicleCrew.ini with `KEY=VALUE` settings set in [VehicleCrew] (tools/support_config.put), its encoding kept."""
     with open(os.path.join(plugins(game), 'EDF6VehicleCrew.ini'), 'rb') as f:
-        return ini_text_with(f.read(), settings)
+        return edit_ini(f.read(), settings)
 
 
 def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
-    """ini_with on an ini's bytes `raw`."""
+    """Preview an overlay on raw bytes, including the default mode for live and coverage runs."""
+    # These drivers compare the predicted launch bytes with the file on disk before accepting a sample or edit.
+    coverage = os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0')
+    if 'LivePerf=1' in settings or (coverage and 'StreamWorldProps=1' in settings):
+        settings = records.with_mode(settings, records.mode_of(None, settings))
+    return edit_ini(raw, settings)
+
+
+def edit_ini(raw: bytes, settings: tuple[str, ...]) -> bytes:
+    """Apply only the given settings to an ini's bytes."""
     import support_config
     bom = raw.startswith(b'\xef\xbb\xbf')
     text = raw[3 if bom else 0:].decode('utf-8')
@@ -628,19 +784,14 @@ def wanted_class() -> int:
     return 0x4000 if BELOW_NORMAL else 0x20
 
 
-def set_priority(pid: int) -> str:
-    """EDF6.exe `pid` in wanted_class() (its threads' own relative priorities kept): set either way, since it starts in what its
-    starter runs at. The class it is at then, in words."""
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x0200 | 0x1000, False, pid)   # PROCESS_SET_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return f'unknown (EDF6.exe not opened, error {k.GetLastError()})'
-    try:
-        set_ = k.SetPriorityClass(h, wanted_class())
-        why = '' if set_ else f' (setting {CLASSES[wanted_class()]} refused, error {k.GetLastError()})'
-        return CLASSES.get(k.GetPriorityClass(h), 'unknown') + why
-    finally:
-        k.CloseHandle(h)
+def set_priority(started: gamelaunch.Game) -> str:
+    """Set priority on the pinned process only."""
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.SetPriorityClass.argtypes = [wt.HANDLE, wt.DWORD]
+    k.GetPriorityClass.argtypes = [wt.HANDLE]
+    set_ = k.SetPriorityClass(started.handle, wanted_class())
+    why = '' if set_ else f' (setting {CLASSES[wanted_class()]} refused, error {ctypes.get_last_error()})'
+    return CLASSES.get(k.GetPriorityClass(started.handle), 'unknown') + why
 
 
 def launch(game: str) -> gamelaunch.Game:
@@ -653,9 +804,12 @@ def launch(game: str) -> gamelaunch.Game:
     def off_screen(hwnd: int) -> None:
         hide(hwnd)
         user32.SetForegroundWindow(before)
-    started = gamelaunch.launch(game, on_window=off_screen)
+    token = run_token(game)
+    if modfiles.read(os.path.join(plugins(game), NAME + '.run')) != token.encode('ascii'):
+        raise RuntimeError('autopilot run token does not match the installed session')
+    started = gamelaunch.launch(game, on_window=off_screen, env_extra={'EDF6_AUTOPILOT_RUN': token})
     global priority
-    priority = set_priority(started.pid)
+    priority = set_priority(started)
     print(f'EDF6.exe {started.pid} at {priority} priority')
     print('window', hex(started.hwnd), f'off screen (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
     return started
@@ -677,29 +831,24 @@ class Gate:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.state = Gate.OPEN
-        self.pid: int | None = None              # the EDF6.exe the run itself started: the only one its `during` may end
+        self.quit_sent = False
+        self.started: gamelaunch.Game | None = None
 
-    def end(self, state: int, then: Callable[[], None] | None = None) -> None:
-        """At least `state` from now on, and `then` (the quit command) done under the same lock."""
+    def end(self, state: int, then: Callable[[], bool | None] | None = None) -> None:
+        """Block writers even when quit fails. Only a successful callback consumes the command."""
         with self.lock:
             self.state = max(self.state, state)
-            if then:
-                then()
+            if self.state == state == Gate.QUITTING and not self.quit_sent and then is not None:
+                self.quit_sent = then() is not False
 
+    @contextlib.contextmanager
     def writing(self, release: bool = False):  # noqa: ANN201 - a context manager holding the lock
         """The lock held for one write: RunEnded once the end began (a key's release: once CLOSED only)."""
-        gate = self
-
-        class _Held:
-            def __enter__(self) -> None:
-                gate.lock.acquire()
-                if gate.state >= (Gate.CLOSED if release else Gate.QUITTING):
-                    gate.lock.release()
-                    raise RunEnded('the run ended first: nothing written into the game folder')
-
-            def __exit__(self, *exc: object) -> None:
-                gate.lock.release()
-        return _Held()
+        with self.lock:
+            if (self.state >= (Gate.CLOSED if release else Gate.QUITTING)
+                    or (self.started is not None and not self.started.alive())):
+                raise RunEnded('the run ended first: nothing written into the game folder')
+            yield
 
 
 def replace_open(src: str, dst: str) -> None:
@@ -742,10 +891,11 @@ def key(game: str, spec: str, ms: int, gate: Gate | None = None) -> None:
     if not os.path.isfile(os.path.join(plugins(game), NAME + '.session.json')) or not game_pids():
         # A keys file written with no session would be left behind and block the next install.
         raise RuntimeError('no autopilot session with the game running: no keys written')
+    token = run_token(game)
     path = os.path.join(plugins(game), NAME + '.keys')
     def write(text: str) -> None:
         with open(path + '.tmp', 'w') as f:
-            f.write(text)
+            f.write(token + ' ' + text if text else token)
         replace_open(path + '.tmp', path)
     def release() -> None:
         if gate is None:
@@ -833,12 +983,23 @@ def command(game: str, text: str, gate: Gate | None = None) -> None:
         with gate.writing():
             command(game, text)
         return
+    token = run_token(game)
     path = os.path.join(plugins(game), NAME + '.cmd')
     with open(path + '.tmp', 'w') as f:
-        f.write(text)
+        f.write('\n'.join(f'{token} {line}' for line in text.splitlines() if line))
     # The plugin's poll holds the command file open (FILE_SHARE_DELETE) as the keys file's: os.replace refuses it
     # then (WinError 5, PR #364), the POSIX rename takes and the poll reads the new file the next time.
     replace_open(path + '.tmp', path)
+
+
+def quit_game(game: str, started: gamelaunch.Game | None) -> bool:
+    active = game_pids()
+    pid = started.pid if started else None
+    if not started or not started.alive() or active != [pid]:
+        print(f'quit not sent: launched pid={pid}, running={active}')
+        return False
+    command(game, 'quit')
+    return True
 
 
 def mem(game: str, n: int) -> None:
@@ -856,7 +1017,7 @@ def rows(game: str) -> list[str]:
         return []
 
 
-def wait_for(game: str, text: str, seconds: float) -> bool:
+def wait_for(game: str, text: str, seconds: float, started: gamelaunch.Game) -> bool:
     """TEXT in the autopilot's log within SECONDS; False at once when the game exits or shows a message box (its
     text printed: an error the run would otherwise only time out on)."""
     end = time.monotonic() + seconds
@@ -867,10 +1028,9 @@ def wait_for(game: str, text: str, seconds: float) -> bool:
                 return False
             if text in row:
                 return True
-        pids = game_pids()
-        if not pids:
+        if not started.alive():
             return False
-        boxes = [w for w in gamelaunch.windows(set(pids)) if w[2] == gamelaunch.DIALOG_CLASS]
+        boxes = [w for w in gamelaunch.windows({started.pid}) if w[2] == gamelaunch.DIALOG_CLASS]
         if boxes:
             print('the game shows a message box:', ' | '.join(gamelaunch.dialog_text(w[0]) for w in boxes))
             return False
@@ -878,20 +1038,18 @@ def wait_for(game: str, text: str, seconds: float) -> bool:
     return False
 
 
-def _finish_late_exit(pid: int, allowance: int = 90) -> bool:
+def _finish_late_exit(started: gamelaunch.Game, allowance: int = 90) -> bool:
     """Keep our lease during a slow, already requested exit. Never send another input.
 
     This only protects cleanup. The observation still fails its original deadline.
     A different or additional process can't be assumed to belong to this run.
     """
-    if pid <= 0:
-        return False
     for second in range(allowance + 1):
         active = game_pids()
         if not active:
             print(f'late shutdown completed after {second} more seconds, keeping timeout verdict')
             return True
-        if active != [pid] or second == allowance:
+        if not started.alive() or active != [started.pid] or second == allowance:
             return False
         time.sleep(1)
     return False
@@ -901,9 +1059,26 @@ def commit_of(row: str) -> float:
     return float(row.split('commit ')[1].split(' MB')[0])
 
 
+def _collect_calls(directory: str, before: set[str], out: str) -> list[str]:
+    try:
+        if game_pids():
+            print('D3D11 calls: game still running, records left in the game directory')
+            return []
+        files = records.collect(directory, before, out)
+        if files:
+            print(records.summary(files, out))
+            return files
+        else:
+            print('D3D11 calls: no record (the DLL under test has no D3DCalls, or the attach failed: see the log)')
+    except Exception as e:
+        print(f'D3D11 calls: collection failed: {e!r}')
+    return []
+
+
 def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None, *,
         extra: tuple[str, ...] = (), loadout: str | None = None, shots: str | None = None,
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
+        calls: int | None = None, calls_out: str | None = None, calls_upload: bool | None = None,
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
         probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
@@ -926,9 +1101,37 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         print(f'Invalid negative mission row: {mission}')
         return 1
     put_back, silent = [False], [False]
-    rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
-                  keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
+    mode = records.mode_of(calls, ini)
+    directory = plugins(game)
+    # A run that places its own ini decides everything in it: a second placement of the same file is refused.
+    own_ini = any(item.partition('=')[2].replace('\\', '/').lower() == 'plugins/edf6vehiclecrew.ini' for item in place)
+    if own_ini or not os.path.isfile(os.path.join(directory, 'EDF6VehicleCrew.ini')):
+        if mode:
+            print(f'D3D11 calls: {"the run places its own" if own_ini else "no"} EDF6VehicleCrew.ini, not recorded')
+            mode = 0
+            ini = tuple(s for s in ini if records.ini_value((s,)) is None)
+    else:
+        if mode:
+            try:
+                before = records.existing(directory)
+            except OSError as e:
+                # Without the pre-launch snapshot we cannot safely identify this run's files.
+                print(f'D3D11 calls: snapshot failed: {e!r}')
+                mode = 0
+                ini = tuple(s for s in ini if records.ini_value((s,)) is None)
+        ini = records.with_mode(ini, mode)
+    try:
+        rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
+                      keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
+                      gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
+    finally:
+        if mode:
+            files = _collect_calls(directory, before, calls_out or os.path.join(ROOT, 'tmp', 'd3d-calls'))
+            if calls_upload is None:
+                calls_upload = os.environ.get('EDF6_D3D_CALLS_UPLOAD') != '0'
+            if files and put_back[0] and calls_upload:
+                import testhub
+                testhub.submit_calls(files)
     return rc if put_back[0] and silent[0] else rc or 1
 
 
@@ -954,16 +1157,19 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                                  *([cycle_command(*cycle)] if cycle else [])]))
         try:
             started = launch(game)
-            gate.pid = getattr(started, 'pid', None)
+            gate.started = started
         except gamelaunch.LaunchFailed as e:
             print('the game did not start:', e)
             return 1
-        if not wait_for(game, ' SCRIPT HQMain stays:' if hq else ' SCRIPT HQMain -> PlayMission_Offline:', 240):
+        if not wait_for(game, ' SCRIPT HQMain stays:' if hq else ' SCRIPT HQMain -> PlayMission_Offline:', 240, started):
             print('the HQ menu never came (see the log)' if hq else 'the mission never started (see the log)')
             # The game this run started (a message box up, e.g. 7_0 "a file is missing", or stuck loading): closed
             # again, so what was placed is put back below instead of staying behind a game nobody plays.
             if isinstance(started, gamelaunch.Game):
-                gamelaunch.abandon(game, started.pid, None)
+                gamelaunch.abandon(game, started, None)
+            return 1
+        if not started or not started.alive():
+            print('the launched game is no longer running')
             return 1
         print('the HQ menu shown' if hq else 'mission started', '; staying', seconds, 's')
         start = time.time()
@@ -982,7 +1188,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                 if cycled:
                     break
                 next_look = now + 2
-            if not game_pids():
+            if not started.alive():
                 print('the game exited before the observation period ended')
                 return 1
             if nudge_at and now >= nudge_at:
@@ -991,15 +1197,15 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             if shots and now >= next_shot:
                 os.makedirs(shots, exist_ok=True)
                 try:
-                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'), native=native_shots)
+                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'), started.hwnd, native=native_shots)
                 except (RuntimeError, AssertionError) as e:
                     print('no picture:', e)
                 next_shot += every
             while pending and now >= start + pending[0][1]:
                 spec, at, ms = pending.pop(0)
-                hold_keys(game, spec, ms, shots, f'{int(at):04d}s-{spec.replace("+", "_")}')
+                hold_keys(game, spec, ms, shots, f'{int(at):04d}s-{spec.replace("+", "_")}', gate)
             time.sleep(min(1.0, every / 2))
-        if not game_pids():
+        if not started.alive():
             print('the game exited before quit was requested')
             return 1
         if cycle:
@@ -1007,9 +1213,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             cycled = cycled or cycle_outcome(log)
             print(cycle_report(log, cycle[0], cycled))
         # under the gate's lock: no `next` / key / range file of `during` after it (nothing overwrites the quit)
-        gate.end(Gate.QUITTING, lambda: command(game, 'quit'))
+        gate.end(Gate.QUITTING, lambda: quit_game(game, started))
         for _ in range(quit_wait):   # (a game at a few fps takes minutes to leave a mission)
-            if not game_pids():
+            if not started.alive():
                 break
             time.sleep(1)
         log = rows(game)
@@ -1021,9 +1227,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         print('at the mission start:', start)
         print(f'commit peak sampled {peak:.0f} MB, process peak commit {reported_peak:.0f} MB')
         print('last:', mem_rows[-1] if mem_rows else None)
-        if game_pids():
+        if started.alive():
             print(f'the game did not exit in {quit_wait} s', flush=True)
-            if not isinstance(started, gamelaunch.Game) or not _finish_late_exit(started.pid):
+            if not _finish_late_exit(started):
                 print('game left running, no further commands or file changes')
             return 1
         return 0 if not cycle or cycled == 'done' else 1
@@ -1078,7 +1284,7 @@ def tour_during(game: str, missions: list[str], difficulty: int, count: int, sta
                 end = time.time() + 600
                 how = None
                 while time.time() < end and not (how := entry_outcome(rows(game)[seen:], k)):
-                    if not game_pids() or gate.state != Gate.OPEN:
+                    if gate.state != Gate.OPEN or not gate.started or not gate.started.alive():
                         result['error'] = f'the game or the run ended before load {k} ({mission}) ran'
                         return
                     time.sleep(1)
@@ -1221,15 +1427,15 @@ def cycle_report(log: list[str], count: int, outcome: str | None) -> str:
     return f'cycle {how}: left {left} of {count}, entered {entered} (the first mission included)'
 
 
-def hold_keys(game: str, spec: str, ms: int, shots: str | None, name: str) -> None:
+def hold_keys(game: str, spec: str, ms: int, shots: str | None, name: str, gate: Gate) -> None:
     """A scheduled key hold of `run`, with the window's picture just before, halfway through the hold (what the held
     input moves, while it is still held) and just after when pictures are kept."""
     def picture(when: str) -> None:
-        if not shots:
+        if not shots or not gate.started or not gate.started.alive():
             return
         os.makedirs(shots, exist_ok=True)
         try:
-            shot(os.path.join(shots, f'{name}-{when}.png'))
+            shot(os.path.join(shots, f'{name}-{when}.png'), gate.started.hwnd)
         except (RuntimeError, AssertionError) as e:
             print('no picture:', e)
     picture('before')
@@ -1238,7 +1444,7 @@ def hold_keys(game: str, spec: str, ms: int, shots: str | None, name: str) -> No
     if during:
         during.start()
     try:
-        key(game, spec, ms)
+        key(game, spec, ms, gate)
     finally:
         if during:
             during.join()
@@ -1273,6 +1479,10 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
+        if argv[i] == '--no-calls-upload':
+            options['calls_upload'] = False
+            i += 1
+            continue
         if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot'):
             if argv[i] != '--cycle-reboot':
                 options[argv[i][2:].replace('-', '_')] = True
@@ -1281,11 +1491,15 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
             i += 1
             continue
         if argv[i] in ('--cmd', '--loadout', '--shots', '--key', '--place', '--ini', '--every', '--cycle',
-                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts'):
+                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts', '--calls', '--calls-out'):
             if i + 1 >= len(argv):
                 raise SystemExit(argv[i] + ' needs a value')
             if argv[i] == '--cmd':
                 extra.append(argv[i + 1])
+            elif argv[i] == '--calls':
+                options['calls'] = records.parse_mode(argv[i + 1])
+            elif argv[i] == '--calls-out':
+                options['calls_out'] = argv[i + 1]
             elif argv[i] == '--key':
                 keys.append(key_option(argv[i + 1]))
             elif argv[i] == '--place':
@@ -1401,8 +1615,7 @@ def command_main(argv: list[str]) -> int:
             print('AUDIO FAIL:', fault)
             return 1
     elif cmd == 'restore':
-        with test_mount(game):
-            return 0 if restore_placed(game) else 1
+        return 0 if restore(game) else 1
     elif cmd == 'launch':
         launch(game)
     elif cmd == 'hide':
@@ -1430,8 +1643,9 @@ def command_main(argv: list[str]) -> int:
             options['gate'] = Gate()
             options['during'] = tour_during(game, tour['missions'], difficulty, tour['count'], tour['stay'], loadouts,
                                             options['gate'], result)
-        rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
-                 int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
+        with test_mount(game):
+            rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
+                     int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
         if tour:
             print(f'tour: {result["entered"]} of {tour["count"]} loads ran' +
                   (f'; stopped: {result["error"]}' if result['error'] else ''))

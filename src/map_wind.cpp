@@ -475,7 +475,7 @@ struct Atmosphere {
     }
 };
 const Atmosphere& AirTable() noexcept {
-    static const Atmosphere air;
+    static const Atmosphere& air=*new Atmosphere;   // on first use, not in the image (plugin_image_size_guard)
     return air;
 }
 struct Obstacle {

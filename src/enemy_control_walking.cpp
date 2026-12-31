@@ -44,7 +44,7 @@ const char* Id(unsigned ordinal) noexcept {
     struct Labels {std::array<Label,kMaxActions> items{};Labels() noexcept {
         for(unsigned i=0;i<kMaxActions;++i)std::snprintf(items[i].id,sizeof(items[i].id),"walking_attack_%u",i);
     }};
-    static const Labels labels;return ordinal<kMaxActions ? labels.items[ordinal].id : nullptr;
+    static const Labels& labels=*new Labels;return ordinal<kMaxActions ? labels.items[ordinal].id : nullptr;
 }
 bool Family(const NativeLease& lease) noexcept {
     if(!lease.profile || lease.profile->kind!=Kind::walking)return false;
@@ -303,7 +303,7 @@ bool CommitWalkingAction(const NativeLease& lease,unsigned ordinal,std::uint64_t
         if(entry->nativeInFlight || !Ready(lease) || !Pin(lease.control))return false;
         bool result=false;Scope scope{&lease,lease.object,lease.control,row,false};Scope* prior=selection;
         __try {
-            if(!Identity(lease) || !Ready(lease))return false;
+            if(!Identity(lease) || !Ready(lease))__leave;
             entry->nativeInFlight=true;entry->sequence=sequence;entry->ordinal=ordinal;entry->seed3=pre3E8;entry->seed4=pre490;entry->partOrdinal=prePartOrdinal;entry->result=false;
             Put<std::uint64_t>(lease.object,0x3E8,pre3E8);Put<std::uint64_t>(lease.object,0x490,pre490);
             lease.object[0x1940]=prePartOrdinal;
@@ -343,24 +343,25 @@ bool ExecuteWalkingAction(const NativeLease& lease,unsigned ordinal,std::uint64_
         }
         if(!Ready(lease) || (networked && !WalkingAcceptedCanQueue(lease)))return false;
         Entry* entry=Owner(lease,true);if(!entry)return false;
-        entry->intentInFlight=true;
+        bool done=false;entry->intentInFlight=true;
         __try {
-            if(!SetSeed(lease,seed))return false;
-            if(!Identity(lease))return false; // extension seeding may hand the lease back reentrantly
+            if(!SetSeed(lease,seed))__leave;
+            if(!Identity(lease))__leave; // extension seeding may hand the lease back reentrantly
             const auto pre3=At<std::uint64_t>(lease.object,0x3E8),pre4=At<std::uint64_t>(lease.object,0x490);
             if(networked) {
-                if(!BeginWalkingAcceptedAction(lease,ordinal,sequence,pre3,pre4))return false;
+                if(!BeginWalkingAcceptedAction(lease,ordinal,sequence,pre3,pre4))__leave;
                 began=true;
             }
             if(!CommitWalkingAction(lease,ordinal,sequence,pre3,pre4)) {
                 if(began)CancelWalkingAcceptedAction(lease);
-                return false;
+                __leave;
             }
             entry->intentSeed=seed;entry->intentKnown=true;
             entry->published=!networked || QueueWalkingAcceptedAction(lease,ordinal,sequence,pre3,pre4);
             began=false;
-            return entry->published;
+            done=entry->published;
         } __finally {entry->intentInFlight=false;}
+        return done;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         if(began)CancelWalkingAcceptedAction(lease);
         return false;

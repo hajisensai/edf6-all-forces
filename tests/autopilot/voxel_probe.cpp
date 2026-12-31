@@ -61,7 +61,7 @@ constexpr unsigned kGroupWrapper=0x20B2970,kCastRay=0x11A7EE0,kHitReset=0xFDF00,
 constexpr unsigned kDrawCalls[2]={0x175039,0x175F44},kDraw=0x175BF0,kMeshCall=0x175E60,kMesh=0x10FF620,kUnitPose=0x1701D0;
 constexpr unsigned kViewEndCall=0x11E3AE2,kViewEnd=0x11B63A0;
 constexpr unsigned kStepCalls[2]={0x1199359,0x1199479},kStep=0x11AD780;
-constexpr unsigned kSetTurn=0x11B1760;           // a body's angular velocity, the world's axes (docs/gravity-re.md)
+constexpr unsigned kSetTurn=0x11B1760;           // a body's angular velocity, the world's axes (docs/re/gravity-re.md)
 constexpr std::size_t kSetProperties=0x1756888,kRenderer=0x2136FF0,kSwapChain=0x90;
 constexpr std::size_t kBodyStride=0xB0,kMotionStride=0x80,kAabbTable=0x20F1930;
 constexpr std::uint32_t kLayerBuilding=crew::voxel::kStandingLayer,kRayBuilding=0x1B,kRayMap=0x16;
@@ -304,7 +304,7 @@ bool ExtentAt(const Byte* body,const float* at,Extent* out) noexcept {
                            return f!=nullptr;
                        },out);
 }
-// The group filter's layer table (docs/havok-group-filter-re.md): bit a of row b.
+// The group filter's layer table (docs/re/havok-group-filter-re.md): bit a of row b.
 bool LayersMeet(std::uint32_t a,std::uint32_t b) noexcept {
     const Byte* const filter=At<const Byte*>(At<const Byte*>(image,kGroupWrapper),8);
     return (At<std::uint32_t>(filter,0x24+4*std::size_t{b&31u})>>(a&31u)&1u)!=0;

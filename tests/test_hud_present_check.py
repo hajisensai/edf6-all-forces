@@ -7,8 +7,6 @@ from hud_present_check import assess, regions
 TARGET = ("FLIP HUD samples installed=1\n"
           "FLIP HUD allocate extent=3840x2160 samples=8/4294967295 format=28\n"
           "FLIP HUD refresh extent=3840x2160 samples=8/4294967295 format=28\n")
-DIRECT = ("PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active\n"
-          "PRESENT12 direct frames=5 ring_waits=0\n")
 FLIP = "FLIP resolved 3840x2160 MSAA 8 to presentation buffer\n"
 GOOD = [dict(visible=True) for _ in range(3)]
 
@@ -54,22 +52,37 @@ class TestHud(unittest.TestCase):
                 self.assertFalse(evidence['visible'])
                 self.assertEqual(evidence[region], 0)
 
+    def test_wide_broken_rifle_sight(self):
+        class Rifle(Display):
+            def __getitem__(self, xy):
+                x, y = xy[0]-640, xy[1]-360
+                if self.red(x, y, x*x+y*y):
+                    return 228, 6, 10, 255
+                return super().__getitem__(xy)
+        fixture = Rifle(missing='reticle', infantry=True)
+        for r in (54, 68, 94):
+            fixture.red = lambda x, y, d: (r-1)**2 <= d <= (r+1)**2 and min(abs(x), abs(y)) > 10
+            self.assertTrue(regions(fixture, 'infantry')['visible'])
+            self.assertFalse(regions(fixture, 'tank')['visible'])
+        # No fourth quadrant, or a broad patch of red instead of a ring.
+        fixture.red = lambda x, y, d: 66**2 <= d <= 68**2 and (x < 0 or y < 0)
+        self.assertFalse(regions(fixture, 'infantry')['visible'])
+        fixture.red = lambda x, y, d: 48**2 <= d <= 94**2
+        self.assertFalse(regions(fixture, 'infantry')['visible'])
+
     def test_actual_chain(self):
-        self.assertTrue(assess(TARGET + DIRECT, GOOD)['verified'])
-        self.assertTrue(assess(TARGET + FLIP, GOOD, direct=False)['verified'])
-        self.assertFalse(assess(TARGET + FLIP, GOOD)['verified'])
-        self.assertFalse(assess(TARGET + FLIP + DIRECT, GOOD, direct=False)['verified'])
+        self.assertTrue(assess(TARGET + FLIP, GOOD)['verified'])
 
     def test_stale_or_empty(self):
-        for text in (TARGET + DIRECT.replace('frames=5', 'frames=0'),
-                     TARGET.replace('allocate', 'missing') + DIRECT,
-                     TARGET.replace('samples=8/', 'samples=1/') + DIRECT,
-                     TARGET + DIRECT.replace('format=28', 'format=24'),
-                     TARGET + DIRECT.replace('3840x2160', '2560x1440'),
-                     TARGET + DIRECT + 'PRESENT12 submission failed'):
+        for text in (TARGET, FLIP,
+                     TARGET.replace('allocate', 'missing') + FLIP,
+                     TARGET.replace('samples=8/', 'samples=1/') + FLIP,
+                     TARGET.replace('format=28', 'format=24', 1) + FLIP,
+                     TARGET + FLIP.replace('3840x2160', '2560x1440'),
+                     TARGET + FLIP.replace('MSAA 8', 'MSAA 4')):
             self.assertFalse(assess(text, GOOD)['verified'], text)
-        self.assertFalse(assess(TARGET + DIRECT, GOOD[:2])['verified'])
-        self.assertFalse(assess(TARGET + DIRECT, GOOD + [dict(visible=False)])['verified'])
+        self.assertFalse(assess(TARGET + FLIP, GOOD[:2])['verified'])
+        self.assertFalse(assess(TARGET + FLIP, GOOD + [dict(visible=False)])['verified'])
 
 
 if __name__ == '__main__':

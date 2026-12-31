@@ -171,7 +171,7 @@ check(srcscan.before(srcscan.code(out), 'gravity::Round(', 'OutRound(') and re.s
       'a unit\'s way out is looked for by its own controller\'s size (run 25: an ant\'s 2 m ball put 0.6 m off a wall)')
 check('kVehicleWayMost' in srcscan.masked(srcscan.function(src, 'PutVehicleOut')) and srcscan.calls(srcscan.function(src, 'PutVehicleOut'), 'Aloft'),
       'a vehicle goes no farther than its own limit, and one in the air stays as high')
-visit = srcscan.function(world, 'BattleVisit')
+visit = srcscan.function(world, 'BattleVisitInline')
 check(visit and re.search(r'if\(o\[kDead\]\) \{[^}]*PlayerVehicle\(o\)[^}]*,true\}\);\s*return;', srcscan.masked(visit)), 'what a dead player lies in is told as a player\'s')
 rooms = srcscan.function(src, 'RoomTick')
 check(rooms and srcscan.masked(rooms).count('RoomOver(') == 2 and srcscan.masked(rooms).count('RoomFail(') == 6 and srcscan.calls(srcscan.function(src, 'RoomFail'), 'RoomNextCase'),

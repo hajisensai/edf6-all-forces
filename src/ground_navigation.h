@@ -23,6 +23,10 @@ inline float GridEstimate(Point a,Point b) noexcept {
     return (std::max)(dx,dz)+0.41421356f*(std::min)(dx,dz);
 }
 constexpr float kWaypointReach=0.45f;
+// WalkEdge and its query budget use half-metre samples for both vehicles and infantry.
+inline int EdgeSamples(float distance) noexcept {
+    return (std::max)(1,static_cast<int>(std::ceil(distance/0.5f)));
+}
 struct Profile {
     float radius=0.65f,height=1.8f,step=0.55f,cell=2.0f;
     float maxWaterDepth=0.35f; // conservative wading allowance, not swimming/amphibious navigation
@@ -186,6 +190,9 @@ struct BasicState {
     bool searchingAhead{},aheadFailed{};
     // The goal and stop of the last Navigate call (Coast walks on only for the same ones).
     Point target{};float stop{};
+    // Cached stationary arrival support check so parked vehicles do not fire 15 Havok rays at 60 Hz.
+    // Cleared on any terrain mutation (RefreshGround), hull change, movement > 0.25 m, or every 250 ms.
+    Point arrivedFrom{};std::uint64_t arrivedAt{};bool arrivedChecked{};
     RouteAreas areas{};
 };
 using State=BasicState<kNodes>;
@@ -195,7 +202,7 @@ inline void Begin(State& s,Point from,Point goal,Profile p,std::uint64_t ms) noe
     s.areas.Clear();
     s.active=-1;s.direction=0;s.length=s.cursor=0;s.partial=false;
     s.origin=from;s.goal=goal;s.profile=p;s.failed=false;s.initialized=true;
-    s.progress=from;s.progressAt=ms;s.lastAt=ms;s.checked=false;
+    s.progress=from;s.progressAt=ms;s.lastAt=ms;s.checked=false;s.arrivedChecked=false;
     s.searchingAhead=s.aheadFailed=false;
     // The cells are placed as the search places them (origin + index * cell), so a cell's estimate is whole steps.
     s.aim={from.x+std::round((goal.x-from.x)/p.cell)*p.cell,goal.y,from.z+std::round((goal.z-from.z)/p.cell)*p.cell};
@@ -238,6 +245,13 @@ inline bool Path(State& s,int end,Point goal) noexcept {
     // Appended: the waypoint walked to is the same one (path[0] now), its edge's check still the actor's (Fresh); a
     // check dropped here stood every soldier whose search ahead ended on a frame the shared budget had none left.
     s.path[s.length++]=goal;s.cursor=0;if(!keep)s.checked=false;
+    if(!s.searchingAhead) {
+        // Narrow watched areas from the full A* explored frontier to the chosen route itself so
+        // distant shell craters on discarded search branches do not invalidate a valid route.
+        s.areas.Clear();
+        Point prev=s.origin;
+        for(int i=0;i<s.length;++i){s.areas.Include(prev,s.path[i],s.profile.radius);prev=s.path[i];}
+    }
     s.partial=false;s.searchingAhead=s.aheadFailed=false;return true;
 }
 // Profile::horizon: the route's prefix up to node `end` (never the start) to walk now, the search resumed from its end.
@@ -406,16 +420,33 @@ Result Navigate(State& s,Point from,Point goal,float stop,std::uint64_t ms,Point
     if(!Finite(from)||!Finite(goal)||!std::isfinite(stop)||!(p.cell>0.0f && p.cell<=8.0f)||
        !(p.step>0.0f && p.step<=1.0f)||!(p.radius>0.0f && p.radius<=10.0f)||
        !(p.height>p.step && p.height<=20.0f)||!(p.maxWaterDepth>=0.0f && p.maxWaterDepth<=2.0f)||
-       !(p.waypointRadius>0.0f && p.waypointRadius<=p.cell)||!(p.greed>=1.0f && p.greed<=4.0f))return Result::blocked;
+       !(p.waypointRadius>0.0f && p.waypointRadius<=p.cell)||
+       !(p.greed>=1.0f && p.greed<=4.0f))return Result::blocked;
     s.target=goal;s.stop=stop;
     if(Horizontal(from,goal)<=stop && std::fabs(from.y-goal.y)<=p.step) {
+        if(s.arrivedChecked && ms>=s.arrivedAt && ms-s.arrivedAt<250 &&
+           Horizontal(from,s.arrivedFrom)<=0.25f && std::fabs(from.y-s.arrivedFrom.y)<=0.15f &&
+           p.radius==s.profile.radius && p.height==s.profile.height && p.step==s.profile.step &&
+           p.maxWaterDepth==s.profile.maxWaterDepth) {
+            s.lastAt=ms;
+            return Result::arrived;
+        }
         Point supported{};const Edge e=edge(from,from,supported);
-        return e==Edge::open ? Result::arrived : e==Edge::pending ? Result::pending : Result::blocked;
+        if(e==Edge::open) {
+            s.areas.Include(from,from,p.radius);
+            s.arrivedChecked=true;s.arrivedAt=ms;s.arrivedFrom=from;
+            s.profile=p;s.lastAt=ms;
+            return Result::arrived;
+        }
+        s.arrivedChecked=false;
+        return e==Edge::pending ? Result::pending : Result::blocked;
     }
+    s.arrivedChecked=false;
     const bool moved=!s.initialized||Horizontal(goal,s.goal)>p.cell*8.0f||std::fabs(goal.y-s.goal.y)>p.step;
     const bool other=!s.initialized||
         p.radius!=s.profile.radius||p.height!=s.profile.height||p.step!=s.profile.step||p.cell!=s.profile.cell||
-        p.maxWaterDepth!=s.profile.maxWaterDepth||p.waypointRadius!=s.profile.waypointRadius||p.greed!=s.profile.greed||
+        p.maxWaterDepth!=s.profile.maxWaterDepth||p.waypointRadius!=s.profile.waypointRadius||
+        p.greed!=s.profile.greed||
         p.horizon!=s.profile.horizon||p.ahead!=s.profile.ahead||
         ms<s.lastAt||ms-s.lastAt>2000;
     if(moved){s.legBest=1e30f;s.legStale=0;s.legWalked=false;}
@@ -472,9 +503,50 @@ template<class Ground,class Clear,class Hull>
 bool WalkEdge(Point a,Point b,Point& out,Profile p,Ground ground,Clear clear,Hull hull) noexcept {
     const float distance=Horizontal(a,b);
     if(!Finite(a)||!Finite(b)||distance>p.cell*3.0f)return false;
-    const int steps=(std::max)(1,static_cast<int>(std::ceil(distance/0.5f)));
+    const int steps=EdgeSamples(distance);
     const float rx=distance>0.001f ? -(b.z-a.z)/distance*p.radius : p.radius;
     const float rz=distance>0.001f ? (b.x-a.x)/distance*p.radius : 0.0f;
+    // Fast exact path for all bounded edges (distance <= cell*3 <= 24m => steps <= 48):
+    // 1. Skip the duplicate side==0 ground() query (foot == at, already probed on the center line).
+    // 2. Coalesce collinear consecutive horizontal clear()/hull() sub-segments along flat/constant-slope
+    //    runs into a single raycast, reducing 72-108 horizontal Havok rays per vehicle edge to ~9.
+    if(steps<=64) {
+        Point pts[65];
+        pts[0]=a;
+        Point previous=a;
+        for(int i=1;i<=steps;++i) {
+            const float t=static_cast<float>(i)/static_cast<float>(steps);
+            Point at{a.x+(b.x-a.x)*t,previous.y,a.z+(b.z-a.z)*t};
+            if(!ground(at,p.step,at.y)||std::fabs(at.y-previous.y)>p.step)return false;
+            for(int side=-1;side<=1;++side) {
+                const float offset=static_cast<float>(side);
+                Point foot{at.x+rx*offset,at.y,at.z+rz*offset};
+                float floor=at.y;
+                if(side!=0 && (!ground(foot,p.step,floor)||std::fabs(floor-at.y)>p.step))return false;
+                Point low{foot.x,floor+0.08f,foot.z},high{foot.x,floor+p.height,foot.z};
+                if(!clear(low,high) || (side==0 && !hull(low,high)))return false;
+            }
+            pts[i]=at;
+            previous=at;
+        }
+        const float levels[3]={p.step+0.08f,p.height*0.65f,p.height};
+        for(int side=-1;side<=1;++side) {
+            const float ox=rx*static_cast<float>(side),oz=rz*static_cast<float>(side);
+            for(int k0=0;k0<steps;) {
+                const float dy=pts[k0+1].y-pts[k0].y;
+                int k1=k0+1;
+                while(k1<steps && std::fabs((pts[k1+1].y-pts[k1].y)-dy)<=1e-4f)++k1;
+                for(int level=0;level<3;++level) {
+                    const float h=levels[level];
+                    const Point start{pts[k0].x+ox,pts[k0].y+h,pts[k0].z+oz};
+                    const Point end{pts[k1].x+ox,pts[k1].y+h,pts[k1].z+oz};
+                    if(!clear(start,end) || (side==0 && !hull(start,end)))return false;
+                }
+                k0=k1;
+            }
+        }
+        out=previous;return true;
+    }
     Point previous=a;
     for(int i=1;i<=steps;++i) {
         const float t=static_cast<float>(i)/static_cast<float>(steps);
@@ -482,8 +554,9 @@ bool WalkEdge(Point a,Point b,Point& out,Profile p,Ground ground,Clear clear,Hul
         if(!ground(at,p.step,at.y)||std::fabs(at.y-previous.y)>p.step)return false;
         for(int side=-1;side<=1;++side) {
             const float offset=static_cast<float>(side);
-            Point foot{at.x+rx*offset,at.y,at.z+rz*offset};float floor{};
-            if(!ground(foot,p.step,floor)||std::fabs(floor-at.y)>p.step)return false;
+            Point foot{at.x+rx*offset,at.y,at.z+rz*offset};
+            float floor=at.y;
+            if(side!=0 && (!ground(foot,p.step,floor)||std::fabs(floor-at.y)>p.step))return false;
             Point low{foot.x,floor+0.08f,foot.z},high{foot.x,floor+p.height,foot.z};
             if(!clear(low,high) || (side==0 && !hull(low,high)))return false;
             for(int level=0;level<3;++level) {
@@ -522,7 +595,8 @@ bool OutsideCircle(Point a,Point b,Point c,float r,Piece piece) noexcept {
 namespace crew {
 inline npc::navigation::Profile GroundVehicleProfile() noexcept {
     npc::navigation::Profile profile;
-    profile.radius=3.5f;profile.height=3.0f;profile.cell=4.0f;profile.waypointRadius=1.5f;profile.horizon=120.0f;
+    profile.radius=3.5f;profile.height=3.0f;profile.cell=4.0f;profile.waypointRadius=1.5f;
+    profile.greed=1.75f;profile.horizon=120.0f;
     return profile;
 }
 // Whether GroundNavigate(state, ...) this frame would return pending at once, its waypoint its `from`, without a
@@ -548,7 +622,7 @@ struct Hull {
 npc::navigation::Result GroundNavigate(npc::navigation::State&,const float* from,const float* to,float stop,
     std::uint64_t ms,float* waypoint,npc::navigation::Profile profile={},Hull hull={}) noexcept;
 npc::navigation::Result GroundNavigate(npc::navigation::RouteState&,const float* from,const float* to,float stop,
-    std::uint64_t ms,float* waypoint,npc::navigation::Profile profile={}) noexcept;
+    std::uint64_t ms,float* waypoint,npc::navigation::Profile profile={},int budget=4) noexcept;
 // A caller GroundNavigateDeferred keeps waiting this frame: npc::navigation::Coast with the arguments it would have
 // called GroundNavigate with (`to` its own, not projected to its floor; `hull` normalised as GroundNavigate does).
 npc::navigation::Result GroundCoast(npc::navigation::State&,const float* from,const float* to,float stop,

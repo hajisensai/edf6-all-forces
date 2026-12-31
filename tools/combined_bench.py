@@ -10,11 +10,15 @@ import os
 import re
 import shutil
 from pathlib import Path
+from statistics import mean
+import threading
 import time
 
 import _paths  # noqa: F401
+import busy_gate
 import combined_arms_mission as ca
 import drive
+import d3d_calls_collect as records
 import edf41_objects
 import fortress_aa
 import gamelease
@@ -22,6 +26,7 @@ import make_land_battleship
 import gamedir
 import perfrun
 import perf_report
+import render_stacks
 import rootcpk
 import steel_tide
 import steel_airfield
@@ -99,7 +104,7 @@ def record_load(out, run):
     try:
         total = perf_report.read_cpu(out/'cpu.txt').get('total')
         if total is not None:
-            game = total / (cpu[1] - cpu[0]) / 1000
+            game = total / perf_report.sampled_s(run) / 1000
             machine['game_cores'] = round(game, 2)
             machine['other_cores'] = round(machine['busy_cores'] - game, 2)
     except OSError:
@@ -107,16 +112,42 @@ def record_load(out, run):
     machine.update(memory_context(out))
 
 
+def _cpu_spans(windows):
+    """A paused sample's cpu covers the longest raw file, including the busy tail."""
+    if 'spans' in windows:
+        return windows['spans']
+    return [windows['cpu']] if 'cpu' in windows else []
+
+
+def _relative_spans(run):
+    windows = run['windows']
+    start = windows['cpu'][0]
+    return [(lo-start, hi-start) for lo, hi in _cpu_spans(windows)]
+
+
+def _period(spans, previous, end):
+    """Index of the single clean span containing this entire log period."""
+    if previous is not None and previous < end:
+        for index, (lo, hi) in enumerate(spans):
+            if lo <= previous and end <= hi:
+                return index
+    return None
+
+
+def _hud_inside(run, spans, previous, end):
+    if 'spans' in run['windows']:
+        return _period(spans, previous, end) is not None
+    return 0 <= end <= spans[0][1]
+
+
 def summarize(out):
     """Only complete five-second periods in the CPU sample, not menu/loading or stack collection."""
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    begin, end = run['windows']['cpu']
-    def seconds(stamp):
-        lt = time.localtime(stamp)
-        return lt.tm_hour*3600+lt.tm_min*60+lt.tm_sec+stamp%1
-    base = seconds(begin)
+    begin = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    base = run.get('start_tod', perfrun.tod(begin))
     period = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] PERF90 frames=(\d+) late=(\d+) p50=([\d.]+) p95=([\d.]+) p99=([\d.]+) max=([\d.]+)')
     previous = None
     rows = []
@@ -127,7 +158,7 @@ def summarize(out):
                 continue
             hh, mm, ss, count, late, p50, p95, p99, worst = map(float, m.groups())
             elapsed = (hh*3600+mm*60+ss-base+43200)%86400-43200
-            if previous is not None and 0 <= previous < elapsed <= end-begin:
+            if _period(spans, previous, elapsed) is not None:
                 dt = elapsed-previous
                 rows.append(dict(end_s=round(elapsed+begin-run['deployed'], 2), seconds=round(dt, 3),
                                  frames=int(count), fps=round(count/dt, 2), late=int(late), p50=p50,
@@ -186,7 +217,9 @@ def summarize170(out):
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    start, end = run['windows']['cpu']
+    start = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    previous_hud = None
     local = time.localtime(start)
     # Logs use the capture machine's local clock. Analysis may run in a different time zone.
     base = run.get('start_tod', local.tm_hour*3600 + local.tm_min*60 + local.tm_sec + start%1)
@@ -203,12 +236,13 @@ def summarize170(out):
                 if sample := hud.match(raw):
                     h, minute, seconds, *values = map(float, sample.groups())
                     elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-                    if 0 <= elapsed <= end-start:
+                    if _hud_inside(run, spans, previous_hud, elapsed):
                         scopes.append((elapsed+start-run['deployed'], values))
+                    previous_hud = elapsed
                 continue
             h, minute, seconds, count, late, ms, stepped, missed, step_ms, catchup, worst = map(float, m.groups())
             elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-            if previous is not None and 0 <= previous < elapsed <= end-start and count and ms:
+            if _period(spans, previous, elapsed) is not None and count and ms:
                 if not (0 <= missed <= stepped <= count and 0 <= late-missed <= count-stepped
                         and catchup <= stepped and 0 <= step_ms <= ms):
                     raise ValueError(f'inconsistent frame counters at {elapsed}')
@@ -250,14 +284,7 @@ _ACTORS = re.compile(r'PERF OBJECTS enemies (\d+), player team (\d+), friends (\
 _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak (\d+)/step\), (\d+) ran, (\d+) skipped '
                         r'\([^)]*\), (\d+) emitters capped')
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
-_DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
-_FIELD12 = re.compile(r'FIELD12 (native|shadow) attempts=(\d+) submitted=(\d+) fallback=(\d+) totalDraws=(\d+) '
-                      r'totalIndices=(\d+)(?: .*)?')
-_POST12 = re.compile(r'RENDER DX12 post (full|plain) frames=(\d+) native=(\d+) fallback=(\d+) '
-                     r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})(?: direct=([01])/([01])/([0-4]))?'
-                     r'(?: draws=(\d+) privateScratch=(\d+) scratchBytes=(\d+) extent=(\d+)x(\d+))?')
-_CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
-_DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
+_RESOLVED = re.compile(r'FLIP resolved (\d+)x(\d+) MSAA (\d+) to presentation buffer')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
 
 
@@ -268,20 +295,31 @@ def parse_surface(value):
     return tuple(map(int,match.groups()))
 
 
+def render_surface(swaps, resolved):
+    if len(swaps) != 1 or len(resolved) > 1:
+        return None
+    chain = next(iter(swaps))
+    if not resolved:
+        return chain
+    colour = next(iter(resolved))
+    if colour[2] not in (2, 4, 8, 16, 32) or chain != (*colour[:2], 1):
+        return None
+    return colour
+
+
 def launch_surface(text, expected):
     """Verify startup logging before deployment, never change desktop resolution or in-game settings."""
-    primary, swaps = set(),set()
+    resolved, swaps = set(), set()
     for raw in text.splitlines():
         m = _STAMP.match(raw)
         if not m:
             continue
         body = m.groups()[-1]
-        for pattern,observed in ((_DIRECT,primary),(_SWAP,swaps)):
+        for pattern, observed in ((_RESOLVED, resolved), (_SWAP, swaps)):
             if hit := pattern.fullmatch(body):
-                observed.add(tuple(map(int,hit.groups())))
-    expected = tuple(expected)
-    if (not swaps or primary and swaps!={(*expected[:2],1)} or (primary or swaps)!={expected}):
-        raise RuntimeError(f'render surface mismatch: expected {expected}, source {primary}, swap chain {swaps}')
+                observed.add(tuple(map(int, hit.groups())))
+    if render_surface(swaps, resolved) != tuple(expected):
+        raise RuntimeError(f'render surface mismatch: expected {expected}, resolved {resolved}, swap chain {swaps}')
 
 
 def _budget160(match, end_s):
@@ -372,21 +410,18 @@ def summarize160(out):
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    start, end = run['windows']['cpu']
+    start = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    previous_hud = None
     local = time.localtime(start)
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
     rows, scopes, surfaces, msaa, issues = [], [], [], [], []
-    direct, submitted, waits = [], 0, 0
-    cloud = dict(groups=0, frames=0, raster=0, failed=0)
-    cloud_errors = set()
-    post = {}
-    post_errors = set()
-    fields = {}
+    resolved = set()
     primer_actors, primer_samples = set(), {}
-    model_log, colour_log, other_passes = [], [], []
     surface_trial = bool(run.get('measure_surface'))
-    direct_post_observed = set()
     previous = row = None
+    covered = [0.0] * len(spans)
+    last_period = [None] * len(spans)
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
             if not (m := _STAMP.match(raw)):
@@ -396,12 +431,6 @@ def summarize160(out):
             rel = elapsed+start-run['deployed']
             if body.startswith('PERF SURFACE '):
                 surface_trial = True
-            if body.startswith(('UI12 ','MESHCOLOR12 ')):
-                other_passes.append(body)
-            if body.startswith('MESH12 '):
-                model_log.append(body)
-            if body.startswith(('FIELDCOLOR12 batch','FIELDCOLOR12 resources=','FIELD12 pass=1 ')):
-                colour_log.append(body)
             if run.get('primer_frame') and body.startswith(('PERF PRIMERDEATH ','PERF PRIMERMOTION ')):
                 data = dict(re.findall(r'\b(\w+)=(\S+)',body))
                 if body.startswith('PERF PRIMERDEATH '):
@@ -416,127 +445,19 @@ def summarize160(out):
                 if not (matched := _FRAME160.fullmatch(body)):
                     raise ValueError('malformed PERF160 row')
                 row = None
-                if previous is not None and 0 <= previous < elapsed <= end-start:
+                index = _period(spans, previous, elapsed)
+                if index is not None:
                     row = _budget160(matched, rel)
+                    covered[index] += row['ms'] / 1000
                     if not 4.75 <= elapsed-previous <= 5.25:
                         issues.append(f'period {row["period"]}: unexpected report interval')
-                    if rows and row['period'] != rows[-1]['period']+1:
+                    if last_period[index] is not None and row['period'] != last_period[index]+1:
                         issues.append('missing or duplicate interval')
+                    last_period[index] = row['period']
                     rows.append(row)
                 previous = elapsed
-            elif body.startswith(('FIELD12 native attempts=', 'FIELD12 shadow attempts=')):
-                match = _FIELD12.fullmatch(body)
-                if match is None:
-                    issues.append('malformed native terrain counters')
-                    continue
-                name = match[1]
-                attempts, successful, fallback, draws, indices = map(int, match.groups()[1:])
-                last = fields.get(name,{})
-                if (attempts <= last.get('attempts',0) or successful + fallback != attempts or
-                        successful < last.get('submitted',0) or fallback < last.get('fallback',0) or
-                        draws < last.get('draws',0) or indices < last.get('indices',0) or
-                        not (bool(successful)==bool(draws)==bool(indices))):
-                    issues.append('inconsistent native terrain counters')
-                counts = dict(attempts=attempts, submitted=successful, fallback=fallback,
-                              draws=draws, indices=indices)
-                totals = dict(re.findall(r'\b(seenDraws|seenIndices|totalDirect)=(\d+)',body))
-                if 'totalDirect' in totals:
-                    counts['direct'] = int(totals['totalDirect'])
-                    if not last.get('direct',0) <= counts['direct'] <= successful:
-                        issues.append('invalid direct depth count')
-                # The application must consume the returned depth with its own D3D11 view.
-                # A direct DX12 write to the same DSV leaves stale hardware occlusion state.
-                copies = dict(re.findall(r'\b(totalPaired|totalDepthBytes|pairedDepth|depthCopies|depthBytes)=(\d+)',body))
-                if copies:
-                    paired, transferred, is_pair, moves, size = (
-                        int(copies.get(k,-1)) for k in ('totalPaired','totalDepthBytes','pairedDepth','depthCopies','depthBytes'))
-                    done = successful-last.get('submitted',0)
-                    if (len(copies)!=5 or counts.get('direct')!=0 or is_pair not in (0,1) or
-                            not 0<=paired-last.get('paired',0)<=done or paired>successful or
-                            transferred<last.get('depth_copy_bytes',0) or
-                            (done>0 and transferred==last.get('depth_copy_bytes',0)) or
-                            (done==0 and transferred!=last.get('depth_copy_bytes',0)) or
-                            (moves==0 and size!=0) or
-                            (moves and (moves!=(2 if is_pair else 4) or size<=0 or size%(moves*4)))):
-                        issues.append('inconsistent isolated depth transfer counters')
-                    counts.update(paired=paired,depth_copy_bytes=transferred)
-                elif 'paired' in last:
-                    issues.append('missing isolated depth transfer counters')
-                if 'seenDraws' in totals or 'seenIndices' in totals:
-                    seen, all_indices = int(totals.get('seenDraws',0)), int(totals.get('seenIndices',0))
-                    if (seen < max(1,draws,last.get('seen_draws',0)) or
-                            all_indices < max(1,indices,last.get('seen_indices',0))):
-                        issues.append('invalid field draw denominator')
-                    else:
-                        counts.update(seen_draws=seen, seen_indices=all_indices,
-                                      draw_share_pct=round(100*draws/seen,4),
-                                      index_share_pct=round(100*indices/all_indices,4))
-                fields[name] = counts
-            elif body.startswith(('RENDER DX12 post full ', 'RENDER DX12 post plain ')):
-                match = _POST12.fullmatch(body)
-                if not match:
-                    post_errors.add('malformed counters')
-                    continue
-                name = match[1]
-                frames, native, fallback, groups = map(int, match.groups()[1:5])
-                if (native + fallback != frames or not frames or
-                        frames <= post.get(name, {}).get('frames', 0)):
-                    post_errors.add('inconsistent counters')
-                if fallback or not native or match[6] != 'active' or int(match[7], 16):
-                    post_errors.add('fallback')
-                connections = tuple(map(int,match.groups()[7:10])) if match[8] is not None else None
-                info = dict(frames=frames,native=native,fallback=fallback,dispatches=groups,last_shared=connections)
-                if match[11] is not None:
-                    draws,private,total,w,h = map(int,match.groups()[10:15])
-                    sw,sh = map(int,re.search(r'\bscratch=(\d+)x(\d+)',body).groups())
-                    if (not connections or connections[2] or draws!=1 or not 1<=w<=16384 or not 1<=h<=16384 or
-                            name=='full' and (min(w,h)<128 or not w//2<=sw<=16384 or not h//2<=sh<=16384)):
-                        post_errors.add('invalid post handoff')
-                    # Three downsampling steps, two three-step bloom passes, a
-                    # further reduction, crop and adaptation. End with an RTV draw.
-                    count = size = 0
-                    if name=='full':
-                        count = 12
-                        x,y = w//64,h//64
-                        while x>1 or y>1:
-                            x,y = (x+7)//8,(y+7)//8
-                            count += 1
-                        size = 8*(2*sw*sh + sum(min(sw,(w+k-1)//k)*min(sh,(h+k-1)//k) for k in (2,4)))
-                    if groups!=count or total!=size or private!=(4 if name=='full' else 0):
-                        post_errors.add('invalid post scratch allocation or plan')
-                    info.update(draws=draws,private_scratch=private,scratch_bytes=total,extent=[w,h])
-                elif not (2 <= groups <= 18 if name == 'full' else groups == 1):
-                    post_errors.add('invalid dispatch count')
-                if post.get(name) and ('draws' in post[name])!=('draws' in info):
-                    post_errors.add('inconsistent post path')
-                if name == 'full':
-                    direct_post_observed.add((connections,'draws' in info))
-                post[name] = info
-            elif body.startswith('GPUFX CLOUD12 '):
-                match = _CLOUD12.fullmatch(body)
-                if match is None:
-                    cloud_errors.add('malformed counters')
-                    continue
-                eye, frames, raster, failures = map(int, match.groups()[:4])
-                if not 0 < frames <= 600 or raster + failures > frames:
-                    cloud_errors.add('inconsistent counters')
-                if failures:
-                    cloud_errors.add('fallback')
-                # Startup and first-error lines overlap the following 600-frame
-                # group. Count completed groups only, even across the warm-up.
-                if frames == 600:
-                    cloud['groups'] += 1
-                    cloud['frames'] += frames
-                    cloud['raster'] += raster
-                    cloud['failed'] += failures
-                    if raster != frames:
-                        cloud_errors.add('incomplete raster coverage')
-            elif match := _DIRECT.fullmatch(body):
-                direct.append(tuple(map(int, match.groups())))
-            elif match := _DIRECT_PRESENT.fullmatch(body):
-                submitted, waits = map(int, match.groups())
-            elif body.startswith('PRESENT12 submission failed'):
-                issues.append('native D3D12 submission failed')
+            elif match := _RESOLVED.fullmatch(body):
+                resolved.add(tuple(map(int, match.groups())))
             elif match := _SWAP.fullmatch(body):
                 surfaces.append(tuple(map(int, match.groups())))
             elif body.startswith('PERF MSAA '):
@@ -545,8 +466,9 @@ def summarize160(out):
                 else:
                     issues.append('invalid MSAA measurement: ' + body[:150])
             elif sample := _PHASES.fullmatch(body):
-                if 0 <= elapsed <= end-start:
+                if _hud_inside(run, spans, previous_hud, elapsed):
                     scopes.append((rel, list(map(float, sample.groups()))))
+                previous_hud = elapsed
             elif row is not None and body.startswith('PERF '):
                 _evidence(row, body)
     if not rows:
@@ -567,7 +489,7 @@ def summarize160(out):
         issues.append('run, exit or restoration failed')
     if not surfaces or len(set(surfaces)) != 1:
         issues.append('missing or inconsistent swap chain')
-    if result['seconds'] < end-start-10.5:
+    if any(seconds < hi-lo-10.5 for seconds, (lo, hi) in zip(covered, spans)):
         issues.append('incomplete sample coverage')
     if not result.get('present') or result['present']['dropped'] or not result['present']['paired']:
         issues.append('missing or dropped Present measurements')
@@ -627,93 +549,26 @@ def summarize160(out):
     # Flip chains must be single sampled. The multisampled producer still
     # owns the colour target. Preserve evidence for both independently.
     chain = surfaces[0] if surfaces else None
-    requested_direct = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                        if v.partition('=')[0].strip().lower() == 'nativepresent12']
-    if direct or submitted or (requested_direct and requested_direct[-1] == '1'):
-        if (not direct or not submitted or len(set(direct)) != 1 or not chain or
-                chain[:2] != direct[0][:2] or chain[2] != 1 or direct[0][2] not in (1,2,4,8,16,32)):
-            issues.append('native D3D12 requires matching colour target, one-sample chain and successful submissions')
-    requested_cloud = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                       if v.partition('=')[0].strip().lower() == 'nativecloud12']
-    cloud['requested'] = bool(requested_cloud and requested_cloud[-1] == '1')
-    if cloud['requested'] and not cloud['groups']:
-        cloud_errors.add('no complete group')
-    cloud['issues'] = sorted(cloud_errors)
-    if cloud['requested'] and cloud_errors:
-        issues.append('native D3D12 cloud: ' + ', '.join(cloud['issues']))
-    result.update(cloud12=cloud, native_cloud12=bool(cloud['groups'] and not cloud_errors))
-    requested_post = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                      if v.partition('=')[0].strip().lower() == 'nativepost12']
-    if requested_post and requested_post[-1] == '1':
-        if not post:
-            post_errors.add('no native post commands')
-        if post_errors:
-            issues.append('native D3D12 post: ' + ', '.join(sorted(post_errors)))
-    shared_request = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                      if v.partition('=')[0].strip().lower() == 'nativepostshared12']
-    # Direct texture counters are sampled, not cumulative. Do not infer a
-    # per-frame zero-copy count from periodic reports.
-    observed = direct_post_observed in ({((1,1,4),False)}, {((1,1,0),True)})
-    if shared_request and shared_request[-1] == '1' and not observed:
-        issues.append('missing shared input, output or intermediate texture evidence')
-    result.update(post12=post, native_post12=bool(post and not post_errors), post_shared_observed=observed)
-    # Model and terrain counts in a joint draw use distinct denominators.
-    # The independent field list is disabled for a verified combined pass.
-    model_passes = {}
-    for prefix,key in (('UI12','ui12'), ('MESHCOLOR12','mesh_colour')):
-        if mode := run.get(key+'_mode'):
-            from streamworld_fringe_analyze import colour_consumer
-            consumer = colour_consumer('\n'.join(other_passes),prefix,mode)
-            result[key] = consumer
-            issues.extend(consumer['problems'])
-            if mode!='native':
-                issues.append('diagnostic rendering is separate from frame scoring')
-    if run.get('mesh12_mode') or model_log:
-        from streamworld_fringe_analyze import mesh_evidence
-        mesh = mesh_evidence('\n'.join(model_log),run.get('mesh12_mode',''),run.get('mesh12_clip',''))
-        result['mesh12'] = mesh
-        issues.extend(mesh['problems'])
-        if run.get('mesh12_dense') and (mesh.get('installed') or {}).get('dense')!='1':
-            issues.append('missing measured model batch selector')
-        if any(v['proof'] for v in mesh['passes'].values()):
-            issues.append('model comparison alone cannot count as a scored native submission')
-        if mesh['verified'] and (mesh.get('installed') or {}).get('joint')=='1':
-            model_passes = mesh['passes']
-    wants_colour = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                    if v.partition('=')[0].lower()=='nativefieldcolor12']
-    if (wants_colour and wants_colour[-1]=='1') or any('batchSubmit ' in line for line in colour_log):
-        from streamworld_fringe_analyze import field_batch_evidence
-        colour = field_batch_evidence('\n'.join(colour_log))
-        result['field_batches'] = colour
-        issues.extend(colour['problems'])
-    # These are cumulative attempts, not a complete count of all field
-    # draws. Unmatched command ranges always stay on the original device.
-    for name, key in (('native','nativefield12'),('shadow','nativefieldshadow12')):
-        wanted = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                  if v.partition('=')[0].strip().lower() == key]
-        joint_pass = model_passes.get('0' if name=='native' else '3',{})
-        if (wanted and wanted[-1] == '1' and not fields.get(name,{}).get('submitted')
-                and not joint_pass.get('fieldNative')):
-            issues.append('missing native terrain ' + name + ' submissions')
-    result['field12'] = fields
+    colour = render_surface(set(surfaces), resolved)
+    if resolved and colour is None:
+        issues.append('invalid multisample resolve or presentation dimensions')
     if surface_trial:
         import perf_surface
         check = perf_surface.review((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace'))
         result['surface_probe'] = check
         if not check['verified'] or (run.get('measure_surface') and run['measure_surface'] != '3840x2160x8'):
             issues.append('incomplete 4K surface or viewport proof')
-        if not direct or direct[0] != (3840,2160,8) or chain != (3840,2160,1):
-            issues.append('4K trial did not use 8x colour and a native presentation chain')
+        if colour != (3840,2160,8) or chain != (3840,2160,1):
+            issues.append('4K trial did not use 8x colour and a flip presentation chain')
     if expected := run.get('expected_surface'):
-        if len(expected)!=3 or tuple(expected)!=(direct[0] if direct else chain):
+        if len(expected)!=3 or tuple(expected)!=colour:
             issues.append('measured render surface differs from the requested profile')
     # Keep the original two frame-budget decisions reproducible. Reject a
     # nominal pass obtained by thinning simulation or particle workloads.
     # A window can lose one tick at its boundaries (native 59.94 Hz clock).
     result['slow_sim_periods'] = [r['period'] for r in rows if (r['steps'] + 1)*hz*100 < 5994*r['ticks']]
-    result.update(valid=not issues, issues=issues, surface=direct[0] if direct else chain,
-                  swap_surface=chain, native_present12=bool(direct and submitted),
-                  direct_last_counter=submitted, direct_ring_waits=waits,
+    result.update(valid=not issues, issues=issues, surface=colour,
+                  swap_surface=chain,
                   msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=machine or None,
                   stable160=not issues and result['passed_periods'] == len(rows),
                   present_stable160=not issues and result['present']['passed_periods'] == len(rows))
@@ -726,6 +581,10 @@ def summarize160(out):
 
 
 def report160(out):
+    record = json.loads((out/'run.json').read_text(encoding='utf8'))
+    if any(step.get('invalid') for step in record.get('steps', [])):
+        print('160 Hz: 有测量段无效（见 steps.md），不给判定。')
+        return 1
     result = summarize160(out)
     if not result:
         print('160 Hz: no full raw 160 Hz window. Use the instrumented build.')
@@ -735,8 +594,6 @@ def report160(out):
     status = '数据不完整' if not result['valid'] else '全部达标' if result['stable160'] else '存在超预算窗口'
     device = result.get('surface')
     surface = f'{device[0]}×{device[1]}，{device[2]}× MSAA' if device else '交换链缺测'
-    if result.get('native_present12'):
-        surface += '，原生 DX12 呈现，交换链单采样'
     rows = ['# 钢铁洪流 160 FPS', '', f'{surface}。主循环输入间隔{status}。', '',
             '每个完整窗口均须达到 160 FPS，且大于 6.25 毫秒的帧不超过 1%。通过与否按原始计数判定。',
             'Present 返回只表示程序已提交画面。显示扫描和实际输入到发光延迟未测。', '',
@@ -752,33 +609,9 @@ def report160(out):
         verified = '通过' if check['verified'] else '未通过'
         rows.extend(['', f'绘制尺寸独立核验{verified}。原客户端 {check["client"]}，实际渲染设备 {check["device"]}，'
                      f'核对 {check["targets"]} 组渲染目标和 {check["viewports"]} 次视口。'])
-    for name, values in result['post12'].items():
-        extra = (f'和 {values["draws"]} 次光栅合成，私有中间纹理 {values["scratch_bytes"]/2**20:.2f} MiB'
-                 if 'draws' in values else '')
-        rows.append(f'DX12 后处理 {name} 最近一次累计计数为 {values["native"]:,}/{values["frames"]:,}，'
-                    f'最后一次命令有 {values["dispatches"]} 次计算派发{extra}。')
-    for stage, values in result.get('mesh12',{}).get('passes',{}).items():
-        label = '模型主深度' if stage=='0' else '模型阴影'
-        rows.append(f'DX12 {label}实际绘制 {values["native"]:,}/{values["seenDraws"]:,} 次。')
-        if values.get('fieldSeen'):
-            rows.append(f'同批地形实际绘制 {values["fieldNative"]:,}/{values["fieldSeen"]:,} 次。')
-    for name, values in result['field12'].items():
-        label = '地形深度' if name=='native' else '地形阴影'
-        if 'seen_draws' in values:
-            rows.append(f'DX12 {label}绘制 {values["draws"]:,}/{values["seen_draws"]:,} 次，'
-                        f'占该通道全部地形绘制的 {values["draw_share_pct"]:.2f}%。')
-        rows.append(f'DX12 {label}在选中的 {values["attempts"]:,} 个批次中提交 {values["submitted"]:,} 个，'
-                    f'回退 {values["fallback"]:,} 个。其余地形绘制仍走原版路径。')
-        if 'paired' in values:
-            rows.append(f'其中 {values["paired"]:,} 批通过独立共享深度缓冲交接，'
-                        f'累计复制 {values["depth_copy_bytes"]/2**30:.2f} GiB。')
     if terrain := result.get('shared_terrain'):
         rows.extend(['', f'临时地图保留 {terrain.get("slots")} 个活动地块，去掉 '
                      f'{len(terrain.get("removed", []))} 项停用地形预载。'])
-    cloud = result['cloud12']
-    if cloud['groups']:
-        rows.extend(['', f'原生 DX12 体积云在 {cloud["groups"]} 个完整分组中绘制 '
-                     f'{cloud["raster"]:,}/{cloud["frames"]:,} 帧。分组包含预热，与上表的采样窗口独立。'])
     machine = result.get('machine') or {}
     if 'run_min_commit_free_mb' in machine:
         rows.extend(['', '以下为整个进程期间的内存采样，含加载和退出阶段。', ''])
@@ -848,7 +681,347 @@ def compare_msaa(first, second):
     return {r['requested_msaa']: s for r, s in zip(runs, scores)}
 
 
-def main():
+STEP_WARM = 3.0
+
+# The --step picture of the full battle (src/bench_view.h), metres in the plain's own coordinates: from 70 m over the
+# empty ground between the middle and the western carrier's lanes, north-east over the middle lane and the fields where
+# both sides meet. No carrier, escort or helicopter passes within 150 m of the eye; the plain nowhere reaches 21 m and
+# its trees 35 m. The player waits on the same empty ground, in the picture: his deployment point is where the middle
+# carrier comes over.
+BENCH_VIEW = dict(eye=(-420., 80., -760.), look=(-180., 0., 60.), stand=(-450., -420.))
+VIEW_GAP = 3.        # s without a BENCHVIEW line (one a second): the view is not known
+VIEW_AFTER = 10.     # s after a step: a mission that ends this soon was already clearing its field
+VIEW_EYE = 1.        # m
+VIEW_TURN = 1.       # degrees
+VIEW_OFF = 10.       # m from his place at the line itself: he is put back the step after a blast
+
+
+def parse_step(text):
+    """SECONDS:KEY=VALUE[,KEY=VALUE]"""
+    span, _, rest = text.partition(':')
+    settings = tuple(v.strip() for v in rest.split(','))
+    try:
+        seconds = int(span)
+    except ValueError:
+        seconds = 0
+    if seconds < 11 or not all(re.fullmatch(r'\w+=[^=]+', v) for v in settings):
+        raise argparse.ArgumentTypeError(f'{text!r}: SECONDS:KEY=VALUE[,KEY=VALUE], at least 11 s (two whole five-second rows)')
+    return seconds, settings
+
+
+def parse_view(text):
+    """eye=X,Y,Z look=X,Y,Z stand=X,Z"""
+    try:
+        view = {k: tuple(float(n) for n in v.split(',')) for k, _, v in (item.partition('=') for item in text.split())}
+        sizes = {k: len(v) for k, v in view.items()}
+    except ValueError:
+        sizes = None
+    if sizes != dict(eye=3, look=3, stand=2):
+        raise argparse.ArgumentTypeError(f'{text!r}: eye=X,Y,Z look=X,Y,Z stand=X,Z')
+    return view
+
+
+def view_command(view):
+    return 'probe benchview on ' + ' '.join(f'{k}=' + ','.join(f'{n:g}' for n in view[k]) for k in ('eye', 'look', 'stand'))
+
+
+_BENCHVIEW = re.compile(r'\[(\d+):(\d+):([\d.]+)\] BENCHVIEW t=\S+ (.*)')
+_PLAYERS = re.compile(r'\[(\d+):(\d+):([\d.]+)\] PERF OBJECTS enemies \d+, player team (\d+)')
+
+
+def view_rows(log):
+    """(second of the day, the BENCHVIEW line's numbers), and the seconds at which PERF OBJECTS found no player."""
+    rows, gone = [], []
+    for line in log.splitlines():
+        if m := _BENCHVIEW.match(line):
+            fields = {k: float(v) for k, v in re.findall(r'(\w+)=(-?[\d.]+)', m[4])}
+            rows.append((int(m[1])*3600 + int(m[2])*60 + float(m[3]), fields))
+        elif (m := _PLAYERS.match(line)) and m[4] == '0':
+            gone.append(int(m[1])*3600 + int(m[2])*60 + float(m[3]))
+    return rows, gone
+
+
+def _view_wrong(row):
+    if not row.get('alive'):
+        return '主角已阵亡'
+    if not row.get('running'):
+        return '任务已结束（结算或失败画面）'
+    if not row.get('shown'):
+        return '固定镜头没有在显示'
+    if not (row.get('eyeoff', 1e9) <= VIEW_EYE and row.get('turn', 1e9) <= VIEW_TURN):
+        return f'镜头不在预定机位（偏 {row.get("eyeoff")} 米、{row.get("turn")} 度）'
+    if not row.get('off', 1e9) <= VIEW_OFF:
+        return f'主角离开站位 {row.get("off")} 米'
+    return None
+
+
+def view_problem(step, rows, gone, fixed, until=None):
+    """Why this step's picture is not the battle asked for, or None. `fixed`: the run held the bench view. `until`: the
+    time the run itself was over: what the game shows after it says nothing about the steps."""
+    windows = step.get('windows', {})
+    if 'cpu' not in windows:
+        return None
+    first = windows['cpu'][0]
+    last = max([hi for _, hi in _cpu_spans(windows)] + [windows[k][1] for k in ('cpu', 'stacks') if windows.get(k)])
+    base, length = perfrun.tod(first), last-first
+    after = length+VIEW_AFTER if until is None else min(length+VIEW_AFTER, max(length, until-first))
+
+    def seconds(at):
+        return (at-base+43200) % 86400 - 43200
+    inside = [(seconds(at), row) for at, row in rows if 0 <= seconds(at) <= after]
+    if fixed:
+        for at, row in inside:
+            if at <= length and (why := _view_wrong(row)):
+                return f'第 {at:.0f} 秒{why}'
+    if dead := [at for at in map(seconds, gone) if 0 <= at <= length]:
+        return f'第 {dead[0]:.0f} 秒主角已阵亡（PERF OBJECTS 主角方人数为 0）'
+    if fixed:
+        for at, row in inside:
+            if at > length and not row.get('running'):
+                return f'段后 {at-length:.0f} 秒任务即结束，本段已在收尾'
+        times = [0.] + [at for at, _ in inside if at <= length] + [length]
+        gap, at = max((b-a, a) for a, b in zip(times, times[1:]))
+        if gap > VIEW_GAP:
+            return f'第 {at:.0f} 秒起 {gap:.0f} 秒没有机位记录，主角和镜头状态不明'
+    return None
+
+
+def plan_steps(args, marks):
+    marks['planned_steps'] = len(args.step)
+    marks['steps'] = [dict(ini=settings, target_s=seconds, stack_target_s=args.step_stacks, complete=False)
+                      for seconds, settings in args.step]
+
+
+def _clean_seconds(spans):
+    # The sampler reports integer microseconds. Subtracting epoch floats can put an
+    # exact 80% window just below the threshold.
+    return sum(round(hi*1_000_000) - round(lo*1_000_000) for lo, hi in spans) / 1_000_000
+
+
+def _step_problem(step):
+    if step.get('invalid'):
+        return step['invalid']
+    if step.get('error') or step.get('ended'):
+        return step.get('error') or step['ended']
+    spans = _cpu_spans(step.get('windows', {}))
+    target = step.get('target_s')
+    if not target or not spans or _clean_seconds(spans) < target * 4 / 5:
+        return 'insufficient clean CPU time'
+    if step.get('stack_target_s'):
+        stack = step['windows'].get('stacks')
+        if not stack or stack[0] < spans[-1][1] or stack[1] <= stack[0]:
+            return 'missing or overlapping stack window'
+    return None
+
+
+def steps_complete(marks):
+    steps = marks.get('steps', [])
+    return bool(steps and len(steps) == marks.get('planned_steps') and marks.get('worker_done')
+                and marks.get('drive_rc') == 0 and not marks.get('unrestored')
+                and not marks.get('error') and not marks.get('ended')
+                and all(s.get('complete') and not _step_problem(s) for s in steps))
+
+
+def _finish_steps(marks, worker):
+    worker_done = worker is not None and not worker.is_alive()
+    if not worker_done:
+        marks = json.loads(json.dumps(marks))
+        marks.setdefault('error', 'sampling worker did not finish before driver exit')
+    marks['worker_done'] = worker_done
+    return marks
+
+
+def run_steps(args, out, game, log, gate, effective, marks, busy):
+    """The ini hot reloaded once a step inside the same battle, each step sampled on its own."""
+    fixed = bool(marks.get('bench_view'))
+    for i, step in enumerate(marks['steps']):
+        seconds, settings = step['target_s'], step['ini']
+        if not busy.wait() or not gate.started or not gate.started.alive():
+            raise RuntimeError(busy.over or 'the game is gone')
+        mark = perfrun.log_mark(log)
+        with gate.writing():
+            drive.replace_placed(game, perfrun.INI_DEST, drive.edit_ini(effective, settings))
+        if why := perfrun.wait_reload(log, mark, perfrun.RELOAD_TIMEOUT, gate):
+            raise RuntimeError(why)
+        folder = out / f'step-{i + 1:02d}'
+        folder.mkdir()
+        perfrun.sample(str(folder), STEP_WARM, seconds, step['stack_target_s'], 3, step, args.presentmon,
+                       started=gate.started, busy=busy)
+        spans = _cpu_spans(step.get('windows', {}))
+        step['clean_s'] = _clean_seconds(spans)
+        if spans:
+            # cpu anchors start_tod only. Never enclose gaps, warm-up or stack walks.
+            windows = marks.setdefault('windows', {'cpu': spans[0], 'spans': []})
+            windows['spans'].extend(spans)
+        if fixed:   # a dead player or a lost camera stays so: the rest of the battle is not worth its time
+            text = (perfrun.run_log(log, mark) or b'').decode('utf8', 'replace')
+            if why := view_problem(step, *view_rows(text), fixed, time.time()):
+                step['invalid'] = why
+        if why := _step_problem(step):
+            raise RuntimeError(f'step {i + 1}: {why}')
+        step['complete'] = True
+    if fixed:
+        time.sleep(VIEW_AFTER)   # the last step's own "was the mission ending" (view_problem)
+
+
+_STEP_COLUMNS = {
+    'frames': 'frames', 'frame_ms': 'frame ms', 'views_wall_ms': 'views wall ms',
+    'submits': 'submits a view', 'requests': 'requested a view',
+    'views_cpu_ms': 'views CPU ms', 'before': 'before', 'fence': 'fence',
+    'visible_view_0': 'visible view 0', 'pass0': 'pass0', 'pass1': 'pass1',
+    'query_reads': 'query reads', 'query_wait_ms': 'query wait ms',
+    'gpu_process_ms': 'gpu process ms', 'occl_hidden': 'occl hidden',
+}
+_STEP_PATTERNS = {
+    'limit': re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/([\d.]+)?'),
+    'flush': re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)'),
+    'visible': re.compile(r'\] PERF VISIBLE .*?view 0 ([\d.]+)'),
+    'passes': re.compile(r'\] PERF RENDER .*?submits a frame by pass ([\d.]+) ([\d.]+)'),
+    'queries': re.compile(r'\] PERF GPU a frame: occlusion query reads ([\d.]+) \([^)]*\), [\d.]+ ms \(waiting ([\d.]+)'),
+    'gpu': re.compile(r'\] PERF GPU CHECK .*?\bprocess=([\d.]+|\?)'),
+    'occl': re.compile(r'\bOCCL .*?\btested=(\d+).*?\bhidden=(\d+)'),
+}
+
+
+def _step_rows(log):
+    stamp = re.compile(r'\[(\d+):(\d+):([\d.]+)\]')
+    for line in log.splitlines():
+        t = stamp.match(line)
+        if not t:
+            continue
+        for kind, pattern in _STEP_PATTERNS.items():
+            if m := pattern.search(line):
+                number = int if kind == 'flush' else float
+                values = tuple(number(v) if v not in (None, '?') else None for v in m.groups())
+                if kind == 'limit':
+                    fields = dict(re.findall(r'\b(before|fence)=([\d.]+)', line))
+                    values += tuple(float(fields[k]) if k in fields else None for k in ('before', 'fence'))
+                yield int(t[1])*3600 + int(t[2])*60 + float(t[3]), kind, values
+                break
+
+
+def _weighted(rows, weight, value):
+    samples = [(r[weight], r[value]) for r in rows if r[value] is not None]
+    total = sum(w for w, v in samples)
+    return sum(w*v for w, v in samples)/total if total else None
+
+
+def _average(values):
+    return mean(values) if values else None
+
+
+def _table_row(*cells):
+    def display(cell):
+        if isinstance(cell, float):
+            return str(round(cell, 4))
+        return '' if cell is None else str(cell)
+    return '| ' + ' | '.join(map(display, cells)) + ' |'
+
+
+def _paired_table(steps):
+    settings = [tuple(s['ini']) for s in steps]
+    if not steps or len(steps) % 2 or settings != settings[::-1] or any('windows' not in s for s in steps):
+        return []
+    half = len(steps) // 2
+    lines = ['', '## Paired steps (delta = setting minus first setting)', '',
+             '| ini | metric | first half | second half | mean | delta first | delta second | delta mean | verdict |',
+             '|---|---|---:|---:|---:|---:|---:|---:|---|']
+    pairs = {}
+    for i, ini in enumerate(settings[:half]):
+        pairs.setdefault(ini, []).append((steps[i], steps[-1-i]))
+    for key, label in _STEP_COLUMNS.items():
+        by_ini = {}
+        for ini, matches in pairs.items():
+            values = []
+            for side in zip(*matches):
+                samples = [s[key] for s in side]
+                values.append(_average(samples) if None not in samples else None)
+            values.append(_average(values) if None not in values else None)
+            by_ini[ini] = values
+        baseline = by_ini[settings[0]]
+        for ini, values in by_ini.items():
+            delta = [v-b if v is not None and b is not None else None for v, b in zip(values, baseline)]
+            unclear = None not in delta and (delta[0] < 0 < delta[1] or delta[1] < 0 < delta[0])
+            lines.append(_table_row(' '.join(ini), label, *values, *delta, 'unclear' if unclear else ''))
+    return lines
+
+
+def steps_table(out, marks):
+    """Use whole reporting periods inside each clean CPU window."""
+    log = (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')
+    rows = list(_step_rows(log))
+    steps = marks.get('steps', [])
+    views = view_rows(log)
+    for step in steps:
+        if why := view_problem(step, *views, bool(marks.get('bench_view')), marks.get('steps_end')):
+            step['invalid'] = why
+    invalid = [f'- 第 {i} 段无效：{step["invalid"]}' for i, step in enumerate(steps, 1) if step.get('invalid')]
+    reported = list(steps)
+    lines = [_table_row('step', 'ini', *_STEP_COLUMNS.values()), '|---|---|' + '---:|'*len(_STEP_COLUMNS)]
+    for i, step in enumerate(steps, 1):
+        if 'windows' not in step:
+            continue
+        spans = _relative_spans(step)
+        base = perfrun.tod(step['windows']['cpu'][0])
+        inside = {kind: [] for kind in _STEP_PATTERNS}
+        previous_gpu = None
+        for timestamp, kind, values in rows:
+            elapsed = (timestamp-base+43200) % 86400 - 43200
+            # GPU CHECK has an independent clock. Even an unavailable result starts the next period.
+            if kind == 'gpu':
+                previous, previous_gpu = previous_gpu, elapsed
+                if values[0] is None:
+                    continue
+            else:
+                previous = elapsed - 5.1
+            if _period(spans, previous, elapsed) is not None:
+                inside[kind].append(values)
+        lim, flu = inside['limit'], inside['flush']
+        n = sum(v[0] for v in lim)
+        step['frames'] = int(n)
+        step['frame_ms'] = _weighted(lim, 0, 1)
+        step['views_wall_ms'] = _weighted(lim, 2, 3)
+        views = sum(v[0] for v in flu)
+        step['submits'] = sum(v[2] for v in flu)/views if views else None
+        step['requests'] = sum(v[1] for v in flu)/views if views else None
+        step['views_cpu_ms'] = _weighted(lim, 2, 4)
+        step['before'] = _weighted(lim, 0, 5)
+        step['fence'] = _weighted(lim, 0, 6)
+        step['visible_view_0'] = _average([v[0] for v in inside['visible']])
+        step['pass0'] = _average([v[0] for v in inside['passes']])
+        step['pass1'] = _average([v[1] for v in inside['passes']])
+        step['query_reads'] = _average([v[0] for v in inside['queries']])
+        step['query_wait_ms'] = _average([v[1] for v in inside['queries']])
+        step['gpu_process_ms'] = _average([v[0] for v in inside['gpu']])
+        step['occl_hidden'] = _average([hidden/tested for tested, hidden in inside['occl'] if tested])
+        # Keep the frame count in run.json while distinguishing missing rows from measured zeroes.
+        if not lim:
+            reported[i-1] = dict(step, frames=None)
+        cells = []
+        for key in _STEP_COLUMNS:
+            value = reported[i-1][key]
+            cells.append(round(value, 2) if key in ('submits', 'requests') and value is not None else value)
+        lines.append(_table_row(i, ' '.join(step['ini']), *cells))
+    marks['complete'] = steps_complete(marks)
+    if marks['complete']:
+        lines.extend(_paired_table(reported))
+    else:
+        head = ['# 未完成', '']
+        if invalid:
+            head += ['画面不是预定的战场，不给判定：', '', *invalid, '']
+        lines[:0] = head
+        marks.setdefault('error', 'invalid step view' if invalid else 'incomplete step capture')
+    for i, step in enumerate(steps, 1):
+        path = out / f'step-{i:02d}' / 'stacks.txt'
+        if path.is_file() and (marks.get('worker_done') or step.get('complete')):
+            lines.extend(['', f'## Step {i} render stacks ({" ".join(step["ini"])})', ''])
+            lines.extend(render_stacks.group_table(render_stacks.read_files([path])))
+    text = '\n'.join(lines) + '\n'
+    (out/'steps.md').write_text(text, encoding='utf8')
+    print(text)
+
+
+def _parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--expect-surface', type=parse_surface,
@@ -860,7 +1033,18 @@ def main():
     parser.add_argument('--warm', type=int, default=25)
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
+    parser.add_argument('--step-stacks', type=int, choices=(0, *range(3, 11)), metavar='S',
+                        help='sample stacks after each --step CPU window (0 or 3-10 seconds, default 0)')
+    parser.add_argument('--busy-wait', type=float, default=busy_gate.BUSY_WAIT, metavar='S',
+                        help='the most the sampling may pause for a machine too busy to measure on (tools/busy_gate.py)')
     parser.add_argument('--ini', action='append', default=[])
+    parser.add_argument('--step', type=parse_step, action='append', default=[], metavar='S:KEY=VALUE[,KEY=VALUE]',
+                        help='S seconds of the same battle with these settings hot reloaded, in the order given; replaces --seconds')
+    parser.add_argument('--bench-view', type=parse_view, metavar='"eye=X,Y,Z look=X,Y,Z stand=X,Z"',
+                        help='another fixed camera and player position for --step (default: BENCH_VIEW)')
+    parser.add_argument('--no-bench-view', action='store_true',
+                        help='--step with the player\'s own camera and armour: he dies early, the picture is then the crater he lies in')
+    parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
@@ -878,9 +1062,30 @@ def main():
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.step_stacks is not None and not args.step:
+        parser.error('--step-stacks requires --step')
+    args.step_stacks = args.step_stacks or 0
+    if args.bench_view and (args.no_bench_view or args.burrow or not args.step):
+        parser.error('--bench-view requires --step in the full battle')
+    if args.step and not args.no_bench_view and not args.burrow:
+        args.bench_view = args.bench_view or BENCH_VIEW
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
+    if args.step:
+        args.seconds = sum(seconds + args.step_stacks for seconds, _ in args.step)
+        if args.stacks or args.pve:
+            parser.error('--step takes neither --stacks nor --pve')
+    return parser, args
+
+
+def _exit_status(status, marks):
+    return int(bool(status or marks.get('error') or marks.get('drive_rc', 1) or marks.get('unrestored')
+                    or 'windows' not in marks or ('planned_steps' in marks and not steps_complete(marks))))
+
+
+def main():
+    parser, args = _parse_args(None)
     if args.report or args.compare_msaa or args.compare_terrain:
         if args.expect_surface or args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
@@ -896,13 +1101,12 @@ def main():
     if args.msaa is not None:
         if args.burrow:
             parser.error('--msaa requires the full battle')
-        for key in ('FrameRateFlip', 'FrameD3D12', 'NativePresent12'):
-            values = [v for v in args.ini if v.partition('=')[0].strip().lower() == key.lower()]
-            if any(v.partition('=')[2].strip() != '0' for v in values):
-                parser.error(f'--msaa requires {key}=0')
-            for value in values:
-                args.ini.remove(value)
-        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0', 'FrameD3D12=0', 'NativePresent12=0'))
+        values = [v for v in args.ini if v.partition('=')[0].strip().lower() == 'framerateflip']
+        if any(v.partition('=')[2].strip() != '0' for v in values):
+            parser.error('--msaa requires FrameRateFlip=0')
+        for value in values:
+            args.ini.remove(value)
+        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0'))
     if args.pve:
         if args.crew_build or args.out.exists():
             parser.error('--pve requires a new output directory and supplies its own crew build')
@@ -914,6 +1118,7 @@ def main():
     # Fail before mounting: a stale build/tools DLL can replace a good
     # installed fleet and strand the benchmark before deployment.
     make_land_battleship.plugin()
+    perfrun.check_sampler()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     game = gamedir.find_or_dev()
@@ -921,7 +1126,7 @@ def main():
     # Mounting moves Mods-AllForces to Mods. A comparison requested by
     # installed DLL path must still use exactly the originally selected bytes.
     symbols = perfrun.keep_symbols(str(crew), str(out))
-    if args.crew_build or args.stacks:
+    if args.crew_build or args.stacks or args.step_stacks:
         saved = out / 'symbols' / crew.name
         saved.parent.mkdir(exist_ok=True)
         if not symbols:
@@ -933,7 +1138,7 @@ def main():
         crew = saved
         symbols = str(saved)
     drive.BELOW_NORMAL = False
-    launch_wait = round(perfrun.wait_quiet(), 1)  # outside the game lease and before the mission starts
+    busy = busy_gate.Busy(args.busy_wait)   # paused for in the battle (perfrun._sample); nothing waits before the launch
     with gamelease.lease(game, 'Steel Tide 160Hz'), drive.test_mount(game):
         mods = Path(game) / 'Mods'
         if not (mods / 'MAP/AF_STEELTIDE.MAC').is_file():
@@ -999,24 +1204,21 @@ def main():
         start = perfrun.log_mark(log)
         gate = drive.Gate()
         settings = ('Debug=1', 'PerfProbe=1', *args.ini)
+        mode = records.mode_of(args.calls, settings)
+        settings = records.with_mode(settings, mode)
         effective = drive.ini_with(game, settings)
-        common = drive.ini_text_with(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
+        common = drive.edit_ini(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
         content = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
-        marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, launch_wait=launch_wait, edf_dll=str(Path(game) / 'EDF.dll'),
+        marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, edf_dll=str(Path(game) / 'EDF.dll'),
                      expected_surface=args.expect_surface, requested_msaa=args.msaa, requested_s=args.seconds, shots=args.shots,
                      engine_sha256=digest(Path(game)/'EDF.dll'), autopilot_sha256=digest(Path(perfrun.AUTOPILOT)),
                      presentmon_enabled=bool(args.presentmon), setup_sha256=hashlib.sha256(common).hexdigest(),
                      content_sha256=hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
-                     dll=symbols, ini=args.ini,
+                     dll=symbols, ini=args.ini, d3dCalls=mode,
                      measure_surface=os.environ.get('EDF6_MEASURE_SURFACE',''),
                      particle_ring=os.environ.get('EDF6_PARTICLE_RING',''),
-                     ui12_mode=os.environ.get('EDF6_UI12',''),
-                     mesh_colour_mode=os.environ.get('EDF6_MESH_COLOR12',''),
-                     mesh12_mode=os.environ.get('EDF6_MESH12',''),
-                     mesh12_clip=os.environ.get('EDF6_MESH12_CLIP',''),
-                     mesh12_dense=os.environ.get('EDF6_MESH12_DENSE')=='1',
                      nonmap_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k != map_name},
                                                             sort_keys=True).encode()).hexdigest(),
                      primer_pose=primer, primer_frame=bool(args.primer_frame or args.primer_lookahead),
@@ -1027,8 +1229,16 @@ def main():
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
                      plugins={dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)
                               if dest.lower().endswith('.dll')})
-        def measure():
+        if args.step:
+            plan_steps(args, marks)
+            marks['bench_view'] = args.bench_view
+        worker = None
+
+        def measure(marks=marks):
+            nonlocal worker
+            worker = threading.current_thread()
             try:
+                perfrun.watch_busy(busy, game, gate)
                 reason = perfrun.wait_next(game, 0, 0, 120, 'range:8', 1, gate)
                 if reason:
                     raise RuntimeError(reason)
@@ -1063,19 +1273,41 @@ def main():
                 print('Measuring', marks, flush=True)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
-                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, fixed_start=True)
+                if args.bench_view:
+                    drive.command(game, view_command(args.bench_view), gate)
+                    if not wait_log(b'BENCHVIEW on stand=', 10):
+                        raise RuntimeError('the bench view did not start, see BENCHVIEW in vehiclecrew.log and PROBE benchview in autopilot.log')
+                if args.step:
+                    time.sleep(args.warm)
+                    try:
+                        run_steps(args, out, game, log, gate, effective, marks, busy)
+                    finally:
+                        marks['steps_end'] = time.time()
+                else:
+                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon,
+                                   started=gate.started, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)
             except Exception as exc:
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
+        # Do not let the autopilot withdraw at 800 s during a long pause. AskCycle accepts up to 3600 s.
+        timeout = args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit)
+        stay = min(3600, max(800, timeout)) if args.step else 800
         try:
-            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320,
-                str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
-                ini=settings, shots=str(out/'shots') if args.shots else None,
+            marks['drive_rc'] = drive.run(game, 'range:8', 1, timeout,
+                str(out / 'autopilot.log'), place=tuple(place), extra=('running', f'cycle 1 {stay}'), during=measure, gate=gate,
+                ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
+            if args.step:
+                # A driver failure can leave its daemon running. Freeze the partial record and
+                # never wait indefinitely for, or kill, a sampler holding another thread.
+                marks = _finish_steps(marks, worker)
+            busy.stop()
+            perfrun.busy_ended(busy, [marks])
+            marks['busy'] = busy.summary()
             (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
             marks['unrestored'] = [p for p in touched if digest(mods/p) != before[p]]
             record_load(out, marks)
@@ -1087,20 +1319,27 @@ def main():
                 lt = time.localtime(sample_start)
                 marks['start_tod'] = lt.tm_hour*3600 + lt.tm_min*60 + lt.tm_sec + sample_start%1
                 marks['sample_offset_s'] = round(sample_start-marks['deployed'], 3)
+            if args.step:
+                if busy.over:
+                    marks['ended'] = busy.over
+                steps_table(out, marks)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
                 temp = out/'temporary'/path
                 if digest(temp) == hashlib.sha256(files[path]).hexdigest():
                     temp.unlink()
         print(marks)
-        print('90 Hz:', summarize(out))
-        print('170 Hz:', summarize170(out))
+        if marks['busy']['pauses'] or busy.over:
+            print(perfrun.paused_text(marks['busy']), 'Budgets include whole periods inside clean spans only.')
+        if not any(step.get('invalid') for step in marks.get('steps', [])):
+            print('90 Hz:', summarize(out))
+            print('170 Hz:', summarize170(out))
         status = 0 if args.burrow else report160(out)
         if args.presentmon:
             timing = perf_report.presentmon_summary(str(out / 'presentmon.csv'))
             print('Display:', timing or marks.get('presentmon', 'no display samples'))
             (out/'display.json').write_text(json.dumps(timing, indent=2), encoding='utf-8')
-        return int(bool(status or marks.get('error') or marks['drive_rc'] or marks['unrestored'] or 'windows' not in marks))
+        return _exit_status(status, marks)
 
 
 if __name__ == '__main__':

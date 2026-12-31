@@ -49,6 +49,11 @@ using UpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
 
 target_grid::Index index;
 target_grid::Members members;
+TeamSetListener teamListener{};
+bool gridInstalled=false;
+ObjectUpdateFilter updateFilter=nullptr;
+bool updatesHooked=false;
+std::vector<const void*> pendingUpdates;
 // In the mixed range battle there were about three picks per step. Building all teams
 // costs more than those few native walks. Start a grid immediately after a busy step,
 // or on demand if picks ramp up mid-step. Only the choice of implementation carries over.
@@ -160,7 +165,7 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
     }
     EnterCriticalSection(LockOf(mgr));
     if(!demand.UseGrid(mgr,key) || (!index.Covers(mgr,key) && !EnoughTargets(mgr,team))) {
-        if(demand.asks==1)index.Drop();
+        if(demand.asks==1){index.Drop();pendingUpdates.clear();}
         LeaveCriticalSection(LockOf(mgr));
         ++stockWalks;walk(mgr,team,functor);Summary();return;
     }
@@ -168,6 +173,10 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
         if(index.Covers(mgr,key))++index.stats.untracked;
         ++index.stats.builds;
         index.Build(mgr,key,static_cast<float>(Cfg().targetGridCell));   // read live: the next step's build takes a new cell
+        pendingUpdates.clear();
+    } else if(!pendingUpdates.empty()) {
+        for(const void* p:pendingUpdates)index.Updated(p);
+        pendingUpdates.clear();
     }
     const bool shadow=Cfg().debug && (index.stats.queries&63)==0;
     alignas(16) unsigned char copy[target_grid::kFnBytes];
@@ -224,8 +233,10 @@ void __fastcall SearchWalk(void* mgr,int team,void* functor) {
 
 std::uintptr_t __fastcall InsertHook(void* row,void* hint,void* node,void* r9) {
     const auto r=reinterpret_cast<ForwardFn>(image+kInsert)(row,hint,node,r9);
-    index.Inserted(row,target_grid::Rd<void*>(node,target_grid::kNodeValue));
+    void* const o=target_grid::Rd<void*>(node,target_grid::kNodeValue);
+    index.Inserted(row,o);
     members.Changed(row);
+    if(teamListener.inserted)teamListener.inserted(row,o);
     return r;
 }
 std::uintptr_t __fastcall EraseHook(void* row,void* key,void* r8,void* r9) {
@@ -233,6 +244,7 @@ std::uintptr_t __fastcall EraseHook(void* row,void* key,void* r8,void* r9) {
     const auto r=reinterpret_cast<ForwardFn>(image+kErase)(row,key,r8,r9);
     index.Erased(row,o);
     members.Changed(row);
+    if(teamListener.erased)teamListener.erased(row,o);
     return r;
 }
 // The cave's call: (object, the update's argument, the update). Not noexcept: an exception out of an update goes on.
@@ -246,14 +258,19 @@ std::uintptr_t __fastcall UpdateObject(void* o,void* arg,UpdateFn update) {
         sample=(randomState>>28)==0;
         if(sample)QueryPerformanceCounter(&start);
     }
-    { const Depth depth;r=update(o,arg); }
+    { const Depth depth;r=updateFilter ? updateFilter(o,arg,update) : update(o,arg); }
     if(sample){QueryPerformanceCounter(&finish);SampleUpdate(update,finish.QuadPart-start.QuadPart);}
-    if(index.MayMoveCell(o))
-        if(void* const mgr=edf::At<void*>(image,kTeams)) {
+    if(index.MayMoveCell(o)) {
+        if(pendingUpdates.size()<8192) {
+            if(pendingUpdates.empty() || pendingUpdates.back()!=o)pendingUpdates.push_back(o);
+        } else if(void* const mgr=edf::At<void*>(image,kTeams)) {
             EnterCriticalSection(LockOf(mgr));
+            for(const void* p:pendingUpdates)index.Updated(p);
+            pendingUpdates.clear();
             index.Updated(o);
             LeaveCriticalSection(LockOf(mgr));
         }
+    }
     return r;
 }
 
@@ -294,6 +311,15 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }
 }  // namespace
 
+bool SetObjectUpdateFilter(ObjectUpdateFilter filter) noexcept {
+    if(!updatesHooked)return false;
+    updateFilter=filter;
+    return true;
+}
+
+bool TargetGridInstalled() noexcept { return gridInstalled; }
+void SetTeamSetListener(const TeamSetListener& listener) noexcept { teamListener=listener; }
+
 bool InstallTargetGrid() noexcept {
     if(!image)return false;
     for(const auto& f:kFingerprints)
@@ -328,7 +354,8 @@ bool InstallTargetGrid() noexcept {
     if(ok && search && !redirect(kSearchCall,kWalk,reinterpret_cast<void*>(&SearchWalk))) {
         Log("TARGETGRID soldier search call not redirected: its walk stays stock");search=false;
     }
-    if(ok){Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
+    gridInstalled=ok;
+    if(ok){updatesHooked=true;Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
     const bool undone=Undo(done,n);
     Log("TARGETGRID hooks not all in (%u): off%s",n,undone ? "" : ", NOT all put back");
     return false;

@@ -56,7 +56,7 @@ def _catalog(mad: bytes) -> tuple[dict[str, bytes], dict, list[str]]:
     distant = []
     for index, o in enumerate(objects):
         names.append(o['source'])
-        distant.append((f'aff_view_{index:02d}', bg.model_parts(shapes[o['source']], lod=True)))
+        distant.append((f'aff_view_{index:02d}', bg.far_parts(shapes[o['source']])))
 
     # Independent stems: a real-place tree pack can be installed at the
     # same time. Mesh, trunk radius and flying debris share the same kind.

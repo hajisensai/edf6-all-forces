@@ -29,6 +29,48 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
                  'SWPROP table NW_DANTI01 templates=15 buckets=0 props=0 fars=0 (on=1 near=300 tick_us=800)'])
 
 
+class RenderAssetReceipt(unittest.TestCase):
+    def test_private_assets_keep_install_and_same_district(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            game=root/'Mods'
+            fixture=root/'session'
+            name='MAP/EDF6BLD_SHINJUKU_far_m1_0.RAB'
+            src=fixture/name
+            prior=game/name
+            for file,data in ((src,b'matching-test-resource'),(prior,b'current-install')):
+                file.parent.mkdir(parents=True)
+                file.write_bytes(data)
+            path=fixture/'stage.json'
+            row=dict(dest=name,source=str(src),sha256=tour.digest(src),before_sha256=tour.digest(prior),
+                     size=src.stat().st_size)
+            def stage(rows,output,location='AF_PLACE_SHINJUKU'):
+                path.write_text(json.dumps(rows),encoding='utf8')
+                return tour.stage_render_assets(path,game,[dict(map=location)],output)
+            files=[]
+            proof=stage([row],files)
+            self.assertFalse(proof['active'])
+            self.assertFalse(proof['restored'])
+            self.assertEqual(proof['files'],{name:row['sha256']})
+            self.assertEqual(files,[str(src)+'='+name])
+            for invalid in (dict(dest='MAP/../Plugins/x.dll'),dict(dest='MAP/EDF6BLD_SHINJUKU_0_1.MAC'),
+                            dict(source=str(prior)),dict(size=2),dict(sha256='bad'),dict(before_sha256='bad')):
+                pending=[]
+                with self.assertRaises((ValueError,FileNotFoundError)):
+                    stage([dict(row,**invalid)],pending)
+                self.assertFalse(pending)
+            for rows,district in (([row,row],'AF_PLACE_SHINJUKU'),([row],'AF_PLACE_TAMA')):
+                pending=[]
+                with self.assertRaises(ValueError):
+                    stage(rows,pending,district)
+                self.assertFalse(pending)
+            with self.assertRaises(ValueError):
+                stage([row],files)
+            self.assertEqual(prior.read_bytes(),b'current-install')
+
+
 class AirEvidence(unittest.TestCase):
     def test_measured_rooms_and_flow_are_distinct(self):
         from atmosphere_run import summary
@@ -373,111 +415,6 @@ class NativeConsumers(unittest.TestCase):
                     text.replace('known=1','known=0'),text.replace('readback=0','readback=8')):
             self.assertFalse(colour_consumer(bad,'UI12','native')['verified'])
 
-    def test_multi_model_colour_must_match_qualified_generation(self):
-        from streamworld_fringe_analyze import colour_consumer
-        init = 'MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1\n'
-        proof = ('MESHCOLOR12 proof view=7 draws=4 indices=90 textures=3 size=3840x2160 bytes=331776000 coverage=781 '
-                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000 generation=0 models=2 '
-                 'checkpoint=1 split=2 prefixPixels=301 suffixPixels=117\n')
-        draw = ('MESHCOLOR12 submitted view=8 draws=4 indices=90 textures=3 shared=7F directDepth=0 '
-                'batches=1 generation=0 models=2\n')
-        verify = lambda s: colour_consumer(s,'MESHCOLOR12','joint')['verified']
-        self.assertTrue(verify(init+proof+draw))
-        self.assertTrue(colour_consumer(init.replace('publish=1','publish=0')+proof,'MESHCOLOR12','jointproof')['verified'])
-        for bad in (draw.replace('models=2','models=3'),draw.replace('indices=90','indices=87'),
-                    draw.replace('generation=0','generation=1'),draw.replace('view=8','view=7'),
-                    'MESHCOLOR12 departed view=8 retired=1 total=1\n'+draw.replace('view=8','view=9')):
-            self.assertFalse(verify(init+proof+bad))
-        for field in ('joint=1','models=2','textures=3'):
-            self.assertFalse(verify((init+proof+draw).replace(field,field[:-1]+'0')))
-        self.assertFalse(verify((init+proof+draw).replace('models=2','models=1')))
-        for old,new in ((' joint=1',''),('joint=1','joint=01'),('checkpoint=1','checkpoint=0'),
-                        (' checkpoint=1',''),('split=2','split=0'),('split=2','split=4'),
-                        ('prefixPixels=301','prefixPixels=0'),('suffixPixels=117','suffixPixels=0'),
-                        ('prefixPixels=301','prefixPixels=-1'),('suffixPixels=117','suffixPixels=481'),
-                        (' prefixPixels=301',''),(' suffixPixels=117',''),('coverage=781','coverage=8294401'),
-                        ('depth=17/17','depth=8294401/8294401'),('models=2','models=5'),
-                        ('draws=4','draws=257'),('bytes=331776000','bytes=331775999')):
-            with self.subTest(old=old,new=new):
-                self.assertFalse(verify((init+proof+draw).replace(old,new)))
-        self.assertFalse(verify((init+proof+draw).replace('models=2','models=4').replace('split=2','split=1')))
-        self.assertFalse(verify(init+proof+draw+'MESHCOLOR12 coverage batches=1 merged=0 submittedModels=1\n'))
-        self.assertFalse(verify(init+proof+draw+'MESHCOLOR12 coverage batches=1 merged=1 submittedModels=1\n'))
-        self.assertFalse(verify(init+proof+draw+proof.replace('view=7','view=9').replace('models=2','models=1')))
-        empty = (proof.replace('view=7','view=2').replace('coverage=781','coverage=0')
-                 .replace('depth=17/17','depth=0/0').replace('qualified=1','qualified=0')
-                 .replace('status=identical','status=no coverage')
-                 .replace('prefixPixels=301','prefixPixels=0').replace('suffixPixels=117','suffixPixels=0'))
-        partial = (proof.replace('view=7','view=4').replace('qualified=1','qualified=0')
-                   .replace('status=identical','status=one-sided').replace('prefixPixels=301','prefixPixels=0'))
-        result = colour_consumer(init+empty+partial+proof+draw,'MESHCOLOR12','joint')
-        self.assertTrue(result['verified'],result['problems'])
-        self.assertEqual((3,1,1,2),(result['attempts'],result['merged_proofs'],result['merged_reports'],len(result['excluded'])))
-        self.assertEqual((2,301,117),tuple(result['proofs'][0][k] for k in ('split','prefix_pixels','suffix_pixels')))
-        for rejected in (empty,partial):
-            self.assertFalse(verify(init+rejected+draw))
-            self.assertFalse(verify(init+rejected.replace('qualified=0','qualified=1')+proof+draw))
-            self.assertFalse(verify(init+rejected.replace('delta=0','delta=1')+proof+draw))
-        self.assertFalse(verify(init+empty.replace('depth=0/0','depth=1/1')+proof+draw))
-        self.assertFalse(verify(init+partial.replace('prefixPixels=0','prefixPixels=1')+proof+draw))
-        self.assertFalse(verify(init+proof+partial.replace('view=4','view=8')+draw.replace('view=8','view=9')))
-
-    def test_model_output_must_follow_an_approved_frame(self):
-        from streamworld_fringe_analyze import colour_consumer
-        header = 'MESHCOLOR12 inspect=0 proof=1 publish=1\n'
-        proof = ('MESHCOLOR12 proof view=7 draws=4 indices=90 size=3840x2160 bytes=331776000 coverage=781 '
-                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000\n')
-        submit = 'MESHCOLOR12 submitted view=8 draws=4 indices=90 textures=3 shared=7F directDepth=0 batches=1\n'
-        text = header+proof+submit
-        self.assertTrue(colour_consumer(text,'MESHCOLOR12','native')['verified'])
-        self.assertTrue(colour_consumer(header.replace('publish=1','publish=0')+proof,'MESHCOLOR12','proof')['verified'])
-        changed = ('MESHCOLOR12 rebind view=9 ordinal=3 reason=texture captured=3 replayed=3 generation=1\n')
-        next_proof = proof.replace('view=7','view=10')
-        next_draw = submit.replace('view=8','view=11').replace('batches=1','batches=2')
-        result = colour_consumer(text+changed+next_proof+next_draw,'MESHCOLOR12','native')
-        self.assertTrue(result['verified'])
-        self.assertEqual(result['renewed'],1)
-        for bad in (text+changed, text+changed+next_draw, text+changed+next_proof,
-                    text+changed.replace('replayed=3','replayed=2')+next_proof+next_draw,
-                    text+changed+next_proof.replace('delta=0','delta=1')+next_draw,
-                    text+changed+next_proof+submit,
-                    header+submit,header+proof,text.replace('depth=17/17','depth=17/0'),
-                    text.replace('bytes=331776000','bytes=0'),text.replace('delta=0','delta=1'),
-                    text.replace('mask=00','mask=04'),text.replace('coverage=781','coverage=0'),
-                    text.replace('shared=7F','shared=FF'),text.replace('directDepth=0','directDepth=1'),
-                    text+'MESHCOLOR12 stopped view=9 reason=missing\n'):
-            self.assertFalse(colour_consumer(bad,'MESHCOLOR12','native')['verified'])
-
-
-class ColourSubmission(unittest.TestCase):
-    def test_proved_batches_only(self):
-        from streamworld_fringe_analyze import field_batch_evidence
-        a = ('FIELDCOLOR12 resources=1 batches=1 requested=1\n'
-             'FIELD12 pass=1 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'
-             'FIELDCOLOR12 batchMember i=0 ps=B0CB5EE3 indices=6 live=5 private11=5 private12=5\n'
-             'FIELDCOLOR12 batchMember i=1 ps=ADDCED94 indices=3 live=2 private11=2 private12=2\n'
-             'FIELDCOLOR12 batchProof draws=2/2 indices=9 shaderMask=3 coverage=26 bytes=331776000 '
-             'samples=7/7/7 masks=00/00/00 inputDiff=0 different=0/0/0 ready=7F input=03 output=00 '
-             'approved=1 result=complete hr=00000000\n')
-        b = ('FIELDCOLOR12 batchSubmit groups=1 draws=2 indices=9 packed=90000 group=2/2 shaderMask=3 '
-             'replayed=0 input=03 output=7F depthCopies=2 committed=1 status=active hr=00000000 '
-             'reusedLists=0 readback=0\n')
-        self.assertTrue(field_batch_evidence(a+b)['verified'])
-        no_probe=''.join(line for line in a.splitlines(True) if 'FIELD12 pass=' not in line)
-        self.assertFalse(field_batch_evidence(no_probe+b)['verified'])
-        release=no_probe.replace('batchProof draws=', 'batchProof extent=3840x2160 draws=')
-        self.assertTrue(field_batch_evidence(release+b)['verified'])
-        for extent in ('1920x1080','0x2160','1920x4321','-3840x-2160','broken'):
-            self.assertFalse(field_batch_evidence(release.replace('3840x2160',extent)+b)['verified'])
-        self.assertFalse(field_batch_evidence(a.replace('batchProof draws=', 'batchProof extent=1920x4320 draws=')+b)['verified'])
-        for bad in (a,b,b+a,a+b+b,a.replace('i=1','i=0')+b,a.replace('private12=5','private12=4')+b,
-                    a.replace('samples=7/7/7','samples=7/7/8')+b,a.replace('coverage=26','coverage=0')+b,
-                    a.replace('bytes=331776000','bytes=331775999')+b,a.replace('approved=1','approved=0')+b,
-                    a+b.replace('committed=1','committed=0'),a+b.replace('output=7F','output=FF'),
-                    a+b.replace('replayed=0','replayed=2'),a+b.replace('readback=0','readback=20'),
-                    a+b.replace('indices=9','indices=12')):
-            self.assertFalse(field_batch_evidence(bad)['verified'])
-
 
 class MeshDepth(unittest.TestCase):
     def test_model_depth_requires_real_visible_work(self):
@@ -525,64 +462,6 @@ class MeshDepth(unittest.TestCase):
         for bad in (released.replace('copiedDepth=1','copiedDepth=0'), released.replace('directDepth=0','directDepth=1'),
                     released.replace('native=4','native=5'),released.replace('nativeIndices=52416','nativeIndices=0')):
             self.assertFalse(mesh_evidence(bad,'native')['verified'])
-
-
-class ColourProof(unittest.TestCase):
-    def test_sweep_requires_every_live_pass_and_independent_replay(self):
-        from streamworld_fringe_analyze import field_colour
-        header = 'FIELD12 pass=1 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'
-        replay = ('FIELDCOLOR12 replay ps=B0CB5EE3 count=6144 samples11=614 samplesPrivate11=614 samples12=614 '
-                  'game12=00/0 game11=00/0 private12=00/0 inputs=000\n')
-        def row(i):
-            return (f'FIELDCOLOR12 proof draw={i+1} count=6144 ps=B0CB5EE3 original=1 coverage=2349 '
-                    'compared=331776000 mask=00 different=0 status=identical hr=00000000 auto=1 passed=614 '
-                    f'ready=FF input=03 output=00 sweep=1 step={i} last={int(i==12)}\n')
-        text = header+''.join(replay+row(i) for i in range(13))
-        check = field_colour(text,'sweep',True)
-        self.assertTrue(check['verified'] and check['matched_614'])
-        self.assertEqual(check['sweep_visible'],12)
-        game = 'FIELD12 geometry probe installed=1 native=1 legacy=0 depth=private\n'
-        depth = ('FIELD12 zproof count=6144 world=1 direct=0 samples=614/614 changed=586/586 '
-                 'different=0 hr=00000000 prior=dx12 pairedDepth=1 depthCopies=2\n')
-        isolated = game+text.replace(replay,depth+replay).replace('ready=FF','ready=7F')
-        private = field_colour(isolated,'sweep',True)
-        self.assertTrue(private['verified'] and private['private_depth'])
-        self.assertEqual(private['after_dx12'],13)
-        for bad in (isolated.replace('ready=7F','ready=FF'),isolated.replace('614/614','626/614'),
-                    isolated.replace('direct=0','direct=1'), isolated.replace(depth,'',1),
-                    isolated.replace('depthCopies=2','depthCopies=0')):
-            self.assertFalse(field_colour(bad,'sweep',True)['verified'])
-        for bad in (text.replace('step=1 ', 'step=0 '), text.replace('samples11=614','samples11=680',1),
-                    text.replace('game12=00/0','game12=9D/1451',1), text.replace(replay,'',1),
-                    text.replace(row(12),''), text.replace('last=1','last=0'),
-                    text.replace('ps=B0CB5EE3','ps=55555555'), text.replace('inputs=000','inputs=001',1)):
-            self.assertFalse(field_colour(bad,'sweep',True)['verified'])
-
-    def test_require_all_targets_and_visible_content(self):
-        from streamworld_fringe_analyze import field_colour
-        header = 'FIELD12 pass=1 objectFn=10EE90 batch=0 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'
-        proof = ('FIELDCOLOR12 proof draw=37 count=6144 ps=B0CB5EE3 original=1 coverage=2349 compared=331776000 '
-                 'mask=00 different=0 status=identical hr=00000000 auto=1 passed=614 ready=FF input=03 output=00\n')
-        self.assertTrue(field_colour(header+proof, 'auto', True)['verified'])
-        self.assertTrue(field_colour(header+proof, '37')['verified'])
-        self.assertTrue(field_colour(header+proof, 'find614', True)['verified'])
-        for wrong in (proof.replace('passed=614','passed=615'),proof.replace('6144','6143'),
-                      proof.replace('B0CB5EE3','ADDCED94')):
-            self.assertFalse(field_colour(header+wrong, 'find614', True)['verified'])
-        self.assertFalse(field_colour(header+proof, '91')['verified'])
-        missed = proof.replace('2349','0').replace('identical','no coverage').replace('draw=37','draw=1')
-        self.assertFalse(field_colour(header+missed, 'auto')['verified'])
-        self.assertTrue(field_colour(header+missed+proof, 'auto')['verified'])
-        for bad in (proof, proof.replace('FF','80'), proof.replace('03 output','00 output'),
-                    proof.replace('00 different=0','9D different=1451'), proof.replace('original=1','original=0'),
-                    proof.replace('331776000','331775999'), proof.replace('passed=614','passed=0'),
-                    proof.replace('status=identical','status=timeout'), proof.replace('draw=37','draw=?')):
-            if bad==proof:
-                self.assertFalse(field_colour(header+proof+bad,'auto',True)['verified'])
-                continue
-            self.assertFalse(field_colour(header+proof+bad.replace('draw=37','draw=38'),'auto',True)['verified'])
-        self.assertFalse(field_colour(proof,'auto')['verified'])
-        self.assertFalse(field_colour(header,'auto')['verified'])
 
 
 class GeographicHandover(unittest.TestCase):

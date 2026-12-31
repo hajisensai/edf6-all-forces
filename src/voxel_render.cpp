@@ -1,5 +1,6 @@
 // Voxel buildings: the surface in the game's own passes (voxel_render.h says how and on which threads; the parts that need no
 // game are in voxel_render_logic.h). Addresses: EDF.dll TimeDateStamp 0x678CCB46, docs/voxel-render-re.md.
+#include "render_transfer11.h"
 #include "voxel_render_logic.h"
 #include "voxel_stock_look.h"
 #include "edf_layout.h"
@@ -101,6 +102,7 @@ struct Front {
 };
 
 Native game;
+
 Latch<Front> latch;
 std::atomic<std::uint32_t> deviceTurn{0};                // one more with every other device: nothing of the one before is drawn or built on
 std::atomic<bool> installed{false},off{false};           // off: something of ours faulted; the stock is drawn from then on
@@ -194,7 +196,10 @@ void DrawObject(Byte* object,Byte* context,std::uint32_t flags,std::uint32_t ins
     }
 }
 void __fastcall MeshHook(Byte* object,Byte* context,std::uint32_t flags,std::uint32_t instances,std::uint8_t shadow,void* last) {
-    if(scope.depth!=2){game.mesh(object,context,flags,instances,shadow,last);return;}
+    if(scope.depth!=2) {
+        game.mesh(object,context,flags,instances,shadow,last);
+        return;
+    }
     DrawObject(object,context,flags,instances,shadow);
     if(last){Put<void*>(last,0,nullptr);Put<std::int64_t>(last,8,-1);}   // nothing of ours is taken for bound by the next
 }
@@ -579,7 +584,7 @@ bool Ask(ID3D11DeviceContext* context,Model& m) noexcept {
         c.source[k]->GetDesc(&d);
         d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;d.StructureByteStride=0;
         if(FAILED(device->CreateBuffer(&d,nullptr,&c.staging[k])))return false;
-        context->CopyResource(c.staging[k].Get(),c.source[k].Get());
+        crew::coverage::Host11(crew::coverage::HostStage::voxel,context).CopyResource(c.staging[k].Get(),c.source[k].Get());
     }
     return true;
 }

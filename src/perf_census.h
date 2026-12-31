@@ -21,6 +21,8 @@ void Report() noexcept;
 // The team's objects (the team manager's set, its lock tried and never waited on) into out[0..most), the count; 0 also when
 // the lock is held elsewhere or the walk faulted. For nan_watch.cpp: the same set the census walks, one pass a step.
 unsigned CollectTeamObjects(int team,const unsigned char** out,unsigned most) noexcept;
+// Reuse the NativeTeamRows() validation for a whole scan on the game thread.
+unsigned CollectTeamObjects(int team,const unsigned char** out,unsigned most,int teams) noexcept;
 // `o`'s RTTI class and SGO name (the resource key at +0x08, without ".SGO"; empty when none), non-printables as '_'.
 void NameObject(const unsigned char* o,char* cls,std::size_t clsSize,char* sgo,std::size_t sgoSize) noexcept;
 }  // namespace crew::perfcensus

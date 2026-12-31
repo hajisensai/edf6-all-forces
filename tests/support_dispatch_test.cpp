@@ -530,7 +530,7 @@ float MapRay(const float*,const float*,float*) noexcept {return -1;}
 #ifndef SUPPORT_ROUTE_NATIVE_TEST
 // `vehicleRoutesBlocked`: no route for a hull's profile (wider than a soldier's), the soldiers' as routeResult.
 bool vehicleRoutesBlocked=false;float routeTo[3]{};float routeRadius=0;
-npc::navigation::Result GroundNavigate(npc::navigation::RouteState&,const float* from,const float* to,float,std::uint64_t,float* waypoint,npc::navigation::Profile profile) noexcept {
+npc::navigation::Result GroundNavigate(npc::navigation::RouteState&,const float* from,const float* to,float,std::uint64_t,float* waypoint,npc::navigation::Profile profile,int) noexcept {
     std::memcpy(waypoint,from,12);std::memcpy(routeTo,to,12);routeRadius=profile.radius;
     if(vehicleRoutesBlocked && profile.radius>npc::navigation::Profile{}.radius)return npc::navigation::Result::blocked;
     return routeResult;

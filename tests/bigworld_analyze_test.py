@@ -461,6 +461,7 @@ LAP_M = 10801   # what the place's track is round, as its rows say (s= of SWMEM 
 check(run.PLACE_M // LAP_M >= streamworld_props_analyze.LEAST_LAPS + 2, 'the place is flown for as many laps as its memory rule wants')
 # The game's priority: below normal unless asked, normal then, never above; set on the process itself and read back (a sleeper stands in).
 import subprocess
+import types
 
 check(not run.options([])['normal'] and run.options(['--normal-priority', '--stages', 'place'])['normal'], 'normal priority only when named')
 sleeper = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE, creationflags=0x40)   # started idle: what its starter runs at is no matter
@@ -469,7 +470,7 @@ try:
     said = []
     for normal in (False, True):
         run.drive.BELOW_NORMAL = not normal
-        said.append(run.drive.set_priority(sleeper.pid))
+        said.append(run.drive.set_priority(types.SimpleNamespace(handle=int(sleeper._handle))))
 finally:
     run.drive.BELOW_NORMAL = default
     sleeper.kill()

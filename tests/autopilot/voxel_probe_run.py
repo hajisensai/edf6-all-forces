@@ -257,14 +257,14 @@ class Watch:
         rates = [float(m[1]) for r in self.plugin_rows()[self.had:] if (m := RATE.search(r))]
         what = f'the game went on ({rates[-1]:.1f} ticks/s) but the probe did not' if rates and rates[-1] > 0 else 'the game stood still'
         self.why = f'{what}: no beat of it for {since:.0f} s; the last it said: {self.last or "nothing, not even that it was asked"}'
-        pid = self.gate.pid
+        started = self.gate.started
         print(f'!!! {self.why}', flush=True)
-        if pid is None or pid not in drive.game_pids():
+        if not started or not started.alive() or started.pid not in drive.game_pids():
             print('    not this run\'s own game: left as it is', flush=True)
             return
-        bad = stacks(pid, self.plan.at('stacks.txt'), os.path.join(self.plan.build, 'Mods', 'Plugins'))
+        bad = stacks(started.pid, self.plan.at('stacks.txt'), os.path.join(self.plan.build, 'Mods', 'Plugins'))
         print(f'    its stacks: {bad or self.plan.at("stacks.txt")}', flush=True)
-        gamelaunch.abandon(self.game, pid, None)
+        gamelaunch.abandon(self.game, started, None)
 
     def plugin_rows(self) -> list[str]:
         """What the plugin has said in this launch: its frames too, whatever the probe does."""
