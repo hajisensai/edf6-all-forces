@@ -25,7 +25,7 @@ CHECKS = {
     'record': ('compared', 'wrong'),
     'poses': ('bound', 'total', 'wrong'),
     'camera': ('drawn', 'foreign', 'wrong'),
-    'rounds': ('strips', 'skipped', 'wrong'),
+    'rounds': ('strips', 'skipped', 'wrong', 'sampled', 'issued', 'unsupported', 'unbound', 'frames'),
     'effects': ('cores', 'mismatch', 'skipped', 'wrong'),
     'ui': ('layers', 'composed', 'unknown'),
     'uipixels': ('same',),
@@ -93,6 +93,9 @@ class Audit:
     def __init__(self):
         self.segments: list[Segment] = []
         self.checks = defaultdict(Counter)
+        # The camera and round recorders emit totals since activation.
+        # The pose recorder, by contrast, publishes successive intervals.
+        self.last = {}
         self.bad, self.missing, self.notes = [], [], []
         self.gpu = []
         self.clock = self.day = 0
@@ -122,6 +125,8 @@ class Audit:
             body = re.sub(r'\bbound=(\d+) of (\d+)\b', r'bound=\1 total=\2', body)
         f = fields(body)
         c = self.checks[name]
+        prior = self.last.get(name, {})
+        counts = {}
         for key in CHECKS.get(name, ('wrong',)):
             if key == 'same':
                 q = number(f[key])
@@ -130,10 +135,17 @@ class Audit:
                 if q < .999:
                     self.bad.append(f'ui pixel agreement {q:.5f} < 0.999')
             else:
-                c[key] += integer(f[key])
+                counts[key] = integer(f[key])
+        if name in ('rounds', 'camera', 'record'):
+            if any(v < prior.get(k, 0) for k,v in counts.items()):
+                self.missing.append(f'{name} counters reset within one activation')
+                prior = {}
+            self.last[name] = counts
+        for k,v in counts.items():
+            c[k] += v - prior.get(k, 0)
         if 'wrong' not in CHECKS.get(name, ()) and name in CHECKS and 'wrong' in f:
             c['wrong'] += integer(f['wrong'])
-        if c['wrong'] or any(integer(f.get(k, '0')) for k in ('faults', 'spilled', 'unknown')):
+        if c['wrong'] or any(integer(f.get(k, '0')) for k in ('faults', 'spilled', 'unknown', 'failed')):
             self.bad.append(f'{name} check failed')
         if name == 'poses' and integer(f['bound']) > integer(f['total']):
             raise ValueError('impossible binding count')
@@ -193,6 +205,9 @@ class Audit:
                 elif body.startswith('PICTURE modes '):
                     f = fields(body[14:])
                     self.mode = tuple(integer(f[k]) for k in LABELS[1:])
+                    for i, feature in enumerate(LABELS[1:], 1):
+                        if not self.mode[i-1]:
+                            self.last.pop(feature, None)
                     if any(x > 1 for x in self.mode):
                         raise ValueError('invalid active modes')
                     self.transitions = True
@@ -234,7 +249,14 @@ class Audit:
                 ratio = c[top] / c[total]
                 if (ratio < limit if name == 'poses' else ratio > limit):
                     self.bad.append(f'{name} {top}={c[top]}/{c[total]}')
-        for name, field in (('record','compared'), ('ui','layers'), ('ui','composed')):
+        if 'rounds' in self.checks:
+            rounds = self.checks['rounds']
+            self.notes.append('rounds ' + ' '.join(f'{k}={rounds[k]}' for k in
+                                                  ('issued', 'sampled', 'unbound', 'unsupported')))
+            if rounds['unbound'] or rounds['unsupported']:
+                self.missing.append('some round receivers still require the original object')
+        for name, field in (('record','compared'), ('ui','layers'), ('ui','composed'),
+                            ('rounds','issued'), ('rounds','sampled'), ('rounds','frames')):
             if name in self.checks and not self.checks[name][field]:
                 self.missing.append(f'{name}: no {field}')
 

@@ -12,7 +12,8 @@ CHECKS = [
     'record compared=10 wrong=0 refused=0',
     'poses bound=96 of 100 rewritten=100 blended=100 asCur=0 wrong=0 faults=0',
     'camera drawn=200 blended=200 foreign=2 wrong=0',
-    'rounds seen=500 moved=500 jumped=0 strips=100 skipped=1 wrong=0',
+    'rounds seen=500 moved=500 jumped=0 strips=100 skipped=1 wrong=0 '
+    'sampled=32 issued=450 unbound=0 unsupported=0 frames=120 invalid=0 failed=0',
     'effects cores=100 rows=100 mismatch=1 weather=5 skipped=0 wrong=0',
     'ui layers=1 composed=200 blocked=0 blends=1 unknown=0',
     'uipixels same=0.9995',
@@ -107,7 +108,9 @@ class PictureAudit(unittest.TestCase):
                 ('skipped=1','skipped=2',1), ('mismatch=1','mismatch=2',1),
                 ('spilled=0','spilled=1',1), ('same=0.9995','same=0.9989',1),
                 ('cores=100 rows=100 mismatch=1','cores=0 rows=0 mismatch=0',2), ('windows=300','windows=0',2),
-                ('windowMs=1','windowMs=NaN',2), ('gameMs=', 'gameMs=0 gameMs=',2)):
+                ('issued=450', 'issued=0', 2), ('sampled=32', 'sampled=0', 2),
+                ('unbound=0', 'unbound=1', 2), ('unsupported=0', 'unsupported=1', 2),
+                ('failed=0', 'failed=1', 1), ('windowMs=1','windowMs=NaN',2), ('gameMs=', 'gameMs=0 gameMs=',2)):
             with self.subTest(field=key):
                 rows = [line.replace(key,replacement) for line in fixture()]
                 actual,text = self.run_cli(rows)
@@ -124,6 +127,21 @@ class PictureAudit(unittest.TestCase):
         self.assertEqual(self.run_cli([s.replace('steps=300','steps=280') if 'thread=1' in s else s for s in a])[0],1)
         self.assertEqual(self.run_cli([s for s in a if 'level=8' not in s])[0],2)
         self.assertNotEqual(self.run_cli([s.replace(' app=1 ', ' app=0 ') for s in a])[0],0)
+
+    def test_cumulative_round_counts_reset_only_at_a_boundary(self):
+        a = pr.Audit()
+        event = CHECKS[3].split(' ', 1)[1]
+        a.check('rounds', event)
+        a.check('rounds', event.replace('issued=450', 'issued=601'))
+        self.assertEqual(a.checks['rounds']['issued'], 601)
+        a.check('rounds', event)
+        self.assertIn('rounds counters reset within one activation', a.missing)
+        b = pr.Audit()
+        b.check('rounds', event)
+        b.read(['PICTURE modes ' + ' '.join(k+'=0' for k in pr.LABELS[1:])])
+        b.check('rounds', event.replace('issued=450', 'issued=12'))
+        self.assertFalse(b.missing)
+        self.assertEqual(b.checks['rounds']['issued'], 462)
 
     def test_aggregation_weights_duration_and_uses_only_complete_intervals(self):
         a = pr.Sample(0, 1, dict(s=1,gameMs=6), [2])
