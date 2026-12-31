@@ -970,7 +970,8 @@
     "plugin-core",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -6493,6 +6494,15 @@
     "tests/test_heli_setup.py",
     "tools/terrain_check.py"
    ]
+  },
+  "heli_shield_gate_native": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "heli_yaw_native": {
    "labels": [
