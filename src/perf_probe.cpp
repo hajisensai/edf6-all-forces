@@ -1,5 +1,6 @@
 // The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
+#include "perf_bodies.h"
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
@@ -370,25 +371,7 @@ using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 // Combat-only timing. No graph copy, per-job scan or lock on the fast
 // path. Workers retain values only. The game thread logs after barriers.
 struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
-// BodyToObject property zero, read in the current observation only.
-const unsigned char* CollisionOwner(const unsigned char* world,unsigned index) noexcept {
-    const auto* slots=At<const unsigned char*>(world,0xD8);
-    const auto mask=At<unsigned>(world,0xE4);
-    if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return nullptr;
-    for(unsigned i=0;i<=mask;++i) {
-        const auto* slot=slots+i*16;
-        const auto key=At<unsigned short>(slot,0);
-        if(key==0xFFFFu)return nullptr;
-        if(key)continue;
-        const auto* prop=At<const unsigned char*>(slot,8);
-        if(!prop || index>=At<unsigned>(prop,0x18))return nullptr;
-        const auto* bits=At<const unsigned*>(prop,8);
-        const auto* owners=At<const void* const*>(prop,0x20);
-        if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return nullptr;
-        return static_cast<const unsigned char*>(owners[index]);
-    }
-    return nullptr;
-}
+using perfbodies::CollisionOwner;
 
 #include "havok_primer_watch.inc"
 
@@ -806,9 +789,9 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     const auto took=static_cast<double>(end-begin)*tickMs;
     // Log only outliers, after both native graphs finished, on the game
     // thread. QPC brackets match the frame sampler and the worker stamps.
+    const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
+    const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
     if(took>=12.0) {
-        const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
-        const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
         const auto last=cycles ? threadcpu::Cycles() : 0;
         const double cpu=last>cycles ? static_cast<double>(last-cycles)/cyclesPerMs : -1.;
         Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f cpu_ms=%.4f post_dispatches=%u post_commands=%u",
@@ -816,6 +799,7 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
             postDispatches.load(std::memory_order_relaxed)-dispatches,postedCommands.load(std::memory_order_relaxed)-commands);
     }
     if constexpr(phase==0) {
+        perfbodies::AfterStep(took,buildMs,finishMs,begin);
         if(primerwatchdata::count)primerwatchdata::Step(context);
     }
 }
@@ -1795,6 +1779,7 @@ Frames TakeFrames() noexcept {
 }
 
 void Report(unsigned frames) noexcept {
+    perfbodies::Report();
     for(unsigned step=0;step<2;++step)for(unsigned late=0;late<2;++late) {
         auto& d=deadlines[step][late];
         if(!d.frames)continue;

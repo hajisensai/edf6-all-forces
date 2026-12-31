@@ -49,6 +49,7 @@ struct Overlaps {
     bool cut;
     Crowd crowds[kBurstOwners];
     Pair pairs[kBurstPairs];
+    Crowd remaining;
 };
 
 inline bool More(const Crowd& x,const Crowd& y) noexcept {
@@ -115,7 +116,18 @@ inline void Sweep(Body* bodies,unsigned count,Overlaps& out) noexcept {
             ++out.total;
         }
     }
-    for(const auto& c:owners)Rank(out.crowds,c);
+    // The top list alone loses self overlaps from less crowded objects.
+    for(const auto& c:owners) {
+        Rank(out.crowds,c);
+        out.remaining.bodies+=c.bodies;
+        out.remaining.overlaps+=c.overlaps;
+        out.remaining.self+=c.self;
+    }
+    for(const auto& c:out.crowds) {
+        out.remaining.bodies-=c.bodies;
+        out.remaining.overlaps-=c.overlaps;
+        out.remaining.self-=c.self;
+    }
     for(const auto& p:table)Rank(out.pairs,p);
 }
 

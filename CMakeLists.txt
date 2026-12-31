@@ -279,6 +279,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/weapon_equip.cpp src/mission_armor_fl
 target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp src/render_arrays.cpp)
 # The measurement probes (src/perf_probe.h: frame anchor, SLOW FRAME, the frame split, Present, the online channels).
 target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/perf_standard.cpp src/nan_watch.cpp src/cling_hit.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/perf_bodies.cpp)
 target_compile_definitions(EDF6VehicleCrew PRIVATE EDF_RENDER_COVERAGE=1)
 target_sources(EDF6VehicleCrew PRIVATE src/render_coverage.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_rate.cpp src/frame_rate_view.cpp src/frame_rate_objects.cpp src/frame_rate_tick_pose.cpp src/render_record.cpp src/swap_flip.cpp)

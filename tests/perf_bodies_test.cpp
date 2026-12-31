@@ -83,6 +83,9 @@ void Compare(std::vector<Body> input) {
         CHECK(got.pairs[i].b==pairs[i].b);
         CHECK(got.pairs[i].overlaps==pairs[i].overlaps);
     }
+    unsigned tail=0;
+    for(unsigned i=kBurstOwners;i<16;++i)tail+=owners[i].self;
+    CHECK(got.remaining.self==tail);
 }
 
 void CheckSweep() {
