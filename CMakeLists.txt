@@ -4389,6 +4389,18 @@ target_compile_options(camera_frame_native_test PRIVATE /W4 /WX /utf-8 /permissi
 add_dependencies(offline_checks camera_frame_native_test)
 add_test(NAME camera_frame_native COMMAND camera_frame_native_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(camera_frame_native PROPERTIES SKIP_RETURN_CODE 77)
+
+# Read-only UI route proof and tiny software-renderer fixture. No game launch.
+add_executable(picture_ui_test EXCLUDE_FROM_ALL tests/picture_ui_test.cpp)
+target_include_directories(picture_ui_test PRIVATE src)
+target_compile_options(picture_ui_test PRIVATE /W4 /WX /utf-8 /permissive-)
+target_link_libraries(picture_ui_test PRIVATE d3d11 d3dcompiler)
+add_dependencies(offline_checks picture_ui_test)
+add_test(NAME picture_ui_logic COMMAND picture_ui_test --logic)
+add_test(NAME picture_ui COMMAND picture_ui_test)
+add_test(NAME picture_ui_sigs COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/picture_ui_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(picture_ui picture_ui_sigs PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+
 add_test(NAME edf41_npc_visual_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_visual_contract_test.py")
 add_test(NAME edf41_object_camera_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_object_camera_contract_test.py")
 add_test(NAME edf41_npc_climb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_climb_test.py")
