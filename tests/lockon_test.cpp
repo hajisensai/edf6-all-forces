@@ -137,11 +137,12 @@ int main() {
         Put<void*>(seat,kSeatWeapons,holders);Put<std::uint64_t>(seat,kSeatWeaponCount,1);
         Put<void*>(holder,kHolderWeapon,mounted);
         Put<void*>(mounted,kLocking,entries[3]);Put<void*>(mounted,kLockingCtrl,ctrl);
-        VisitPlayerLocks(human,&Collect);
+        Check(!VisitPlayerLocks(human,&Collect,1) && !collectedCount,"a short scan cannot silently discard later locks");
+        Check(VisitPlayerLocks(human,&Collect,8),"all lock lists fit");
         Check(collectedCount==4,"all completed, pending and mounted locks");
         for(unsigned i=0;i<4;++i)Check(collected[i].Is(objects[i]),"target identity includes object control");
         Put<int>(blocks[1],8,0);Put<int>(blocks[4],8,0);
-        collectedCount=0;VisitPlayerLocks(human,&Collect);
+        collectedCount=0;Check(VisitPlayerLocks(human,&Collect,8),"expired identities do not block a scan");
         Check(collectedCount==2 && collected[0].Is(objects[0]) && collected[1].Is(objects[2]),"expired object and ride ignored");
         ride=nullptr;
         Put<void*>(weapon,kLocking,target);Put<std::uint64_t>(weapon,kLockCount,1);

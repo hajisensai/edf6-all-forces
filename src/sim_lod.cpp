@@ -251,11 +251,12 @@ bool BeginStep(std::uint32_t step) noexcept {
     lockCount=0;
     view.hasPlayer=LocalPlayers(p,2)==1 && LocalPlayerSoldier(p[0]) &&
         Finite3(reinterpret_cast<const float*>(p[0]+kPosition));
+    bool complete=false;
     if(view.hasPlayer){
         std::memcpy(view.playerPosition,p[0]+kPosition,sizeof view.playerPosition);
-        VisitPlayerLocks(p[0],&RecordLock);
+        complete=VisitPlayerLocks(p[0],&RecordLock,kRows);
     }
-    const bool ready=view.hasPlayer && lockCount<kRows && !GamePaused() && view.Fresh(step) && !InfantryScopeNow(&cue) &&
+    const bool ready=complete && lockCount<kRows && !GamePaused() && view.Fresh(step) && !InfantryScopeNow(&cue) &&
         thermal::GetStatus(p[0]).requested==thermal::Mode::optical;
     state={step,true,true,ready,edf41net::Online(),cfg.objectUpdateMT && ObjectUpdateWorkersReady()};
     for(unsigned i=0;i<64;++i){

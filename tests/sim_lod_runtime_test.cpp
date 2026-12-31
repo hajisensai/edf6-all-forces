@@ -13,6 +13,7 @@ int locals=1;
 alignas(16) unsigned char localActor[0x3000]{};
 ObjRef aimed[3]{};
 unsigned scans=0;
+bool completeScan=true;
 const unsigned char* teamMembers[8]{};
 const void* listedJet=nullptr;
 unsigned censusLines=0,walks=0;
@@ -43,10 +44,11 @@ unsigned perfcensus::CollectTeamObjects(int team,const unsigned char** out,unsig
     return n;
 }
 int LocalPlayers(unsigned char** out,int) noexcept {out[0]=fixture::localActor;return fixture::locals;}
-void VisitPlayerLocks(const unsigned char* human,LockVisitor visit) noexcept {
-    if(human!=fixture::localActor)return;
+bool VisitPlayerLocks(const unsigned char* human,LockVisitor visit,unsigned) noexcept {
+    if(human!=fixture::localActor)return false;
     ++fixture::scans;
     for(auto ref:fixture::aimed)if(ref)visit(ref.obj,ref.ctrl);
+    return fixture::completeScan;
 }
 bool InfantryScopeNow(InfantryScopeCue*) noexcept {return fixture::zoom;}
 bool GamePaused() noexcept {return fixture::paused;}
@@ -343,6 +345,9 @@ void ViewProtection(){
     Start();Both(a);Both(b);Both(c);
     CHECK(Period(a.o)==1 && Period(b.o)==1 && Period(c.o)==3 && scans==before+1);
     for(auto& ref:aimed)ref={};
+    completeScan=false;
+    Start();CHECK(Stock(Both(a)) && Period(a.o)==1);
+    completeScan=true;
     Start();Both(a);CHECK(Period(a.o)==3);
     Put<float>(localActor,kPosition,645);
     camera[13]=700;
