@@ -1,7 +1,6 @@
 #include "unit_stats.h"
 #include "unit_stats_logic.h"
 #include "aircraft_class.h"
-#include "damagestats.h"
 #include "edf_layout.h"
 #include "edf/step_objects.h"
 #include "edf/world_tables.h"
@@ -9,20 +8,27 @@
 #include "heli.h"
 #include "jet.h"
 #include "layout.h"
+#include "lazy_rows.h"
 #include "npcai.h"
 #include "objref.h"
 #include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "team_native.h"
 #include "vhud.h"
 #include <cmath>
 
 namespace crew::unitstats {
 bool active=false;
 Execution execution{};
+int TeamCount() noexcept {
+    static stepobj::PerPeriod<int> count;
+    return stepobj::Once(count,NativeTeamRows);
+}
 namespace {
 using Byte=unsigned char;
 Table table{};
+LazyRows<HitCache,1> hitCache;
 unsigned live[kCapacity]{},liveCount=0;
 struct Window {
     unsigned segment,length,steps,units,enemyUnits,lines,lost;
@@ -39,15 +45,13 @@ void Moved(const float* off) noexcept {
 OriginShiftHook shift(Moved);
 const float* Position(const Byte* o) noexcept { return reinterpret_cast<const float*>(o+kPosition); }
 
-void Observe(Track& r,const Byte* o,float hp,bool dead,dmgstat::Side side=dmgstat::Side::world,
-             const Byte* attacker=nullptr) noexcept {
+void Observe(Track& r,float hp,bool dead,Attack attack={}) noexcept {
     unsigned steps;
-    if(!ObserveHealth(r,clock.elapsed,hp,dead,w.deaths,steps,side,attacker))return;
-    if(w.lines++<32)Log("PERF UNITKILL kind=%u team=%d steps=%u",static_cast<unsigned>(r.kind),At<int>(o,kTeam),steps);
+    if(!ObserveHealth(r,clock.elapsed,hp,dead,w.deaths,steps,attack))return;
+    if(w.lines++<32)Log("PERF UNITKILL kind=%u team=%d steps=%u",static_cast<unsigned>(r.kind),r.team,steps);
     else ++w.lost;
 }
-Kind Classify(const Byte* o,bool listedEnemy) noexcept {
-    if(listedEnemy)return Kind::enemy;
+Kind Classify(const Byte* o) noexcept {
     if(IsSoldierClassLive(o)) {
         if(!IsAnyPlayer(o))return Kind::soldier;
     } else if(KnownVehicleVtable(At<const void*>(o,0)) || aircraft::Dedicated(o)) {
@@ -55,10 +59,26 @@ Kind Classify(const Byte* o,bool listedEnemy) noexcept {
     } else if(gravity::IsA(o,0x203B5B0))return Kind::humanoid;
     return Kind::count;
 }
+Target LookupTarget(const Byte* o,int team) noexcept {
+    const auto ctrl=ObjRef::Of(o).ctrl;
+    const auto classify=[&](bool known) noexcept {
+        const auto* relation=edf::Relations(image,player.at ? player.team : kTeamFriend);
+        return TargetKind(team,relation,TeamCount(),known,[&]() noexcept {return Classify(o);},[&]() noexcept {
+            const Byte* head=nullptr;
+            std::uint64_t nodes=0;
+            return edf::LockList(image,head,nodes) && ListedEnemy(o,head,relation,nodes);
+        });
+    };
+    const Kind kind=hitCache.Allocate("UNITSTATS hit cache")
+        ? hitCache[0].Lookup(table,o,ctrl,team,clock.elapsed,classify)
+        : classify(table.Get(o,ctrl,clock.elapsed,false)!=nullptr);
+    return {kind,team};
+}
 void Scan(const void* object,bool enemy) noexcept {
     const auto* o=static_cast<const Byte*>(object);
     if(!o || o[kDead])return;
-    table.Register(o,ObjRef::Of(o).ctrl,Classify(o,enemy),clock.elapsed,Position(o),At<float>(o,kHp),false);
+    const int team=At<int>(o,kTeam);
+    table.Register(o,ObjRef::Of(o).ctrl,{enemy ? Kind::enemy : Classify(o),team},clock.elapsed,Position(o),At<float>(o,kHp),false);
 }
 void Enemy(void*,const void* object,const float*) noexcept { Scan(object,true); }
 void __fastcall Ignore(void*,unsigned) noexcept {}
@@ -115,8 +135,14 @@ void Measure() noexcept {
         if(batch) {
             if(snapshot.ControlOf(o)!=r.ctrl || (o[objref::kObjectFlags]&objref::kRemoved))continue;
         } else if(!objref::Exists({o,r.ctrl}))continue;
-        Observe(r,o,At<float>(o,kHp),o[kDead]!=0);
-        if(r.dead)continue;
+        const float hp=At<float>(o,kHp);
+        const int team=At<int>(o,kTeam);
+        if(r.team!=team) {
+            const auto target=LookupTarget(o,team);
+            if(!table.Register(o,r.ctrl,target,clock.elapsed,Position(o),hp,false))continue;
+        }
+        Observe(r,hp,o[kDead]!=0);
+        if(r.dead || r.kind==Kind::other)continue;
         ++alive[static_cast<unsigned>(r.kind)];
         if(r.kind==Kind::enemy){++w.enemyUnits;continue;}
         ++w.units;
@@ -149,6 +175,7 @@ void Reset() noexcept {
     if(!active)return;
     active=false;clock={};liveCount=0;w={};execution={};
     std::memset(&table,0,sizeof table);
+    if(hitCache.Allocated())std::memset(&hitCache[0],0,sizeof(HitCache));
     std::memset(cursor,0,sizeof cursor);
 }
 void Step(std::uint32_t now,Mode mode,unsigned length) noexcept {
@@ -171,27 +198,14 @@ void Step(std::uint32_t now,Mode mode,unsigned length) noexcept {
     Measure();
     ++w.steps;
 }
-Kind BeforeHit(const Byte* o) noexcept {
-    if(const auto* r=table.Get(o,ObjRef::Of(o).ctrl,clock.elapsed,false))return r->kind;
-    if(!stepobj::Reads(o,kTeam+4))return Kind::count;
-    const auto* relation=edf::Relations(image,player.at ? player.team : kTeamFriend);
-    const auto team=At<std::int32_t>(o,kTeam);
-    if(!relation || team<0 || team>=enemypoints::kMaxTeam)return Kind::count;
-    if(relation[team]==1)return Classify(o,false); // 0x5E11D0 walks friendly teams only.
-    const Byte* head=nullptr;
-    std::uint64_t nodes=0;
-    if(relation[team]!=enemypoints::kEnemyRelation || !edf::LockList(image,head,nodes) ||
-       !ListedEnemy(o,head,relation,nodes))return Kind::count;
-    return Classify(o,true);
+Target BeforeHit(const Byte* o) noexcept {
+    const auto target=stepobj::Reads(o,kTeam+4) ? LookupTarget(o,At<int>(o,kTeam)) : Target{};
+    return target;
 }
-void Hit(const Byte* o,Kind kind,Byte* attacker,float damage,float hp,bool dead) noexcept {
+void Hit(const Byte* o,Target target,const Attack& attack,float damage,float hp,bool dead) noexcept {
     if(!active)return;
-    const auto side=AttackerSide(attacker);
-    if(side==dmgstat::Side::enemy || dmgstat::Friendly(side)) {
-        auto& totals=side==dmgstat::Side::enemy ? w.enemy : w.friendly;
-        ++totals.hits;totals.damage+=damage;
-    }
-    if(auto* r=table.Register(o,ObjRef::Of(o).ctrl,kind,clock.elapsed,Position(o),hp,true))
-        Observe(*r,o,hp,dead,side,attacker);
+    AddDamage(w.friendly,w.enemy,attack.side,damage);
+    if(auto* r=table.Register(o,ObjRef::Of(o).ctrl,target,clock.elapsed,Position(o),hp,true))
+        Observe(*r,hp,dead,attack);
 }
 } // namespace crew::unitstats
