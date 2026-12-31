@@ -38,6 +38,7 @@
 #include "frame_pacing_logic.h"
 #include "frame_rate_logic.h"
 #include "frame_pacing.h"
+#include "step_ab_wait.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -319,6 +320,7 @@ float volumeDt=0.0f;   // the dt of the frames since the volume smoothing last r
 void VolumeGuard(void* sound,float dt) {
     volumeDt+=dt;
     if(!Steps())return;
+    const stepab::FrameWork work(false);
     reinterpret_cast<void(*)(void*,float)>(image+kVolume)(sound,volumeDt);
     volumeDt=0.0f;
 }

@@ -1,11 +1,13 @@
 #include "team_wake.h"
 #include "team_wake_logic.h"
 #include "config.h"
+#include "coop_prefilter.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "edf/host.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
+#include "step_ab.h"
 #include <chrono>
 #include <cstring>
 #include <utility>
@@ -46,9 +48,14 @@ constexpr Fingerprint kSlot9[]{
 };
 constexpr Fingerprint kRequired[]{
     {0x5E1D00,0x5E1E15,0x551EAE3FDACCE80D}, {0x54E3F0,0x54E430,0x65FF79B361F05825},
-    {0x548D50,0x548E38,0x386B5FD486F6261D}, {0x54AA50,0x54AABB,0x43093546A0FF1B46},
+    {0x548D50,0x548E38,0x386B5FD486F6261D},
     {0x54A970,0x54AA2B,0x74613F37FBD12DE0}, {0x54B010,0x54BA61,0x3B873211A1A51A8D}
 };
+
+// Slot 10. The roster needs only that it does nothing of its own with the wake message; EDF6Coop, loaded first, hooks its
+// head for damage messages, which the wake is not (coop_prefilter.h).
+constexpr Fingerprint kPrefilter{0x54AA50,0x54AABB,0x43093546A0FF1B46};
+static_assert(kWake!=0x10000000);
 
 constexpr unsigned kIds[]{
     0x20B3350,0x20B335C,0x20B3360,0x20B33A4,0x20B33C8,0x20B33CC,0x20B33D0,0x20B33D4,
@@ -61,6 +68,27 @@ bool NativeCodeMatches(const Fingerprint& f) noexcept {
     std::uint64_t hash=14695981039346656037ull;
     for(unsigned i=f.begin;i<f.end;++i)hash=(hash^image[i])*1099511628211ull;
     return hash==f.fnv;
+}
+bool PrefilterMatches() noexcept {
+    if(NativeCodeMatches(kPrefilter))return true;
+    const auto* const head=image+kPrefilter.begin;
+    if(!edf::Readable(head,kPrefilter.end-kPrefilter.begin))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned i=0;i<kPrefilter.end-kPrefilter.begin;++i)
+        hash=(hash^(i<sizeof coop_prefilter::kHead ? coop_prefilter::kHead[i] : head[i]))*1099511628211ull;
+    const auto* const thunk=coop_prefilter::Jump(head);
+    const void* const handler=hash==kPrefilter.fnv && thunk && edf::Readable(thunk,sizeof coop_prefilter::kThunk) ?
+        coop_prefilter::Handler(thunk,head+sizeof coop_prefilter::kHead) : nullptr;
+    HMODULE owner=nullptr;
+    const HMODULE coop=GetModuleHandleW(L"EDF6Coop.dll");
+    if(coop && handler && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                             static_cast<LPCWSTR>(handler),&owner) && owner==coop) {
+        Log("TEAMWAKE %X carries EDF6Coop's damage pre-filter: wakes pass it untouched",kPrefilter.begin);
+        return true;
+    }
+    Log("TEAMWAKE %X is neither stock nor EDF6Coop's hook: %02X %02X %02X %02X %02X",kPrefilter.begin,
+        head[0],head[1],head[2],head[3],head[4]);
+    return false;
 }
 
 using Slots=std::array<const void*,3>;
@@ -163,7 +191,7 @@ void __fastcall Broadcast5E1D00(void* mgr,int team,unsigned message,void* payloa
     }
     const auto& cfg=Cfg();
     Timer timer(cfg.perfProbe!=0);
-    if(!cfg.teamWakeFast) {
+    if(!cfg.teamWakeFast || !stepab::On(stepab::Item::teamWake)) {
         wasStock=true;
         if(ChangedClasses())rosters.ResleptAll();
         const auto* rows=Rd<const unsigned char*>(mgr,target_grid::kMgrRows);
@@ -202,6 +230,7 @@ bool InstallTeamWake() noexcept {
     using namespace teamwake;
     if(!image || !TargetGridInstalled())return Refuse(0x5E0C52);
     for(const auto& f:kRequired)if(!NativeCodeMatches(f))return Refuse(f.begin);
+    if(!PrefilterMatches())return Refuse(kPrefilter.begin);
     for(const auto& f:kSlot9)if(!NativeCodeMatches(f))return Refuse(f.begin);
 
     constexpr unsigned char entry[]{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x18,0x56,0x57,0x41,0x56};
@@ -217,6 +246,7 @@ bool InstallTeamWake() noexcept {
         return Refuse(0x5E1D00);
     }
     SetTeamSetListener({Inserted,Erased});
+    stepab::Ready(stepab::Item::teamWake,&Config::teamWakeFast);
     Log("TEAMWAKE installed");
     return true;
 }

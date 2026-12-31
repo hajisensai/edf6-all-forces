@@ -9,9 +9,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include "d3d_calls/record.h"
+#include "d3d_calls/record_format.h"
 
 namespace {
 using namespace crew::d3dcalls;
@@ -42,7 +44,7 @@ void Private(const std::string& text) {
 Header Example() {
     Header h;
     h.plugin="6.7.0";
-    h.build="abc";
+    h.build="abc1234567+dirty";
     h.session="01dc7a3b5e9f1200";
     h.phase="mission";
     h.edf=0x678CCB46;
@@ -119,16 +121,25 @@ void Format() {
     auto h=Example();
     const auto text=Json(h,{{"EDF.dll",h.edf},{"a\"b\\c\n\t\x01",0xab}},rows,{{kContext,13,0},{kDevice,3,7}});
     const std::string expected=
-        R"({"format":1,"plugin":"6.7.0","build":"abc","edf":"678CCB46","session":"01dc7a3b5e9f1200","segment":2,)"
+        R"({"format":1,"plugin":"6.7.0","build":"abc1234567+dirty","edf":"678CCB46","session":"01dc7a3b5e9f1200","segment":2,)"
         R"("phase":"mission","content":0,"mission":12,"final":true,"seconds":121.4,"frames":7012,)"
         R"("mode":2,"sampleInterval":64,"tscHz":3417600000,"emptyTicks":38,)"
         R"("health":{"deviceVersion":5,"contextVersion":4,"presentHook":true,"vptrLost":2,"lostThreads":3,)"
         R"("lostRows":4,"unresolvedFrames":5,"missedSegments":6,"droppedRows":0,"droppedCalls":0,)"
         R"("lost":[["device","CreateBuffer",7]]},"presentThread":0,)"
-        R"("modules":[["EDF.dll","678CCB46"],["a\"b\\c\u000a\u0009\u0001","000000AB"]],)"
+        R"("modules":[["EDF.dll","678CCB46"],["other-1.dll","000000AB"]],)"
         R"("rows":[[0,"context","Draw",0,18075123,-2,0,140233,2190,1533210,40122]]})" "\n";
     CHECK(text==expected);
     Private(text);
+    const std::vector<Module> names{{"alice.dll",1},{"D3D11.DLL",2},{"GameOverlayRenderer64.dll",3},
+                                    {"other-1.dll",4},{"EDF6VehicleCrew.dll",5},{"EDF.dll.bak",6}};
+    const auto masked=Json(h,names,{{s,{{0,11},{3,22}}},{s,{{3,33},{0,44}}}},{});
+    CHECK(masked.find(R"("modules":[["other-1.dll","00000001"],["D3D11.DLL","00000002"],)"
+                      R"(["GameOverlayRenderer64.dll","00000003"],["other-2.dll","00000004"],)"
+                      R"(["EDF6VehicleCrew.dll","00000005"],["other-3.dll","00000006"]])")!=std::string::npos);
+    CHECK(masked.find(R"("Draw",0,11,3,22,)")!=std::string::npos);
+    CHECK(masked.find(R"("Draw",3,33,0,44,)")!=std::string::npos);
+    CHECK(Json(h,{{"alice.dll",1}},rows,{}).find(R"("modules":[["other-1.dll","00000001"]])")!=std::string::npos);
     h.mode=1;
     h.presentHook=false;
     const auto counts=Json(h,{{"EDF.dll",h.edf}},rows,{});
@@ -174,6 +185,32 @@ std::string Read(const fs::path& path) {
     std::ifstream in(path,std::ios::binary);
     CHECK(in.good());
     return {std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+}
+
+void UploadTables() {
+    // CTest runs in build/, a direct invocation may run in the source root.
+    // __FILE__ in a compiler-cache hit can refer to an entirely different checkout.
+    const auto cwd=fs::current_path();
+    const auto root=fs::exists(cwd/"CMakeCache.txt") ? cwd.parent_path() : cwd;
+    const auto source=Read(root/"tools/testhub.py");
+    const auto words=[&source](const std::string& table) {
+        const auto marker="_CALLS_"+table+" = \"\"\"";
+        const auto pos=source.find(marker);
+        CHECK(pos!=std::string::npos);
+        const auto begin=pos+marker.size();
+        const auto end=source.find("\"\"\".split()",begin);
+        CHECK(end!=std::string::npos);
+        std::istringstream stream(source.substr(begin,end-begin));
+        return std::vector<std::string>(std::istream_iterator<std::string>(stream),{});
+    };
+    const auto modules=words("MODULES");
+    CHECK(modules.size()==std::size(kKnownModules));
+    for(std::size_t i=0;i<modules.size();++i)CHECK(modules[i]==kKnownModules[i]);
+    for(const auto iface:{kDevice,kContext}) {
+        const auto methods=words(iface==kDevice ? "DEVICE" : "CONTEXT");
+        CHECK(methods.size()==(iface==kDevice ? kDeviceSlots : kContextSlots));
+        for(unsigned i=0;i<methods.size();++i)CHECK(methods[i]==MethodName(iface,i));
+    }
 }
 
 void Files(const fs::path& path) {
@@ -225,7 +262,8 @@ void Warp(const fs::path& path) {
     const auto length=GetModuleFileNameW(nullptr,exe,MAX_PATH);
     CHECK(length && length<MAX_PATH);
     const auto name=Utf8(fs::path(exe).filename().c_str());
-    CHECK(text.find("\"modules\":[[\""+name+"\",\"")!=std::string::npos);
+    CHECK(text.find(name)==std::string::npos);
+    CHECK(text.find("\"modules\":[[\"other-1.dll\",\"")!=std::string::npos);
     const auto start=text.find("\"rows\":[");
     CHECK(start!=std::string::npos);
     unsigned total=0;
@@ -249,6 +287,7 @@ int main() {
         Differences();
         LossesPerSegment();
         Format();
+        UploadTables();
         Truncation();
         Files(path);
         Warp(path);

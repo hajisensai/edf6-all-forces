@@ -8,6 +8,7 @@
 //  - A weapon's SGO: weapon +0x08 is its resource node (shared by every weapon from that file), node +0x20 its key,
 //    an MSVC std::wstring of the upper-cased path (inline under 8 characters' capacity, +0x38).
 #include "stores.h"
+#include "diagnostic_read.h"
 #include "soldier_mass.h"
 #include "store_burden.h"
 #include "store_table.h"
@@ -50,8 +51,9 @@ using MarkDrawFn=void(__fastcall*)(unsigned char*,void*,void*);
 MarkDrawFn markNext=nullptr;
 
 // Never inspect the external string until the node and its bounds have been checked.
+template<bool diagnostic=false>
 __forceinline edf::ReadSpan StoreKey(const unsigned char* node) noexcept {
-    if(!Readable(node,kKeyCapacity+8))return {};
+    if(!(diagnostic ? DiagnosticReadable(node,kKeyCapacity+8) : Readable(node,kKeyCapacity+8)))return {};
     const std::size_t n=At<std::size_t>(node,kKeyLength),cap=At<std::size_t>(node,kKeyCapacity);
     if(n==0 || n>260 || cap<n)return {};
     const wchar_t* key=cap>=8 ? At<const wchar_t*>(node,kNodeKey) : reinterpret_cast<const wchar_t*>(node+kNodeKey);
@@ -59,8 +61,9 @@ __forceinline edf::ReadSpan StoreKey(const unsigned char* node) noexcept {
 }
 
 // The file name of the weapon's SGO (after the last separator of its key), or nullptr.
+template<bool diagnostic=false>
 __forceinline const wchar_t* FileOf(edf::ReadSpan span,std::size_t* length) noexcept {
-    if(!span.ptr || !Readable(span.ptr,span.size))return nullptr;
+    if(!span.ptr || !(diagnostic ? DiagnosticReadable(span.ptr,span.size) : Readable(span.ptr,span.size)))return nullptr;
     const auto key=static_cast<const wchar_t*>(span.ptr);
     const auto n=span.size/sizeof(wchar_t);
     std::size_t at=n;
@@ -177,6 +180,12 @@ NodeClass LookupNode(const unsigned char* node) noexcept { return node ? Classif
 const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept {
     *length=0;
     return Readable(w,kWeaponNode+8) ? FileOf(StoreKey(At<const unsigned char*>(w,kWeaponNode)),length) : nullptr;
+}
+
+const wchar_t* DiagnosticWeaponFile(const unsigned char* w,std::size_t* length) noexcept {
+    *length=0;
+    if(!DiagnosticReadable(w,kWeaponNode+8))return nullptr;
+    return FileOf<true>(StoreKey<true>(At<const unsigned char*>(w,kWeaponNode)),length);
 }
 
 const StoreSpec* StoreOf(const unsigned char* w) noexcept {

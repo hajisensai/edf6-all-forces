@@ -149,6 +149,125 @@ void Counts(int limit,int count) {
     if(limit==1)Expect(other.load()==0,"limit 1 runs on the caller alone");
     else if(expectWorker)Expect(other.load()!=0,"a worker took a share");
 }
+
+// Several threads at once, each with its own lane and its own short batches over reused memory.
+struct Ranges {
+    std::atomic<int> hits[513]{};
+    std::atomic<int> active{0},most{0},bad{0};
+    std::atomic<bool> returned{true};
+    std::uint32_t count=0,grain=1;
+};
+void RangeTask(void* ctx,std::uint32_t begin,std::uint32_t end) noexcept {
+    auto& r=*static_cast<Ranges*>(ctx);
+    if(r.returned.load() || begin>=end || end>r.count || end-begin>r.grain){++r.bad;return;}
+    const int now=++r.active;
+    for(int m=r.most.load();now>m && !r.most.compare_exchange_weak(m,now);){}
+    for(auto i=begin;i<end;++i)++r.hits[i];
+    if((begin&31)==0)SwitchToThread();
+    if(r.returned.load())++r.bad;
+    --r.active;
+}
+struct Submit { crew::workers::Lane lane; int rounds; int helpers; std::atomic<bool> ok{true}; };
+DWORD WINAPI Submitter(void* p) {
+    auto& s=*static_cast<Submit*>(p);
+    static thread_local Ranges r[2];
+    for(int n=0;n<s.rounds;++n) {
+        auto& x=r[n&1];
+        x.count=1+static_cast<std::uint32_t>(n*37)%513;x.grain=1+static_cast<std::uint32_t>(n)%9;
+        for(auto& h:x.hits)h.store(0);
+        x.returned.store(false);
+        const int faults=crew::workers::ParallelFor(s.lane,x.count,x.grain,&RangeTask,&x);
+        x.returned.store(true);
+        bool ok=!faults && !x.active.load() && !x.bad.load() && x.most.load()<=s.helpers+1;
+        for(std::uint32_t i=0;i<513;++i)ok&=x.hits[i].load()==(i<x.count ? 1 : 0);
+        if(!ok){s.ok.store(false);break;}
+    }
+    return 0;
+}
+void Lanes() {
+    using crew::workers::Lane;
+    crew::workers::SetLimit(0);
+    // Two threads a lane, then six on one lane (more than its slots: the rest run alone).
+    for(int pass=0;pass<2;++pass) {
+        Submit s[6]{{Lane::Frame,8000,3},{Lane::Sim,8000,6},{Lane::Background,8000,2},
+                    {Lane::Frame,8000,3},{Lane::Sim,8000,6},{Lane::Background,8000,2}};
+        HANDLE t[6]{};
+        for(int i=0;i<6;++i) {
+            if(pass){s[i].lane=Lane::Sim;s[i].helpers=6;}
+            t[i]=CreateThread(nullptr,0,&Submitter,&s[i],0,nullptr);
+        }
+        WaitForMultipleObjects(6,t,TRUE,INFINITE);
+        bool ok=true;
+        for(int i=0;i<6;++i){CloseHandle(t[i]);ok&=s[i].ok.load();}
+        Expect(ok,pass ? "six callers on one lane" : "six callers on three lanes: once each, joined, within the lane's helpers");
+    }
+    crew::workers::Shutdown();
+}
+
+// Every worker busy: a Frame batch still gets helpers at the next piece, long before the busy batches end.
+struct Slow { std::atomic<int> begun{0}; std::atomic<bool> stop{false}; };
+void SlowPiece(void* ctx,std::uint32_t,std::uint32_t) noexcept {
+    auto& s=*static_cast<Slow*>(ctx);
+    if(s.stop.load())return;
+    ++s.begun;
+    Sleep(1);
+}
+DWORD WINAPI SlowCaller(void* p) {
+    crew::workers::ParallelFor(crew::workers::Lane::Sim,100000,1,&SlowPiece,p);
+    return 0;
+}
+struct Helped { DWORD caller; std::atomic<bool> other{false}; };
+void WantHelp(void* ctx,std::uint32_t,std::uint32_t) noexcept {
+    auto& h=*static_cast<Helped*>(ctx);
+    if(GetCurrentThreadId()!=h.caller){h.other.store(true);return;}
+    const auto start=GetTickCount64();
+    while(!h.other.load() && GetTickCount64()-start<5000)Sleep(0);
+}
+void Overtakes() {
+    if(crew::workers::Threads()<2)return;
+    Slow slow[2];
+    HANDLE t[2]{};
+    // Two Sim batches want twelve helpers, there are at most eight workers: none is idle.
+    for(int i=0;i<2;++i)t[i]=CreateThread(nullptr,0,&SlowCaller,&slow[i],0,nullptr);
+    for(auto& s:slow)while(s.begun.load()<20)Sleep(1);
+    bool ok=true;
+    for(int i=0;i<20;++i) {
+        Helped h{GetCurrentThreadId()};
+        crew::workers::ParallelFor(crew::workers::Lane::Frame,2,1,&WantHelp,&h);
+        ok&=h.other.load();
+    }
+    bool running=true;
+    for(auto& s:slow){running&=!s.stop.load();s.stop.store(true);}
+    WaitForMultipleObjects(2,t,TRUE,INFINITE);
+    for(auto h:t)CloseHandle(h);
+    Expect(ok && running,"a Frame batch is helped while Sim batches hold every worker");
+}
+
+struct Nest { std::atomic<int> sum{0}; std::atomic<int> foreign{0}; };
+struct Inner { Nest* nest; DWORD thread; };
+void InnerPiece(void* ctx,std::uint32_t begin,std::uint32_t end) noexcept {
+    auto& i=*static_cast<Inner*>(ctx);
+    if(GetCurrentThreadId()!=i.thread)++i.nest->foreign;
+    i.nest->sum+=static_cast<int>(end-begin);
+}
+void OuterPiece(void* ctx,std::uint32_t begin,std::uint32_t end) noexcept {
+    Inner i{static_cast<Nest*>(ctx),GetCurrentThreadId()};
+    for(auto n=begin;n<end;++n)crew::workers::ParallelFor(crew::workers::Lane::Sim,50,4,&InnerPiece,&i);
+}
+void RangeFault(void* ctx,std::uint32_t begin,std::uint32_t end) noexcept {
+    if(begin==12){volatile int* null=nullptr;*null=1;}
+    static_cast<std::atomic<int>*>(ctx)->fetch_add(static_cast<int>(end-begin));
+}
+void Ranged() {
+    Nest n;
+    Expect(!crew::workers::ParallelFor(crew::workers::Lane::Sim,100,3,&OuterPiece,&n) && n.sum.load()==5000 && !n.foreign.load(),
+           "a call from inside a body runs on that thread");
+    std::atomic<int> ran{0};
+    crew::workers::Fault f;
+    Expect(crew::workers::ParallelFor(crew::workers::Lane::Sim,40,4,&RangeFault,&ran,&f)==1 && ran.load()==36 &&
+           f.index==12 && f.code==EXCEPTION_ACCESS_VIOLATION,"a fault costs its own piece");
+    Expect(!crew::workers::ParallelFor(crew::workers::Lane::Sim,0,4,&RangeFault,&ran),"nothing to do");
+}
 }  // namespace
 
 int main() {
@@ -187,6 +306,9 @@ int main() {
     }
 
     ShortRuns();
+    Lanes();
+    Overtakes();
+    Ranged();
     Hearing();
     crew::workers::Shutdown();
     Counts(0,64);   // made again after a shutdown

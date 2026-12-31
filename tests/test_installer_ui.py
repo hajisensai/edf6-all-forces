@@ -1077,6 +1077,51 @@ class ApiTests(unittest.TestCase):
                 self.assertFalse(installer.sync_edf6_coop(game))
                 self.assertEqual(dst.read_bytes(), dll)
 
+    def test_allforces_ini_changed_during_mount(self) -> None:
+        import allforces_launch as af
+        for original in (None, b'original'):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as game:
+                ini = Path(game, 'ModLoader.ini')
+                saved = ini.with_name(ini.name + '.before-allforces')
+                saved.write_bytes(b'earlier')
+                if original is not None:
+                    ini.write_bytes(original)
+                af.mount(game, for_game=True)
+                state = json.loads(Path(game, af.STATE_FILE).read_bytes())
+                self.assertEqual(state.get('ini_written_sha256'), hashlib.sha256(ini.read_bytes()).hexdigest())
+                ini.write_bytes(b'edited')
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertTrue(af.unmount(game))
+                self.assertIn(str(ini), out.getvalue())
+                self.assertFalse(af.is_mounted(game))
+                self.assertEqual(ini.read_bytes(), b'edited')
+                self.assertEqual(saved.read_bytes(), b'earlier')
+                numbered = Path(str(saved) + '.1')
+                if original is None:
+                    self.assertFalse(numbered.exists())
+                else:
+                    self.assertEqual(numbered.read_bytes(), original)
+
+    def test_allforces_ini_legacy_and_deleted(self) -> None:
+        import allforces_launch as af
+        with tempfile.TemporaryDirectory() as game:
+            ini = Path(game, 'ModLoader.ini')
+            ini.write_bytes(b'original')
+            af.mount(game, for_game=True)
+            ini.unlink()
+            self.assertTrue(af.unmount(game))
+            self.assertFalse(ini.exists())
+            self.assertEqual(Path(str(ini) + '.before-allforces').read_bytes(), b'original')
+            ini.write_bytes(b'legacy')
+            af.mount(game, for_game=True)
+            state = Path(game, af.STATE_FILE)
+            data = json.loads(state.read_bytes())
+            del data['ini_written_sha256']
+            state.write_text(json.dumps(data), encoding='utf-8')
+            ini.write_bytes(b'newer')
+            self.assertTrue(af.unmount(game))
+            self.assertEqual(ini.read_bytes(), b'legacy')
+
     def test_allforces_isolated_mount_launch_and_recovery(self) -> None:
         import allforces_launch
         with tempfile.TemporaryDirectory() as game:

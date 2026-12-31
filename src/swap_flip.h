@@ -27,11 +27,11 @@ struct PresentStats {
 };
 PresentStats SwapFlipPresentStats() noexcept;
 // At load (the camcorder, camcorder_capture.cpp): `fn` called on the render thread before each Present with the swap
-// chain (an IDXGISwapChain*), the frame as the display gets it. Installs the Present's leaf when InstallSwapFlip did not
+// chain (an IDXGISwapChain*), before resolving the game colour for presentation. Installs the Present's leaf when InstallSwapFlip did not
 // (FrameRateCap=0; the Present's flags stay the game's). False (logged): the Present is not where it should be.
 using SwapFlipPresentFn=void(*)(void* chain) noexcept;
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept;
-// A development probe's (smokecap.cpp, SmokeProbeCapture): called the same way, after the camcorder's.
+// A development probe's (smokecap.cpp, SmokeProbeCapture): called the same way, after the camcorder and resolve.
 bool SwapFlipProbePresent(SwapFlipPresentFn fn) noexcept;
 bool SwapFlipCallsPresent(SwapFlipPresentFn fn) noexcept;
 }  // namespace crew

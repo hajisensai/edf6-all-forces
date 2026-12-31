@@ -3,6 +3,7 @@ the two memory marks, A and B with the same seconds next to each other. Nothing 
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -10,10 +11,11 @@ import subprocess
 import sys
 import tempfile
 import time as real_time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import busy_gate as bg
 import drive
+import perf_report
 import perf_standard as ps
 import perfrun
 
@@ -38,6 +40,7 @@ class World:
         self.busy = bg.Busy(limit, gpu=gpu, clock=lambda: self.t, sleep=self.sleep)
         self.commands: list[float] = []   # when a mission was asked for
         self.gate = drive.Gate()
+        self.gate.started = Mock(pid=1)
 
     def sleep(self, seconds: float) -> None:
         end = self.t + seconds
@@ -71,7 +74,11 @@ class World:
                     raise subprocess.TimeoutExpired('rip_sampler', timeout)
                 with open(args[4], 'w', encoding='utf-8') as f:
                     f.write(f'C total {self.ran * 1000:.0f}\n')
-                return '', f'ran {self.ran * 1000:.0f} ms\nsamples 0\n'
+                end = int(world.time() * 1_000_000)
+                if self.left > 1e-9:
+                    self.returncode = 6
+                note = 'incomplete: stop requested\n' if self.returncode else ''
+                return '', f'ran {self.ran * 1000:.0f} ms\nsamples 0\nwindow_us {end-round(self.ran*1e6)} {end}\n' + note
 
             def wait(self, timeout=None):  # noqa: ANN001
                 return 0
@@ -224,7 +231,7 @@ def one_build() -> None:
     w = World(burst(40, 70))
     marks: dict = {}
     with tempfile.TemporaryDirectory() as d, w.around():
-        perfrun.sample(d, 30.0, 20, 0, 2, marks, busy=w.busy)
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
         files = sorted(os.listdir(d))
         with open(os.path.join(d, 'cpu.txt'), encoding='utf-8') as f:
             total = int(f.read().split()[-1])
@@ -232,13 +239,54 @@ def one_build() -> None:
     spans = [[a - zero, b - zero] for a, b in marks['windows']['spans']]
     check(sum(b - a for a, b in spans) >= 20 and spans[0][0] == 30 and spans[0][1] <= 40.3 and spans[1][0] >= 70 and len(spans) == 2,
           f'one build: the seconds before the pause stay, the clock stands, it goes on after it ({spans})')
-    a, b = marks['windows']['cpu']
-    check(abs((b - a) * 1000 - total) < 300 and files == ['cpu.txt'], 'the files are those of the longest stretch, and it is what `cpu` says')
+    a, b = marks['windows']['sampled']
+    check(abs((b - a) * 1000 - total) < 300 and files == ['cpu.txt'], 'the files are those of the longest stretch, `sampled` what they cover')
+    check(marks['windows']['cpu'] == marks['windows']['spans'][0] and marks['windows']['cpu'][1] < b - 2,
+          '`cpu` ends where the load began, before it was known for one')
+    w = World(burst(47, 70))  # pause confirmed at 50, exactly as communicate returns normally
+    marks = {}
+    with tempfile.TemporaryDirectory() as d, w.around():
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
+    spans = [[a - zero, b - zero] for a, b in marks['windows'].get('spans', [])]
+    check(len(spans) == 2 and spans[0] == [30, 47] and spans[1][0] >= 70 and spans[1][1]-spans[1][0] == 3,
+          f'pause during final communicate: exclude the whole busy tail and complete the missing seconds ({spans})')
+    w = World(burst(40, 70))
+    marks = {}
+    with tempfile.TemporaryDirectory() as d, w.around():
+        os.makedirs(os.path.join(d, 'span-1'))
+        for name in ('kept.txt', 'stop'):
+            with open(os.path.join(d, 'span-1', name), 'w', encoding='utf-8') as f:
+                f.write(name)
+        perfrun.sample(d, 30.0, 22, 0, 2, marks, started=w.gate.started, busy=w.busy)
+        left = sorted(os.listdir(d)), sorted(os.listdir(os.path.join(d, 'span-1')))
+    a, b = (x - zero for x in marks['windows']['cpu'])
+    check(a >= 70 and b - a >= 11.9 and 'sampled' not in marks['windows'],
+          f'the longest is by its clean seconds: 12 of them, not 10 and 3 more under the load ({a}, {b})')
+    check(left == (['cpu.txt', 'span-1'], ['kept.txt', 'stop']), f'a span-1 of an earlier run is neither used nor removed ({left})')
     w = World(burst(5, 1e9), limit=60)
     marks = {}
     with tempfile.TemporaryDirectory() as d, w.around():
-        perfrun.sample(d, 30.0, 20, 0, 2, marks, busy=w.busy)
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
     check('windows' not in marks and '--busy-wait' in marks['ended'] and 'error' not in marks and w.t < 95, 'nothing sampled by the limit: said, no error')
+
+
+def rows_cut() -> None:
+    begin = real_time.mktime((2026, 12, 31, 23, 59, 57, 0, 0, -1))
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, 'gpu.csv'), 'w', encoding='utf-8') as f:
+            f.write('"(PDH-CSV 4.0)","a, b"\n' + ''.join(
+                f'"{real_time.strftime("%m/%d/%Y %H:%M:%S", real_time.localtime(begin + k))}.250","{k}"\n' for k in range(6)) + '"01/01/20')
+        with open(os.path.join(d, 'presentmon.csv'), 'w', encoding='utf-8') as f:
+            f.write('Application,TimeInSeconds\n' + ''.join(f'EDF6.exe,{k}.25\n' for k in range(6)))
+        perf_report.cut_rows(d, begin, begin + 4)
+        got = []
+        for name in ('gpu.csv', 'presentmon.csv'):
+            with open(os.path.join(d, name), newline='', encoding='utf-8') as f:
+                got.append([r[1] for r in csv.reader(f)])
+    check(got == [['a, b', '0', '1', '2', '3'], ['TimeInSeconds', '0.25', '1.25', '2.25', '3.25']],
+          f'the card\'s and the presents\' rows end with the clean seconds, over midnight ({got})')
+    run = {'windows': {'cpu': [0, 10], 'sampled': [0, 13]}}
+    check(perf_report.sampled_s(run) == 13 and perf_report.sampled_s({'windows': {'cpu': [0, 10]}}) == 10, 'cpu.txt: over what it was taken')
 
 
 def gpu() -> None:
@@ -269,6 +317,7 @@ pairs()
 limits()
 memory()
 one_build()
+rows_cut()
 gpu()
 cores()
 print(f'{len(failures)} failed' if failures else 'all passed')

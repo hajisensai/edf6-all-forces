@@ -49,7 +49,7 @@ FORMAT = row_format()
 
 
 def row(at: float, *, costs: dict | None = None, dear: dict | None = None, frames: int = 100, steps: int = 60, readings: int = 20,
-        wall: float = 1.0, ruler: str = '1.1944', others: float = 3.0) -> str:
+        wall: float = 1.0, ruler: str = '1.1944', others: float = 3.0, render_readings: int | None = None) -> str:
     """A row stamped `at` (a time of day): `costs` the undisturbed ms (a step; draw, render, rest a frame), each made dearer by
     `dear` as evaluate()'s first mix has it, `wall` times that on the clock."""
     c = {'ai': 0.5, 'pre': 1.5, 'havok': 1.0, 'object': 1.8, 'camera': 0.2, 'draw': 1.0, 'rest': 0.3, 'render': 2.0, **(costs or {})}
@@ -64,7 +64,7 @@ def row(at: float, *, costs: dict | None = None, dear: dict | None = None, frame
     gauge = [int(STD['ns'][p] * d[p] * TSC / 1e6) for p in ps.PARTS]
     major, compiler = (int(x) for x in ruler.split('.'))
     values = (major, compiler, 1000, 1000 + HZ, HZ, TSC * 1000, frames, steps, 200000, *pairs, int(cyc['render'] * frames),
-              int(cyc['render'] * frames + game), readings, *gauge, readings, *gauge, 1_000_000, others, 16)
+              int(cyc['render'] * frames + game), readings, *gauge, readings if render_readings is None else render_readings, *gauge, 1_000_000, others, 16)
     at %= 86400
     return f'[{int(at // 3600):02d}:{int(at % 3600 // 60):02d}:{at % 60:06.3f}] ' + FORMAT % values
 
@@ -195,6 +195,86 @@ def stops() -> None:
           'FAIL' and ps.judge(one, [ps.parse_stop('step<=5.05', False)])[0] == 'UNCLEAR', 'one build against a fixed line')
 
 
+def unmeasured() -> None:
+    """A render thread never opened: 0 cycles, or no ruler of its own. Neither is a cheap render thread."""
+    for what, k in (('no cycles', {'costs': {'render': 0.0}}), ('no ruler', {'render_readings': 0})):
+        one = ps.evaluate([('', leg(0, 20, **k))], STD)
+        line = [ps.parse_stop('render<=9', False)]
+        check(ps.judge(one, line)[0] == 'UNCLEAR' and ps.judge(one, [ps.parse_stop('step<=9', False)])[0] == 'PASS',
+              f'render {what}: render UNCLEAR, the step judged')
+        legs = [(v, leg(i * 15, **{**k, 'costs': {**k.get('costs', {}), 'pre': 1.5 if v == 'A' else 1.1}})) for i, v in enumerate(order(6))]
+        ab = ps.evaluate(legs, STD)
+        check(ps.judge(ab, [ps.parse_stop('render>=-9', True)])[0] == 'UNCLEAR' and ps.judge(ab, [ps.parse_stop('pre>=0.2', True)])[0] == 'PASS'
+              and 'render was measured in 0' in ps.text_of(ab, []), f'the same of an A/B, render {what}')
+    some = [ps.parse_row(row(i, costs={'render': 0.0 if i % 4 == 0 else 2.0})) for i in range(20)]
+    got = ps.evaluate([('', some)], STD)['metrics']['render']
+    check(abs(got['']['ms'] - 2.0) < 0.01, f'seconds without it left out of it, not averaged in as 0 ({got})')
+
+
+def unfit_legs() -> None:
+    """Legs perfrun marked as not what was asked: out, their pair with them."""
+    def result(bad: dict[int, dict], rounds: int = 6) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            t0 = time.time() - 3600
+            for i, v in enumerate(order(rounds)):
+                at = t0 + i * 15
+                os.makedirs(os.path.join(d, f'x-{i}'))
+                with open(os.path.join(d, f'x-{i}', 'vehiclecrew.log'), 'w', encoding='utf-8') as f:
+                    f.writelines(row(ps._tod(at) + k, costs={'pre': 1.5 if v == 'A' else 1.1}) + '\n' for k in range(1, 11))
+                with open(os.path.join(d, f'x-{i}', 'run.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'scenario': 'bench:2000', 'variant': v, 'group': 0, 'leg': i + 1, 'windows': {'cpu': [at, at + 10]},
+                               **bad.get(i, {})}, f)
+            return ps.results(d, STD)['bench:2000']
+    line = [ps.parse_stop('pre>=0.2', True)]
+    few = {'population': {'want': 2000, 'mean': 1000.0, 'max': 1010, 'held': False}}
+    whole = result({3: {'population': {**few['population'], 'held': True}}})
+    check(whole['pairs'] == 6 and 'left_out' not in whole, 'all fit: six pairs')
+    for bad in (few, {'key_error': '4d@5: refused'}, {'error': 'x'}, {'drive_rc': 1}):
+        got = result({3: bad})
+        check(got['pairs'] == 5 and ps.judge(got, line)[0] == 'PASS' and 'x-3: ' in ps.text_of(got, line), f'{bad}: its pair is out, said')
+    got = result({0: few, 3: few, 5: few})
+    check(ps.judge(got, line)[0] == 'UNCLEAR' and '1000 of 2000' in ps.text_of(got, line), 'three pairs out of six left: UNCLEAR, why')
+    got = result({i: few for i in range(12)})
+    check(ps.judge(got, line)[0] == 'UNCLEAR' and 'not held' in got['problem'] and 'no PERF STD' not in got['problem'], 'none left: why')
+
+
+def questions() -> None:
+    """The kept results' keys: what the launch runs with, from the install the launch runs."""
+    import drive
+    with tempfile.TemporaryDirectory() as d:
+        plugins = os.path.join(d, 'Mods', 'Plugins')
+        os.makedirs(plugins)
+        with open(os.path.join(plugins, 'EDF6VehicleCrew.ini'), 'w', encoding='utf-8') as f:
+            f.write('[VehicleCrew]\nObjectUpdateMT=1\n')
+
+        def keys(*argv) -> list[str]:
+            _, opts = perfrun.options([*argv, '--dll', 'installed'])
+            return [ps.key_id(k) for _, k in perfrun.store_keys(d, opts, STD)]
+        plain = keys('bench:2000')
+        check(len({*plain, *keys('bench:2000', '--calls', '1'), *keys('bench:2000', '--calls', '2')}) == 3, 'each --calls mode a question of its own')
+        check(keys('bench:2000', '--calls', '2') == keys('bench:2000', '--ini', 'D3DCalls=2'), 'one mode, however asked')
+        zero, one = keys('bench:2000', '--ini', 'ScenePool=0'), keys('bench:2000', '--ini', 'ScenePool=1')
+        check(zero != one and keys('bench:2000,ini=ScenePool=1,ini=ScenePool=0') == zero and
+              keys('bench:2000,ini=ScenePool=0,ini=ScenePool=1') == one, 'a key set twice: the later one, an ini= the same as --ini')
+        legs = keys('bench:2000,ini=ScenePool=1,ini=ScenePool=0', 'bench:4000'), keys('bench:2000,ini=ScenePool=0,ini=ScenePool=1', 'bench:4000')
+        check(legs[0][0] != legs[1][0] and legs[0][1] == legs[1][1], 'so of a run of legs, each its own')
+        flips = [keys('bench:2000', '--flip', f) for f in ('TeamGrid=0;TeamGrid=1', 'TeamGrid=1;TeamGrid=0', 'TeamGrid=0')]
+        check(flips[0] != flips[1] and flips[1] == flips[2], 'and of --flip')
+        _, opts = perfrun.options(['M001,ini=ScenePool=0', '--calls', '2', '--dll', 'installed'])
+        given: list = []
+        saved = drive.run, drive.game_pids, drive.restore_placed
+        try:
+            drive.run = lambda *a, **k: given.append((k['ini'], k['calls'])) or 0
+            drive.game_pids = lambda: []
+            drive.restore_placed = lambda game: True
+            with contextlib.redirect_stdout(io.StringIO()):
+                perfrun.one_run(d, 'M001', os.path.join(d, 'out'), None, opts)
+        finally:
+            drive.run, drive.game_pids, drive.restore_placed = saved
+        check(given == [(('Debug=1', 'PerfProbe=1', 'ScenePool=0'), 2)] and given[0] == perfrun.launch_settings(opts),
+              f'one scenario\'s ini= reaches the game ({given})')
+
+
 def store() -> None:
     """perfrun.main with the launch faked: measured once, then answered from the store."""
     import drive
@@ -246,12 +326,23 @@ def store() -> None:
             ps.standard = lambda fresh=False: STD
             perfrun.gamedir.find_or_dev = lambda: game
             gamelease.lease = lambda *a, **k: contextlib.nullcontext()
-            drive.test_mount = lambda *a, **k: contextlib.nullcontext()
+            away = os.path.join(d, 'game', 'Mods-AllForces')
+            os.rename(os.path.join(game, 'Mods'), away)   # our install as it is between runs: there only while mounted
+
+            @contextlib.contextmanager
+            def mounted(game_):  # noqa: ANN001, ANN202
+                os.rename(away, os.path.join(game_, 'Mods'))
+                try:
+                    yield
+                finally:
+                    os.rename(os.path.join(game_, 'Mods'), away)
+            drive.test_mount = mounted
             flip = ('--flip', 'ObjectUpdateMT=0', '--stop', 'pre>=0.2')
             rc, said = run('bench:2000', *flip)
             check(rc == 0 and 'VERDICT: PASS' in said and len(launches) == 1 and len(launches[0]) == 2 * perfrun.STOP_ROUNDS,
                   f'--stop: {perfrun.STOP_ROUNDS} rounds, one verdict')
             rc, said = run('bench:2000', *flip)
+            check('version' in ps.read_store()[0]['key'], 'kept with the version of what its key says')
             check(rc == 0 and 'VERDICT: PASS' in said and len(launches) == 1 and '--again' in said,
                   'asked again: the kept result, the game not started')
             rc, said = run('bench:2000', '--flip', 'objectupdatemt=0', '--stop', 'pre>=0.9')
@@ -286,6 +377,24 @@ def store() -> None:
                 check(False, 'another standard refused')
             except SystemExit:
                 pass
+            old = {**a, 'key': {k: v for k, v in a['key'].items() if k != 'version'}}
+            for bad in ((old, a), (a, old)):
+                try:
+                    ps.compare(*bad, 'A', 'A', None)
+                    check(False, 'a result of an older perfrun refused')
+                except SystemExit:
+                    pass
+            used = os.path.join(d, 'used')
+            os.makedirs(used)
+            with open(os.path.join(used, 'run.json'), 'w', encoding='utf-8') as f:
+                f.write('mine')
+            count = len(launches)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    perfrun.main(['bench:2000', *flip, '--again', 'x', '--dll', dll, '--out', used])
+                check(False, '--out with files in it refused')
+            except SystemExit as e:
+                check('not empty' in str(e) and len(launches) == count and os.listdir(used) == ['run.json'], '--out with files in it: refused')
             with open(ps.store_path(), 'a', encoding='utf-8') as f:
                 f.write('{"cut sho')
             check(len(ps.read_store()) == 5, 'a line cut short: the others stand')
@@ -329,6 +438,9 @@ matched()
 intervals()
 stops()
 standards()
+unmeasured()
+unfit_legs()
+questions()
 store()
 print(f'{len(failures)} failed' if failures else 'all passed')
 sys.exit(1 if failures else 0)

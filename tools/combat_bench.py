@@ -239,7 +239,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
             print('Battle ready. Measuring', seconds, 'seconds', flush=True)
             trigger = threading.Thread(target=fire, daemon=True)
             trigger.start()
-            perfrun.sample(str(out), 0, seconds, stacks, 2, data, busy=busy)
+            perfrun.sample(str(out), 0, seconds, stacks, 2, data, started=gate.started, busy=busy)
             sampled.set()
             trigger.join()
             if 'cpu' in data.get('windows', {}):
@@ -565,8 +565,8 @@ def report(out):
     if cpu_ms is None or not run.get('machine'):
         missing.append('缺少 CPU 负载采样')
     else:
-        others = round(max(0, run['machine']['busy_cores'] - cpu_ms / (1000 * seconds)), 2)
-        if why := perfrun.contention(run, cpu_ms / (10 * seconds)):
+        others = round(max(0, run['machine']['busy_cores'] - cpu_ms / (1000 * perf_report.sampled_s(run))), 2)
+        if why := perfrun.contention(run, cpu_ms / (10 * perf_report.sampled_s(run))):
             missing.append(why)
     budget = combined_bench.summarize170(out)
     if not budget:

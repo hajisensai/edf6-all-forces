@@ -23,6 +23,7 @@ guards!(
     allclass_guard,
     bullet_step_guard,
     d3d_calls_guard,
+    crowd_pose_guard,
     delete_entry_guard,
     frame_rate_net_guard,
     frame_rate_off_guard,
@@ -34,8 +35,10 @@ guards!(
     redirect_owner_guard,
     rescue_support_guard,
     seh_finally_guard,
+    sound_async_guard,
     streamworld_parked_guard,
     streamworld_props_voxel_guard,
+    unit_step_guard,
 );
 
 fn main() -> ExitCode {

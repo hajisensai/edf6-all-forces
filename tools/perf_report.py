@@ -21,6 +21,7 @@ from __future__ import annotations
 import bisect
 import collections
 import csv
+import datetime
 import json
 import math
 import os
@@ -436,6 +437,41 @@ def _rows(log: str, pattern: re.Pattern, window: tuple[float, float] | None) -> 
         if window is None or in_window(int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]), window):
             out.append(m)
     return out
+
+
+def sampled_s(run: dict) -> float:
+    """The seconds cpu.txt's totals (and run.json's `machine`) are of: longer than the clean window when a load cut it short (perfrun._sample)."""
+    begin, end = run['windows'].get('sampled') or run['windows']['cpu']
+    return end - begin
+
+
+def cut_rows(folder: str, begin: float, end: float) -> None:
+    """The gpu.csv and presentmon.csv of `folder`, both begun at `begin` (wall-clock seconds), without what is later than `end`."""
+    def kept(name: str, late) -> None:
+        path = os.path.join(folder, name)
+        try:
+            with open(path, newline='', encoding='utf-8', errors='replace') as f:
+                rows = list(csv.reader(f))
+        except OSError:
+            return
+        if rows:
+            rows = [rows[0], *(r for r in rows[1:] if not late(rows[0], r))]
+            with open(path, 'w', newline='', encoding='utf-8') as f:
+                csv.writer(f, quoting=csv.QUOTE_ALL).writerows(rows)
+
+    def gpu_late(_: list[str], row: list[str]) -> bool:
+        try:   # typeperf stamps local time, always month first
+            return datetime.datetime.strptime(row[0], '%m/%d/%Y %H:%M:%S.%f').timestamp() > end
+        except (ValueError, IndexError):
+            return True   # a line the kill cut, or one without a time: not known to be clean
+
+    def present_late(head: list[str], row: list[str]) -> bool:
+        try:
+            return float(row[head.index('TimeInSeconds')]) > end - begin
+        except (ValueError, IndexError):
+            return True
+    kept('gpu.csv', gpu_late)
+    kept('presentmon.csv', present_late)
 
 
 def read_cpu(path: str) -> dict[str, int]:
@@ -1504,6 +1540,7 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     out += ['', '## Threads (clean window: CPU, % of one core)', '']
     if cpu:
         total = cpu.pop('total', sum(cpu.values()))
+        secs = sampled_s(run)
         out.append(f'process {total / 1000:.1f} s CPU in {secs:.0f} s ({total / 10 / secs:.0f}% of one core)')
         out.append('')
         for t, ms in sorted(cpu.items(), key=lambda kv: -kv[1])[:10]:
@@ -1581,7 +1618,7 @@ def ab_table(run_dirs: list[str]) -> str:
         cw = tuple(run['windows']['cpu'])
         fs = frame_summary(read_perf(os.path.join(d, 'vehiclecrew.log'), cw))
         cpu = read_cpu(os.path.join(d, 'cpu.txt')) if os.path.exists(os.path.join(d, 'cpu.txt')) else {}
-        secs = cw[1] - cw[0]
+        secs = sampled_s(run)
         objs = read_objects(os.path.join(d, 'vehiclecrew.log'), cw)
         rows.append((run.get('variant', '?'), os.path.basename(d), fs, cpu.get('total', 0) / 10 / secs if cpu else None,
                      objs, turret))

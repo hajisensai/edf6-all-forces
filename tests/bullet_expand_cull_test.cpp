@@ -1236,6 +1236,38 @@ void SweepEntries() {
     shadowing=wasShadowing;
 }
 
+void RetiringWorkers() {
+    Pair pair;
+    NewStep();
+    FlushBulletCullStats();
+    const auto before=totals.casts.load(),builds=totals.flatBuilds.load();
+    constexpr unsigned rounds=200;
+    for(unsigned i=0;i<rounds;++i) {
+        // No generation change. Even a reused address must start without the previous boxes.
+        pair.Place(2,i%2 ? 3.0f : 1000.0f);
+        void* storage=nullptr;
+        std::thread worker([&] {
+            Collector local(64);
+            auto args=PairArgs();
+            for(unsigned pass=0;pass<2;++pass) {
+                local.Reset(nullptr);
+                CastBulletSweep(local.c(),world,args.from,args.to,args.extent);
+                Check(local.Count()==1+i%2,"fresh worker sees the current boxes");
+                if(!pass)FlushBulletCullStats();   // leave the second sweep for TLS detach
+            }
+            if(self && self->flats)storage=&self->cache.Slot(0);
+        });
+        worker.join();
+        MEMORY_BASIC_INFORMATION page{};
+        if(!Check(storage && VirtualQuery(storage,&page,sizeof page) && page.State==MEM_FREE,
+                  "no worker box allocation remains after join"))return;
+        Check(totals.casts.load()==before+2*(i+1),"retiring worker flushes only its outstanding cast");
+        Check(totals.flatBuilds.load()==builds+i+1,"one new flat copy per worker");
+    }
+    std::printf("worker restarts: %u, outstanding box allocations: 0, casts: %llu, flat builds: %llu\n",
+                rounds,totals.casts.load()-before,totals.flatBuilds.load()-builds);
+}
+
 void ParallelSweeps() {
     constexpr unsigned runs=4000,workers=8;
     Rng rng(1231);
@@ -1399,6 +1431,7 @@ int main(int argc,char** argv) {
     TimingJudge(4000);
     const unsigned previous=checks;
     SweepEntries();
+    RetiringWorkers();
     ParallelSweeps();
     StepCallbacks();
     std::printf("Check calls: %u total, %u in sweep and batch entry tests\n",checks,checks-previous);

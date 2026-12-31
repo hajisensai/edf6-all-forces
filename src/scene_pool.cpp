@@ -11,6 +11,7 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "plugin_work_probe.h"
+#include "step_ab_wait.h"
 #include <cstring>
 
 namespace crew {
@@ -83,6 +84,7 @@ void HookDispatch(unsigned char* p,Loop fn,void* records,int jobs) noexcept {
 }
 
 void HookJoin(unsigned char* p) noexcept {
+    const stepab::Blocked waiting;
     Flight& f=flight;
     if(f.pool!=p || !f.mine) {
         stockJoin(p);
