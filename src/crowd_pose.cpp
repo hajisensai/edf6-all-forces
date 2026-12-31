@@ -98,8 +98,7 @@ void PhysicsPose(unsigned char* container) noexcept {
     const auto original=reinterpret_cast<PhysicsFn>(image+kPhysics);
     if(!active)return original(container);
     auto* ant=container-kContainer;
-    const int i=Seek(list,count,cursor,ant);
-    if(i<0 || states[i]!=State::ready)return original(container);
+    if(Seek(list,states,count,cursor,ant)<0)return original(container);
     // An earlier object of this loop can have killed it or made it a ragdoll: its bones then follow the bodies (0x6EDCA0).
     if(!Plain(ant,image+kAntTable)) {
         ++totals.late;

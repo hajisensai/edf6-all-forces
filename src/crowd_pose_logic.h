@@ -24,10 +24,17 @@ inline bool Plain(const unsigned char* ant,const void* antTable) noexcept {
     for(unsigned i=0;i<count;++i)if(Read<int>(parts,i*0xC0+0x9C)==4)return false;
     return true;
 }
-inline int Seek(void* const* list,unsigned count,unsigned& cursor,const void* object) noexcept {
-    for(unsigned i=cursor;i<count && i-cursor<64;++i)if(list[i]==object) {
-        cursor=i+1;
-        return static_cast<int>(i);
+// The next prepared ant of the list that is `object`, up to 64 prepared ones ahead. What was not prepared does not count:
+// a map's own objects, some 300 of them, stand before the first ant (bench:1500, 2026-12-31: not one pose was used).
+inline int Seek(void* const* list,const State* states,unsigned count,unsigned& cursor,const void* object) noexcept {
+    while(cursor<count && states[cursor]!=State::ready)++cursor;
+    for(unsigned i=cursor,seen=0;i<count && seen<64;++i) {
+        if(states[i]!=State::ready)continue;
+        if(list[i]==object) {
+            cursor=i+1;
+            return static_cast<int>(i);
+        }
+        ++seen;
     }
     return -1;
 }

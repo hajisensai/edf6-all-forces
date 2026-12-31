@@ -113,14 +113,26 @@ void Filters(Ant a) {
     void* entries[70]{};
     unsigned pos=0;
     entries[0]=entries[1]=entries[65]=entries[66]=parts;
-    CHECK(Seek(nullptr,0,pos,parts)==-1 && !pos);
-    CHECK(Seek(entries,70,pos,parts)==0 && pos==1);
-    CHECK(Seek(entries,70,pos,parts)==1 && pos==2);
-    CHECK(Seek(entries,70,pos,parts)==65 && pos==66);
-    CHECK(Seek(entries,70,pos,parts)==66 && pos==67);
+    State marks[400];
+    std::fill_n(marks,400,State::ready);
+    CHECK(Seek(nullptr,nullptr,0,pos,parts)==-1 && !pos);
+    CHECK(Seek(entries,marks,70,pos,parts)==0 && pos==1);
+    CHECK(Seek(entries,marks,70,pos,parts)==1 && pos==2);
+    CHECK(Seek(entries,marks,70,pos,parts)==65 && pos==66);
+    CHECK(Seek(entries,marks,70,pos,parts)==66 && pos==67);
     pos=2;
     entries[65]=nullptr;
-    CHECK(Seek(entries,70,pos,parts)==-1 && pos==2);
+    CHECK(Seek(entries,marks,70,pos,parts)==-1 && pos==2);
+    // 300 objects of the map before the ants, 100 more between two of them.
+    void* world[400]{};
+    int ants[3];
+    std::fill_n(marks,400,State::stock);
+    const unsigned at[]={300,301,399};
+    for(int k=0;k<3;++k){world[at[k]]=&ants[k];marks[at[k]]=State::ready;}
+    pos=0;
+    CHECK(Seek(world,marks,400,pos,parts)==-1 && pos==300);
+    for(int k=0;k<3;++k)CHECK(Seek(world,marks,400,pos,&ants[k])==static_cast<int>(at[k]) && pos==at[k]+1);
+    CHECK(Seek(world,marks,400,pos,&ants[2])==-1 && pos==400);
 }
 
 void Reject(Ant& a) {

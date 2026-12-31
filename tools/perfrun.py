@@ -96,7 +96,8 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
   --rotate NAME=MS  (repeatable) several optimisations settled in one launch of one scenario: the plugin switches them itself (ini
                     StepAb, src/step_ab.h: one on at a time, each once a round, all off in between) and times whole simulation
                     steps; NAME must save at least MS ms a step (tools/step_ab_report.py ITEMS). --cpu is how long the rotation is
-                    watched (default ROTATE_CPU), no stack window. units switches wheels and seats together (UnitStats=10).
+                    watched (default ROTATE_CPU), no stack window. NAME=MS@WINDOW judges the windows it can
+                    save in at the speed the others show (tools/step_ab_report.py). units switches wheels and seats together (UnitStats=10).
                     A segment cut into by a pause (--busy-wait) is left out with its
                     pairs, and the watching goes on for as long as the pause took. rotation.md has every item's saving, 95%
                     interval, pairs and 过 / 不过 / 不明确

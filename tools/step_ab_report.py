@@ -4,6 +4,10 @@
 
 A stop line is the least saving, in ms a step, written before the launch. The whole 95% interval at or over it: 过; all of it
 under: 不过; else, or with fewer than MIN_PAIRS pairs: 不明确. tools/perfrun.py --rotate runs the launch and this together.
+NAME=MS@WINDOW[+WINDOW] says, before the launch, that the item can only save in those windows of a step. The step's other
+windows then tell how fast the machine ran in each segment, and the verdict is on the item's windows at the speed of its
+neighbours: other programs' load moves a whole step by more than most items save. A cost the item adds to the other windows
+would read as a slow machine, so the whole step's interval must not lie under the stop line either.
 Exit code: 0 every stop line passed, 1 one failed, 2 a fault was logged, 3 one is unclear.
 """
 from __future__ import annotations
@@ -26,7 +30,7 @@ FRAME_ITEMS = ('sound',)   # work after the steps too, once a frame: judged by t
 WINDOWS = ('ai', 'slot4', 'bullet', 'physics', 'slot5', 'rest')
 MIN_PAIRS = 10
 MIN_STEPS = 150        # of a segment's 180: the rest were steps of the paused game
-MIN_OBJECTS = 0.9      # of the launch's fullest segment
+MIN_OBJECTS = 0.9      # of the fullest of the three segments of a sample: a launch opens with a burst no later one matches
 PAUSE_LEAD = 1.0       # tools/busy_gate.py looks once a second: a load is up to that much older than its first reading
 # Two-sided 95% Student critical values, df 1..60. Keep df 60 for longer runs.
 T975 = (
@@ -92,8 +96,7 @@ def pauses_of(run):
 
 def usable(rows, pauses=()):
     """The rows, None where one cannot be compared: a pair with a None in it is lost, a later round of the rotation makes it up."""
-    threshold = max((r['objects'] for r in rows), default=0) * MIN_OBJECTS
-    return [r if r['steps'] >= MIN_STEPS and r['objects'] >= threshold and
+    return [r if r['steps'] >= MIN_STEPS and
             not any(r['from'] < end and r['to'] > begin for begin, end in pauses) else None for r in rows]
 
 
@@ -102,6 +105,9 @@ def pairs(rows, item):
     rows = rows[1:]
     for left, on, right in zip(rows, rows[1:], rows[2:]):
         if not (left and on and right):
+            continue
+        objects = [r['objects'] for r in (left, on, right)]
+        if not min(objects) or min(objects) < max(objects) * MIN_OBJECTS:
             continue
         if left['on'] == right['on'] == 'off' and on['on'] == item and left['seg'] + 1 == on['seg'] == right['seg'] - 1:
             yield left, on, right
@@ -116,6 +122,15 @@ def error95(cost, segments):
     shared = sum(b - a == 2 for a, b in zip(segments, segments[1:])) / n
     widen = math.sqrt((1.5 + 0.5 * shared) / (1.5 - 0.5 * shared / (n - 1)))
     return T975[min(n - 1, 60) - 1] * statistics.stdev(cost) / math.sqrt(n) * widen
+
+
+def steadied(samples, own):
+    """What each sample saves in the windows `own`, the machine's speed taken from the step's other windows."""
+    others = [w for w in WINDOWS if w not in own]
+    for left, on, right in samples:
+        def beside(windows):
+            return sum(left[w] + right[w] for w in windows) / 2
+        yield beside(own) * sum(on[w] for w in others) / beside(others) - sum(on[w] for w in own)
 
 
 def verdict(mean, error, n, stop):
@@ -154,6 +169,11 @@ def report(lines, stops, pauses=()):
             cost = [step + frame for step, frame in zip(cost, saved('framestep'))]
         mean, error = statistics.mean(cost), error95(cost, [on['seg'] for _, on, _ in samples])
         result = '' if stop is None else verdict(mean, error, n, stop)
+        own = getattr(stop, 'own', ())
+        if own:
+            steady = list(steadied(samples, own))
+            fair, slack = statistics.mean(steady), error95(steady, [on['seg'] for _, on, _ in samples])
+            result = '不过' if result == '不过' else verdict(fair, slack, n, stop)
         if faults and item in ('crowdPose', 'wheels', 'seats', 'units') and result:
             result = '不明确'
         if item in FRAME_ITEMS and not framed and result:
@@ -161,6 +181,8 @@ def report(lines, stops, pauses=()):
         results.append(result)
         text.append(f'{item}: saves {mean:.4f} 95% [{mean - error:.4f}, {mean + error:.4f}] pairs {n}, {line}' + (f': {result}' if result else ''))
         text.append('  ' + ' '.join(f'{k} {statistics.mean(saved(k)):.4f}' for k in (*WINDOWS, 'cpu', 'blocked', 'uncounted')))
+        if own:
+            text.append(f'  {"+".join(own)} at the neighbours\' speed: saves {fair:.4f} 95% [{fair - slack:.4f}, {fair + slack:.4f}] (judged)')
         if item in FRAME_ITEMS:
             text.append(f'  step {statistics.mean(saved("cost")):.4f} + frames\' work {statistics.mean(saved("framestep")):.4f} a step '
                         f'({statistics.mean(saved("frame")):.4f} a sound frame)' if framed else '  the frames\' work was not timed')
@@ -180,14 +202,22 @@ def report(lines, stops, pauses=()):
     return '\n'.join(text) + '\n', code
 
 
+class Stop(float):
+    own = ()   # the windows the item can save in, declared before the launch
+
+
 def parse_stop(text):
     name, sep, value = text.partition('=')
+    value, at, own = value.partition('@')
+    own = tuple(own.split('+')) if at else ()
     try:
-        stop = float(value)
+        stop = Stop(value)
     except ValueError:
-        stop = math.nan
-    if name not in ITEMS or not sep or not math.isfinite(stop):
-        raise ValueError(f'{text}: NAME=MS, NAME one of {" ".join(ITEMS)}')
+        stop = Stop('nan')
+    if name not in ITEMS or not sep or not math.isfinite(stop) or at and (
+            not set(own) < set(WINDOWS) or name in FRAME_ITEMS):
+        raise ValueError(f'{text}: NAME=MS[@WINDOW[+WINDOW]], NAME one of {" ".join(ITEMS)}')
+    stop.own = own
     return name, stop
 
 

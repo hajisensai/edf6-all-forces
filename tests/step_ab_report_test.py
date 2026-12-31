@@ -80,6 +80,29 @@ def several(path):
     check('sound: 0 pairs (not installed), 停止线 1: 不明确' in run(path, left, 3, 'sound=1'))
 
 
+def steadied(path):
+    """A machine 0 to 40% slower from one segment to the next hides 0.5 ms of 21; the step's other windows show it."""
+    rng = random.Random(9)
+    def rows(saves, elsewhere=0.0):
+        out = []
+        for i, row in enumerate(fixture(['teamWake'], 20)):
+            on = i % 2
+            slow = rng.uniform(1, 1.4)
+            parts = {'ai': 1, 'slot4': 3 + on * elsewhere, 'bullet': 2 - on * saves, 'physics': 4, 'slot5': 10, 'rest': 1}
+            parts = {k: v * slow for k, v in parts.items()}
+            row = re.sub(r' cost=[\d.]+', f' cost={sum(parts.values()):.4f}', row)
+            for k, v in parts.items():
+                row = re.sub(rf' {k}=[\d.]+', f' {k}={v:.4f}', row)
+            out.append(row)
+        return out
+    good = rows(0.5)
+    check('停止线 0.25: 不明确' in run(path, good, 3, 'teamWake=0.25'))
+    text = run(path, good, 0, 'teamWake=0.25@bullet')
+    check("bullet at the neighbours' speed: saves 0." in text and '停止线 0.25: 过' in text)
+    check('停止线 0.25: 不过' in run(path, rows(0.0), 1, 'teamWake=0.25@bullet'))
+    check('停止线 0.25: 不过' in run(path, rows(0.5, elsewhere=9), 1, 'teamWake=0.25@bullet'))   # paid for in slot4
+
+
 def sound(path):
     """The sound works after the steps too: judged by both. 360 frames to 180 steps here, so a frame's saving counts twice."""
     rows = fixture(['sound', 'teamWake'], 14, saves={'sound': 0.4, 'teamWake': 0.4}, frame={'off': 0.5, 'sound': 0.1, 'teamWake': 0.1})
@@ -112,11 +135,15 @@ def lost(path):
     whole = run(path, rows, 0, 'crowdPose=1', 'teamWake=1')
     check('crowdPose: saves 1.0000 95% [1.0000, 1.0000] pairs 13' in whole and 'pairs 14' in whole)
     check('slot5 1.0000 rest 0.0000 cpu 1.0000 blocked 0.0000 uncounted 0.0000' in whole)
-    for was, now in (('steps=180', 'steps=149'), ('objects=1000', 'objects=899')):
+    for was, now, unused in (('steps=180', 'steps=149', 1), ('objects=1000', 'objects=899', 0), ('objects=1000', 'objects=0', 0)):
         bad = rows.copy()
         bad[10] = bad[10].replace(was, now)   # an off segment between a teamWake and a crowdPose one
         text = run(path, bad, 0, 'crowdPose=1', 'teamWake=1')
-        check('1 not used (0 in' in text and text.count('pairs 12') == 1 and text.count('pairs 13') == 1)
+        check(f'{unused} not used (0 in' in text and text.count('pairs 12') == 1 and text.count('pairs 13') == 1)
+    # The launch opens with a burst twice as full as all after it (2026-12-31, bench:1500): only the samples across its end are lost.
+    burst = [r.replace('objects=1000', 'objects=2000') if i < 6 else r for i, r in enumerate(rows)]
+    text = run(path, burst, 0, 'crowdPose=1', 'teamWake=1')
+    check('0 not used' in text and text.count('pairs 12') == 1 and text.count('pairs 14') == 1)
     # Two rows gone from the log: the off segment after them is no neighbour of the item before them.
     text = run(path, rows[:10] + rows[12:], 0, 'crowdPose=1', 'teamWake=1')
     check('crowdPose: saves 1.0000 95% [1.0000, 1.0000] pairs 12' in text and 'teamWake: saves 1.0000 95% [1.0000, 1.0000] pairs 13' in text)
@@ -138,15 +165,18 @@ def main():
     keys = (ROOT / 'src/step_ab_logic.h').with_name('config.inc').read_text(encoding='utf-8')
     check(all(f'L"{key}"' in keys and report.built(item) for item, key in report.ITEMS.items() if key))
     check(f'FixInt("StepAb",n.stepAb,0,{2 ** len(report.ITEMS) - 1})' in keys)
-    for bad in ('pose=1', 'crowdPose', 'crowdPose=x', 'crowdPose=nan'):
+    for bad in ('pose=1', 'crowdPose', 'crowdPose=x', 'crowdPose=nan', 'teamWake=1@', 'teamWake=1@bullets', 'sound=1@bullet',
+                'teamWake=1@' + '+'.join(report.WINDOWS)):
         try:
             report.parse_stop(bad)
             check(False)
         except ValueError:
             check(True)
+    check(report.parse_stop('teamWake=0.25@bullet+ai')[1].own == ('bullet', 'ai') and report.parse_stop('teamWake=0.25') == ('teamWake', 0.25))
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'vehiclecrew.log'
         several(path)
+        steadied(path)
         sound(path)
         units(path)
         lost(path)
