@@ -1,11 +1,13 @@
 """Exercise VM checkout ownership with local Git and real processes, without a VM."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -227,6 +229,18 @@ class Slots(unittest.TestCase):
         self.assertEqual(git(path, 'rev-parse', 'HEAD'), self.snap)
         self.assertEqual(git(other, 'rev-parse', 'HEAD'), self.first)
 
+    def test_head_lock(self):
+        proc, path, _ = self.hold('job', self.first)
+        self.release(proc)
+        lock = path / git(path, 'rev-parse', '--git-path', 'HEAD.lock')
+        lock.write_text('interrupted')
+        proc, selected, _ = self.hold()
+        self.assertEqual(selected, path)
+        self.assertEqual(git(path, 'rev-parse', 'HEAD'), self.snap)
+        stale, = lock.parent.glob('HEAD.lock.stale-*')
+        self.assertEqual(stale.read_text(), 'interrupted')
+        self.assertIn(stale.name, self.release(proc))
+
     @unittest.skipUnless(os.name == 'nt', 'Windows Job Object')
     def test_job(self):
         _, path, token = self.hold()
@@ -405,15 +419,47 @@ sys.exit(vm_slot.hold('job', sys.argv[1], sys.argv[2], 'false'))
     def test_moving_head(self):
         local = self.base / 'local'
         git(self.base, 'clone', '-q', '--no-hardlinks', self.seed, local)
+        written = False
 
         def moving(*args, **kwargs):
+            nonlocal written
             value = build_vm._git(*args, **kwargs)
-            if args == ('rev-parse', 'HEAD'):
+            if args == ('write-tree',):
+                written = True
+            if written and args == ('rev-parse', 'HEAD'):
                 git(local, 'update-ref', 'HEAD', self.first, self.snap)
             return value
 
         with patch.object(build_vm, 'ROOT', str(local)), patch.object(rc, '_git', moving):
             self.assertEqual(rc.snapshot(), self.snap)
+            self.assertEqual(git(local, 'rev-parse', 'HEAD'), self.first)
+
+    def test_snapshot_race(self):
+        local = self.base / 'local'
+        git(self.repo, 'worktree', 'add', '--detach', local, self.snap)
+        lock = local / git(local, 'rev-parse', '--git-path', 'index.lock')
+
+        def change(*args, **kw):
+            value = build_vm._git(*args, **kw)
+            if args == ('write-tree',):
+                if when == 'head':
+                    git(local, 'update-ref', 'HEAD', self.first, self.snap)
+                else:
+                    lock.touch()
+            return value
+
+        for when in ('before', 'after', 'head'):
+            if when == 'before':
+                lock.touch()
+            with self.subTest(when=when), patch.object(build_vm, 'ROOT', str(local)), \
+                    patch.object(rc, '_git', side_effect=change) as calls, contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as cm:
+                    rc.snapshot()
+                self.assertEqual(cm.exception.code, 5)
+                self.assertIn('git', err.getvalue())
+                self.assertEqual(any(c.args[0] == 'write-tree' for c in calls.call_args_list), when != 'before')
+            if when != 'head':
+                lock.rename(self.base / when)
 
     def test_base(self):
         config = self.base / 'config.json'
@@ -497,6 +543,36 @@ sys.exit(vm_slot.hold('job', sys.argv[1], sys.argv[2], 'false'))
             self.assertEqual(rc.check(current, {}, [], self.snap), 6)
             current.fetch.assert_called_once()
 
+    def test_isolate_logs(self):
+        proc, path, token = self.hold()
+        build = path / 'build'
+        build.mkdir()
+        old = build / 'check-old.log'
+        old.write_text('old')
+        current = Mock(token=token)
+
+        def run(command, env, **kw):
+            return subprocess.run([*PYTHON, vm.__file__, 'run', path, token, '--', prefix + command], **kw)
+
+        prefix = ''
+        current.run.side_effect = run
+        with patch.object(rc, 'ROOT', str(self.base)), patch.object(rc, 'CHECK', 'exit 2'):
+            self.assertEqual(rc.check(current, {}, [], self.snap), 2)
+            current.fetch.assert_not_called()
+            saved, = (build / 'old-logs').glob(f'*-{token}/check-old.log')
+            self.assertEqual(saved.read_text(), 'old')
+            self.assertFalse(old.exists())
+            self.assertEqual(current.run.call_count, 2)
+            saved.parent.rename(build / 'saved')
+            prefix = 'mv() { return 1; }; '
+            old.write_text('keep')
+            with patch.object(rc, 'CHECK', 'echo ran > build/check-new.log'):
+                self.assertNotEqual(rc.check(current, {}, [], self.snap), 0)
+            self.assertEqual(old.read_text(), 'keep')
+            self.assertFalse((build / 'check-new.log').exists())
+            current.fetch.assert_not_called()
+        self.release(proc)
+
     def test_no_logs(self):
         for option in ('--dry-run', '-h', '--help'):
             for code in (0, 9):
@@ -549,6 +625,67 @@ sys.exit(vm_slot.hold('job', sys.argv[1], sys.argv[2], 'false'))
 
 
 class Contract(unittest.TestCase):
+    def test_transport_timeout(self):
+        popen = subprocess.Popen
+        future_result = Future.result
+        for stage, seconds in [('push', 900), ('hold', 300)]:
+            def local(args, **kw):
+                if args[0] == 'taskkill':
+                    self.assertIn('/T', args)
+                    self.assertEqual(args[-1], str(children[0].pid))
+                    return popen(args, **kw)
+                if args[0] == 'git' and 'config' in args:
+                    return popen(args, **kw)
+                if args[0] == 'git':
+                    self.assertEqual(shlex.split(kw['env']['GIT_SSH_COMMAND']), ['ssh', *build_vm.SSH_OPTS])
+                    if stage == 'hold':
+                        return popen([*PYTHON, '-c', 'pass'], **kw)
+                else:
+                    self.assertEqual(args[:-2], ['ssh', *build_vm.SSH_OPTS])
+                proc = popen([*PYTHON, '-c', 'import threading; threading.Event().wait(30)'], **kw)
+                children.append(proc)
+                return proc
+
+            def expire(future, timeout):
+                if not children:
+                    return future_result(future, timeout)
+                self.assertEqual(timeout, seconds)
+                raise TimeoutError
+
+            children = []
+            with self.subTest(stage=stage), patch.object(build_vm, 'ssh'), patch.object(subprocess, 'Popen', local), \
+                    patch.object(Future, 'result', expire):
+                with self.assertRaisesRegex(SystemExit, '超时'):
+                    with build_vm.slot(dict(ssh='fixture', repo='repo'), 'job', 'snap'):
+                        self.fail('unexpected handshake')
+                child, = children
+                self.assertIsNotNone(child.returncode)
+                self.assertNotEqual(child.returncode, 0)
+                self.assertTrue(child.stdout.closed)
+
+    def test_push_race(self):
+        cfg = dict(ssh='fixture', repo='repo')
+        refs = ['refs/heads/slot/job/' + rev for rev in ('snap', 'base')]
+        both = f'snap\t{refs[0]}\nbase\t{refs[1]}'
+        base = f'base\t{refs[1]}'
+        failed = subprocess.CalledProcessError(1, 'push')
+        for responses, success in [([failed, both], True), ([failed, base, '', both], True),
+                                   ([failed, base, failed, both], True), ([failed, base, '', base], False),
+                                   ([failed, both.replace('base\t', 'wrong\t')], False)]:
+            proc = Mock(stdin=io.StringIO(), stdout=io.StringIO('{"path":"s1","token":"ok"}\n'))
+            proc.poll.return_value = None
+            with self.subTest(responses=responses), patch.object(build_vm, '_git', side_effect=responses) as calls, \
+                    patch.object(build_vm, 'ssh'), patch.object(subprocess, 'Popen', return_value=proc), \
+                    patch.object(subprocess, 'run', return_value=Mock(returncode=1, stdout='')):
+                with contextlib.nullcontext() if success else self.assertRaises(subprocess.CalledProcessError):
+                    with build_vm.slot(cfg, 'job', 'snap', base='base'):
+                        self.assertTrue(success)
+                self.assertEqual(calls.call_count, len(responses))
+                for call in calls.call_args_list[1::2]:
+                    self.assertEqual(call.args, ('ls-remote', 'fixture:repo', *refs))
+                if len(responses) > 2:
+                    self.assertEqual(calls.call_args_list[2].args, ('push', '-q', 'fixture:repo', 'snap:' + refs[0]))
+
     @unittest.skipUnless(os.name == 'nt', 'Windows Job Object')
     def test_job_failure(self):
         for api in ('CreateJobObjectW', 'SetInformationJobObject', 'AssignProcessToJobObject'):

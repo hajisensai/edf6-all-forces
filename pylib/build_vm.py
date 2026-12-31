@@ -1,10 +1,12 @@
 """Shared host lease, snapshot transfer and checkout for the Windows build VM."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -16,9 +18,55 @@ SSH_OPTS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAlive
 BUSY = 3
 
 
+def _timed(process, read, seconds):
+    # Kill the transport tree before joining the reader: git's ssh inherits its pipes.
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            return pool.submit(read).result(timeout=seconds)
+        except (TimeoutError, KeyboardInterrupt) as exc:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True)
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            raise SystemExit(f'构建机连接超时（{seconds} 秒）') from exc
+
+
 def _git(*args: str, env: dict | None = None) -> str:
-    return subprocess.run(['git', '-C', ROOT, *args], check=True, capture_output=True, encoding='utf-8',
-                          env=env).stdout.strip()
+    cmd = ['git', '-C', ROOT, *args]
+    if args[0] in ('push', 'ls-remote'):
+        env = dict(os.environ if env is None else env, GIT_SSH_COMMAND=shlex.join(['ssh', *SSH_OPTS]))
+        with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding='utf-8', start_new_session=os.name != 'nt') as process:
+            out, err = _timed(process, process.communicate, 900)
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, cmd, out, err)
+            return out.strip()
+    return subprocess.run(cmd, check=True, capture_output=True, encoding='utf-8', env=env).stdout.strip()
+
+
+def _push(remote, name, snap, base):
+    targets = {f'refs/heads/slot/{name}/{rev}': rev for rev in (snap, base) if rev}
+    pending = targets
+    for attempt in range(2):
+        try:
+            _git('push', '-q', remote, *(f'{rev}:{ref}' for ref, rev in pending.items()))
+            if not attempt:
+                return
+        except subprocess.CalledProcessError as exc:
+            failure = exc
+        # Another push may have created the same base. Verify all refs even after a successful repair.
+        lines = _git('ls-remote', remote, *targets).splitlines()
+        actual = {ref: rev for rev, ref in (line.split('\t') for line in lines)}
+        if any(ref in actual and actual[ref] != rev for ref, rev in targets.items()):
+            raise failure
+        pending = {ref: rev for ref, rev in targets.items() if ref not in actual}
+        if not pending:
+            return
+    raise failure
 
 
 def hidden_files():
@@ -107,9 +155,8 @@ class Slot:
 def slot(cfg, name, snap, *, base=None):
     vm, repo = cfg['ssh'], cfg['repo']
     q = shlex.quote(repo)
-    ssh(vm, f'test -d {q} || git init -q --bare {q}', check=True)
-    refs = [f'{rev}:refs/heads/slot/{name}/{rev}' for rev in dict.fromkeys((snap, base)) if rev]
-    _git('push', '-q', f'{vm}:{repo}', *refs)
+    ssh(vm, f'test -d {q} || git init -q --bare {q}', check=True, timeout=300)
+    _push(f'{vm}:{repo}', name, snap, base)
     config = subprocess.run(['git', '-C', ROOT, 'config', '--get', 'core.autocrlf'],
                             stdout=subprocess.PIPE, text=True)
     if config.returncode not in (0, 1):
@@ -118,11 +165,16 @@ def slot(cfg, name, snap, *, base=None):
     source = shlex.join(['git', '-C', repo, 'show', f'{snap}:pylib/vm_slot.py'])
     command = f'src=$({source}) && test -n "$src" || exit 4; exec python -X utf8 -c "$src" {args}'
     process = subprocess.Popen(['ssh', *SSH_OPTS, vm, command], stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, encoding='utf-8')
-    try:
+                               stdout=subprocess.PIPE, encoding='utf-8', start_new_session=os.name != 'nt')
+
+    def handshake():
         line = process.stdout.readline()
         if not line:
             raise SystemExit(process.wait() or 4)
+        return line
+
+    try:
+        line = _timed(process, handshake, 300)
         current = Slot(vm, process, **json.loads(line))
         current.alive()
         yield current

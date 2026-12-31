@@ -57,11 +57,15 @@ WRITE_LABELS = 'python tools/test_domains.py --write'
 
 def snapshot() -> str:
     """One commit of the working tree as it is (tracked edits, untracked files not ignored); HEAD when clean."""
+    head = _git('rev-parse', 'HEAD')
+    index = _git('rev-parse', '--path-format=absolute', '--git-path', 'index')
+    if os.path.exists(index + '.lock'):
+        print('无法快照，存在 index.lock，其他 git 操作正在进行', file=sys.stderr)
+        raise SystemExit(5)
     hidden = hidden_files()
     if hidden:
         print('无法快照，存在隐藏标志的文件：', *hidden, sep='\n', file=sys.stderr)
         raise SystemExit(2)
-    index = _git('rev-parse', '--path-format=absolute', '--git-path', 'index')
     with tempfile.TemporaryDirectory(dir=os.path.dirname(index)) as directory:
         tmp = os.path.join(directory, 'index')
         if os.path.exists(index):
@@ -69,11 +73,13 @@ def snapshot() -> str:
         env = dict(os.environ, GIT_INDEX_FILE=tmp)
         _git('add', '-A', env=env)
         tree = _git('write-tree', env=env)
+    if _git('rev-parse', 'HEAD') != head or os.path.exists(index + '.lock'):
+        print('快照期间 HEAD 改变或出现 index.lock，其他 git 操作正在进行', file=sys.stderr)
+        raise SystemExit(5)
     nested = nested_repos(tree)
     if nested:
         print('无法快照，存在嵌套仓库：', *nested, sep='\n', file=sys.stderr)
         raise SystemExit(2)
-    head = _git('rev-parse', 'HEAD')
     if tree == _git('rev-parse', f'{head}^{{tree}}'):
         return head
     return _git('commit-tree', tree, '-p', head, '-m', 'remote-check snapshot')
@@ -116,6 +122,7 @@ def check_args(argv: list[str]) -> list[str]:
 
 
 def publish_labels(current, snap):
+    # 同一工作树不支持两个会话同时运行 --write-labels。
     build = Path(ROOT) / 'build'
     build.mkdir(exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='labels-', dir=build))
@@ -153,10 +160,18 @@ def write_labels(current, env, snap):
 
 
 def check(current, env, args, snap):
-    rc = current.run(f'{CHECK} {shlex.join(args)}', env).returncode
+    command = f'{CHECK} {shlex.join(args)}'
     if {'--dry-run', '-h', '--help'}.intersection(args):
+        return current.run(command, env).returncode
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    archive = shlex.quote(f'build/old-logs/{stamp}-{current.token}')
+    # Archive and start check under the same busy lock. Never collect after a failed move.
+    rotate = ('shopt -s nullglob; set -- build/check-*.log; if [ "$#" -gt 0 ]; then mkdir -p build/old-logs && '
+              f'mkdir {archive} && mv -- "$@" {archive}/ || exit 125; fi')
+    rc = current.run(f'{rotate}; {command}', env).returncode
+    if rc in (3, 5, 125, 255):  # busy, slot mismatch, archive failure or SSH failure before check
         return rc
-    local = os.path.join(ROOT, 'build', 'remote', f'{snap[:10]}-{time.strftime("%Y%m%d-%H%M%S")}-{secrets.token_hex(2)}')
+    local = os.path.join(ROOT, 'build', 'remote', f'{snap[:10]}-{stamp}-{secrets.token_hex(2)}')
     try:
         listing = current.run('ls -1 build/check-*.log', env, capture_output=True, text=True)
         logs = listing.stdout.splitlines()

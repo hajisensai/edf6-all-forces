@@ -144,10 +144,11 @@ def prepare_tree(path, repo, snap, autocrlf, previous):
     if not repo.samefile(common):
         raise ValueError(f'仓库不符 {common}')
     # Both locks are held and the previous holder's git dies with its job.
-    index_lock = path / git(path, 'rev-parse', '--git-path', 'index.lock')
-    if index_lock.exists():
-        stale = index_lock.rename(index_lock.with_name(f'index.lock.stale-{time.time_ns()}'))
-        print(f'{path}: 保留旧锁 {stale}', file=sys.stderr)
+    for name in ('index.lock', 'HEAD.lock'):
+        old = path / git(path, 'rev-parse', '--git-path', name)
+        if old.exists():
+            stale = old.rename(old.with_name(f'{name}.stale-{time.time_ns()}'))
+            print(f'{path}: 保留旧锁 {stale}', file=sys.stderr)
     if git(path, *status):
         stash(path, previous)
     git(path, *config, 'checkout', '-q', '--detach', '--no-overwrite-ignore', snap)
