@@ -303,6 +303,12 @@ class Buildings(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
+    def test_world_ids(self) -> None:
+        # File names come from the game's two world lookups, not from
+        # the number of vertices or the order in which they were baked.
+        self.assertEqual(dict(pn.KINDS), {'NAVMESH_H': False, 'NAVMESH': True})
+        self.assertEqual(set(pn.SUFFIXES), {'NAVMESH.HKT', 'NAVMESH_H.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.NVMD'})
+
     def test_a_place(self) -> None:
         """A prepared place through the serializer (the templates are the game's, the ground the model pack's)."""
         import building_plan

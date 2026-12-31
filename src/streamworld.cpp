@@ -4243,7 +4243,7 @@ void __fastcall PreloadMapHook(void* self,const void* map,const void* weather,in
 void __fastcall MapHook(void* self,const void* map,const void* weather,int arg) { CallWithMap(stockMap,self,map,weather,arg,false); }
 
 // --- a place's navigation mesh --------------------------------------------------------------------------------------------
-// 0x18F9A0(const std::wstring* map path, std::wstring* hkt, std::wstring* nvmd, bool small) makes the names of a map's navigation
+// 0x18F9A0(const std::wstring* map path, std::wstring* hkt, std::wstring* nvmd, bool large) makes the names of a map's navigation
 // files (".navmesh.hkt" / ".navmesh_h.hkt" and their .nvmd). Its only callers: the preload worker (0x190770) and the map's
 // placement (0x121470), for the two agent sizes each. On a place they get the place's path (pylib/placenav.py makes the files).
 constexpr unsigned kNavNames=0x18F9A0,kNavNameCalls[4]={0x190DFC,0x190EB3,0x122A3D,0x122A90};
@@ -4254,7 +4254,7 @@ const unsigned char kRenderThreadSaysSig[]={0x89,0x83,0x28,0x29,0x00,0x00};
 const unsigned char kAsksGameThreadSig[]={0x39,0x43,0x28,0x0F,0x85};
 const unsigned char kNavNamesSig[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x48,0x8D,0x6C,0x24,0xB9};
 using NavNamesFn=void*(__fastcall*)(const void*,void*,void*,bool);
-void* __fastcall NavNames(const void* path,void* hkt,void* nvmd,bool small_) {
+void* __fastcall NavNames(const void* path,void* hkt,void* nvmd,bool large) {
     const auto stock=reinterpret_cast<NavNamesFn>(image+kNavNames);
     std::wstring own;
     if(Readable(path,edf::wstr::kBytes)) {
@@ -4268,14 +4268,14 @@ void* __fastcall NavNames(const void* path,void* hkt,void* nvmd,bool small_) {
             sw::PlaceNavigationPath(std::wstring(edf::wstr::Data(s),static_cast<std::size_t>(n)),base,place,own);
         }
     }
-    if(own.empty())return stock(path,hkt,nvmd,small_);
+    if(own.empty())return stock(path,hkt,nvmd,large);
     alignas(8) unsigned char mine[edf::wstr::kBytes];
     edf::wstr::Init(mine);
     const wchar_t* const text=own.c_str();
     const std::uint64_t n=own.size();   // always past the 7 in place: "app:/Map/..."
     std::memcpy(mine,&text,sizeof text);std::memcpy(mine+edf::wstr::kSize,&n,sizeof n);std::memcpy(mine+edf::wstr::kCapacity,&n,sizeof n);
-    Log("STREAMWORLD navigation (%s agents): %ls",small_ ? "small" : "big",own.c_str());
-    return stock(mine,hkt,nvmd,small_);
+    Log("STREAMWORLD navigation (%s agents): %ls",large ? "big" : "small",own.c_str());
+    return stock(mine,hkt,nvmd,large);
 }
 
 // --- a place's base map's plants -----------------------------------------------------------------------------------------

@@ -984,7 +984,7 @@ def build_files(sc: Scene, read: Callable[[str], bytes], say: Callable[[str], No
             f'{name}.MAPINFO.JSON': mapinfo(sc)}
     import edf6native
     use_3d = edf6native.lib() is not None
-    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+    for suffix, large in import_navmesh.AGENT_MESHES:
         template_name = f'{sc.spec.donor}.{suffix}.HKT'
         try:
             template = read(template_name)

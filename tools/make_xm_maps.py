@@ -92,7 +92,7 @@ def build(out: str, names: list[str], say: Callable[[str], None] = print) -> dic
         import import_navmesh
         import nvmd
         if edf6native.lib() is not None:
-            for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+            for suffix, large in import_navmesh.AGENT_MESHES:
                 tpl = e6.read(f'{xm.donor}.{suffix}.HKT')
                 nav = import_navmesh.bake_map(files[f'{name}.MAC'], files[f'{name}.MAD'], large=large)
                 hkt_blob = import_navmesh.hkt(tpl, nav)

@@ -31,8 +31,8 @@ HALF = CELLS * CELL / 2.0
 TILE_CELLS = 64              # 256 m a section
 TOLERANCE = {False: 1.25, True: 2.0}    # m: the soldier-sized agents' mesh, the big ones'
 ISLAND_CELLS = 24            # 384 m2
-KINDS = (('NAVMESH', False), ('NAVMESH_H', True))
-SUFFIXES = tuple(f'{k}.{e}' for k, _ in KINDS for e in ('HKT', 'NVMD'))
+KINDS = nm.AGENT_MESHES
+SUFFIXES = nm.NAVMESH
 
 
 def steep(h: np.ndarray) -> np.ndarray:

@@ -721,11 +721,15 @@ class NavMesh3DBakeTest(unittest.TestCase):
             _quad([9.8, 2.43, 9.16], [9.8, 4, 9.16], [9.8, 4, 10.84], [9.8, 2.43, 10.84]),
         ]
         verts, idx = _tris_to_indexed(tris)
-        nav = import_navmesh.bake_triangles(verts, idx, large=False)
-        adj, centres = _build_global_face_graph(nav)
-        room_a = _nearest_face(centres, (5.0, 0.0, 10.0))
-        room_b = _nearest_face(centres, (15.0, 0.0, 10.0))
-        self.assertTrue(_reachable(adj, room_a, room_b), '1.68 m indoor doorway must stay connected with default human config')
+        through = {}
+        for stem, large in import_navmesh.AGENT_MESHES:
+            nav = import_navmesh.bake_triangles(verts, idx, large=large)
+            adj, centres = _build_global_face_graph(nav)
+            room_a = _nearest_face(centres, (5.0, 0.0, 10.0))
+            room_b = _nearest_face(centres, (15.0, 0.0, 10.0))
+            through[stem] = _reachable(adj, room_a, room_b)
+        self.assertEqual(through, {'NAVMESH_H': True, 'NAVMESH': False},
+                         '1.68 m indoor doorway must admit the human world only')
 
 
 if __name__ == '__main__':
