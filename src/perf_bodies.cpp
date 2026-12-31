@@ -3,6 +3,7 @@
 #include "config.h"
 #include "edf_layout.h"
 #include "perf_census.h"
+#include "aircraft_class.h"
 #include "plugin_log.h"
 #include "perf_body_player.h"
 #include "diagnostic_read.h"
@@ -24,6 +25,15 @@ bool PlayerPosition(float (&out)[3]) noexcept {
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
+void NameOwner(const unsigned char* object,char (&cls)[96],char (&sgo)[128]) noexcept {
+    perfcensus::NameObject(object,cls,sizeof cls,sgo,sizeof sgo);
+    // Fixed-wing instances have their own dispatch table in the plugin,
+    // outside EDF.dll's RTTI range. Preserve the observed SGO.
+    if(aircraft::OwnTable(At<const void*>(object,0)))strcpy_s(cls,aircraft::kVehicleClass);
+    if(!cls[0])strcpy_s(cls,"?");
+    if(!sgo[0])strcpy_s(sgo,"-");
+}
+
 namespace {
 const Name& Identify(Owners& source,unsigned id) noexcept {
     auto& row=source.rows[id];
@@ -31,11 +41,7 @@ const Name& Identify(Owners& source,unsigned id) noexcept {
     if(name.cls[0])return name;
     if(!id)name={"none","-"};
     else if(id==kOther)name={"other","-"};
-    else {
-        perfcensus::NameObject(row.object,name.cls,sizeof name.cls,name.sgo,sizeof name.sgo);
-        if(!name.cls[0])strcpy_s(name.cls,"?");
-        if(!name.sgo[0])strcpy_s(name.sgo,"-");
-    }
+    else NameOwner(row.object,name.cls,name.sgo);
     return name;
 }
 
