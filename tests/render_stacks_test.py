@@ -186,7 +186,7 @@ class StepReport(unittest.TestCase):
               patch.object(bench.perfrun.subprocess, 'run', stacks_run)):
             bench.run_steps(args, self.root, None, None, gate, None, marks, Mock(over=None))
         self.assertEqual(events, ['cpu', 'stacks'])
-        self.assertEqual(marks['windows']['cpu'], [1, 23])
+        self.assertEqual(marks['windows'], dict(cpu=[1, 23], spans=[[1, 23]]))
         self.assertEqual(marks['steps'][0]['windows']['stacks'], [24, 30.012])
 
     def test_game_exits_or_sampler_truncates(self):

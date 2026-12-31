@@ -111,16 +111,42 @@ def record_load(out, run):
     machine.update(memory_context(out))
 
 
+def _cpu_spans(windows):
+    """A paused sample's cpu covers the longest raw file, including the busy tail."""
+    if 'spans' in windows:
+        return windows['spans']
+    return [windows['cpu']] if 'cpu' in windows else []
+
+
+def _relative_spans(run):
+    windows = run['windows']
+    start = windows['cpu'][0]
+    return [(lo-start, hi-start) for lo, hi in _cpu_spans(windows)]
+
+
+def _period(spans, previous, end):
+    """Index of the single clean span containing this entire log period."""
+    if previous is not None and previous < end:
+        for index, (lo, hi) in enumerate(spans):
+            if lo <= previous and end <= hi:
+                return index
+    return None
+
+
+def _hud_inside(run, spans, previous, end):
+    if 'spans' in run['windows']:
+        return _period(spans, previous, end) is not None
+    return 0 <= end <= spans[0][1]
+
+
 def summarize(out):
     """Only complete five-second periods in the CPU sample, not menu/loading or stack collection."""
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    begin, end = run['windows']['cpu']
-    def seconds(stamp):
-        lt = time.localtime(stamp)
-        return lt.tm_hour*3600+lt.tm_min*60+lt.tm_sec+stamp%1
-    base = seconds(begin)
+    begin = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    base = run.get('start_tod', perfrun.tod(begin))
     period = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] PERF90 frames=(\d+) late=(\d+) p50=([\d.]+) p95=([\d.]+) p99=([\d.]+) max=([\d.]+)')
     previous = None
     rows = []
@@ -131,7 +157,7 @@ def summarize(out):
                 continue
             hh, mm, ss, count, late, p50, p95, p99, worst = map(float, m.groups())
             elapsed = (hh*3600+mm*60+ss-base+43200)%86400-43200
-            if previous is not None and 0 <= previous < elapsed <= end-begin:
+            if _period(spans, previous, elapsed) is not None:
                 dt = elapsed-previous
                 rows.append(dict(end_s=round(elapsed+begin-run['deployed'], 2), seconds=round(dt, 3),
                                  frames=int(count), fps=round(count/dt, 2), late=int(late), p50=p50,
@@ -190,7 +216,9 @@ def summarize170(out):
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    start, end = run['windows']['cpu']
+    start = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    previous_hud = None
     local = time.localtime(start)
     # Logs use the capture machine's local clock. Analysis may run in a different time zone.
     base = run.get('start_tod', local.tm_hour*3600 + local.tm_min*60 + local.tm_sec + start%1)
@@ -207,12 +235,13 @@ def summarize170(out):
                 if sample := hud.match(raw):
                     h, minute, seconds, *values = map(float, sample.groups())
                     elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-                    if 0 <= elapsed <= end-start:
+                    if _hud_inside(run, spans, previous_hud, elapsed):
                         scopes.append((elapsed+start-run['deployed'], values))
+                    previous_hud = elapsed
                 continue
             h, minute, seconds, count, late, ms, stepped, missed, step_ms, catchup, worst = map(float, m.groups())
             elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-            if previous is not None and 0 <= previous < elapsed <= end-start and count and ms:
+            if _period(spans, previous, elapsed) is not None and count and ms:
                 if not (0 <= missed <= stepped <= count and 0 <= late-missed <= count-stepped
                         and catchup <= stepped and 0 <= step_ms <= ms):
                     raise ValueError(f'inconsistent frame counters at {elapsed}')
@@ -380,7 +409,9 @@ def summarize160(out):
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    start, end = run['windows']['cpu']
+    start = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    previous_hud = None
     local = time.localtime(start)
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
     rows, scopes, surfaces, msaa, issues = [], [], [], [], []
@@ -388,6 +419,8 @@ def summarize160(out):
     primer_actors, primer_samples = set(), {}
     surface_trial = bool(run.get('measure_surface'))
     previous = row = None
+    covered = [0.0] * len(spans)
+    last_period = [None] * len(spans)
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
             if not (m := _STAMP.match(raw)):
@@ -411,12 +444,15 @@ def summarize160(out):
                 if not (matched := _FRAME160.fullmatch(body)):
                     raise ValueError('malformed PERF160 row')
                 row = None
-                if previous is not None and 0 <= previous < elapsed <= end-start:
+                index = _period(spans, previous, elapsed)
+                if index is not None:
                     row = _budget160(matched, rel)
+                    covered[index] += row['ms'] / 1000
                     if not 4.75 <= elapsed-previous <= 5.25:
                         issues.append(f'period {row["period"]}: unexpected report interval')
-                    if rows and row['period'] != rows[-1]['period']+1:
+                    if last_period[index] is not None and row['period'] != last_period[index]+1:
                         issues.append('missing or duplicate interval')
+                    last_period[index] = row['period']
                     rows.append(row)
                 previous = elapsed
             elif match := _RESOLVED.fullmatch(body):
@@ -429,8 +465,9 @@ def summarize160(out):
                 else:
                     issues.append('invalid MSAA measurement: ' + body[:150])
             elif sample := _PHASES.fullmatch(body):
-                if 0 <= elapsed <= end-start:
+                if _hud_inside(run, spans, previous_hud, elapsed):
                     scopes.append((rel, list(map(float, sample.groups()))))
+                previous_hud = elapsed
             elif row is not None and body.startswith('PERF '):
                 _evidence(row, body)
     if not rows:
@@ -451,7 +488,7 @@ def summarize160(out):
         issues.append('run, exit or restoration failed')
     if not surfaces or len(set(surfaces)) != 1:
         issues.append('missing or inconsistent swap chain')
-    if result['seconds'] < end-start-10.5:
+    if any(seconds < hi-lo-10.5 for seconds, (lo, hi) in zip(covered, spans)):
         issues.append('incomplete sample coverage')
     if not result.get('present') or result['present']['dropped'] or not result['present']['paired']:
         issues.append('missing or dropped Present measurements')
@@ -673,8 +710,11 @@ def run_steps(args, out, game, log, gate, effective, marks, busy):
         perfrun.sample(str(folder), STEP_WARM, seconds, args.step_stacks, 3, step, args.presentmon, started=gate.started, busy=busy)
         if step.get('error') or 'windows' not in step:
             raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
-        # The budgets of the whole battle: from the first step's sample to the last one's.
-        marks['windows'] = {'cpu': [marks['steps'][0]['windows']['cpu'][0], step['windows']['cpu'][1]]}
+        spans = _cpu_spans(step['windows'])
+        if spans:
+            # cpu anchors start_tod only. Never enclose gaps, warm-up or stack walks.
+            windows = marks.setdefault('windows', {'cpu': spans[0], 'spans': []})
+            windows['spans'].extend(spans)
 
 
 _STEP_COLUMNS = {
@@ -1072,7 +1112,7 @@ def main():
                     temp.unlink()
         print(marks)
         if marks['busy']['pauses'] or busy.over:
-            print(perfrun.paused_text(marks['busy']), 'The budgets below are of the longest stretch without a pause.')
+            print(perfrun.paused_text(marks['busy']), 'Budgets include whole periods inside clean spans only.')
         print('90 Hz:', summarize(out))
         print('170 Hz:', summarize170(out))
         status = 0 if args.burrow else report160(out)

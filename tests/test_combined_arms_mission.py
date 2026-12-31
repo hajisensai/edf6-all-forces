@@ -194,8 +194,8 @@ class CombinedArmsMissionTest(unittest.TestCase):
         from combined_bench import summarize160, compare_msaa, compare_terrain
 
         with tempfile.TemporaryDirectory() as temp:
-            def make(samples):
-                out = Path(temp)/str(samples)
+            def make(samples, name=None):
+                out = Path(temp)/(name or str(samples))
                 out.mkdir()
                 run = dict(deployed=100, start_tod=86398, windows={'cpu': [125, 136]}, warm=25,
                            requested_s=11, requested_msaa=samples, ini=[f'PerfMsaa={samples}'], sha256='crew',
@@ -225,6 +225,37 @@ class CombinedArmsMissionTest(unittest.TestCase):
                                     row('00:00:03.500', 12), row('00:00:08.500', 13), row('00:00:13.500', 14)])
                 log.write_text(source)
                 return out, run, log, source
+
+            # The middle reports are during stack collection, warm-up and a pause.
+            # A sequence gap there is fine, the same gap inside a clean span is not.
+            from combined_bench import summarize, summarize170
+            split, launch, raw, source = make(8, 'split')
+            launch['windows'] = dict(cpu=[125, 136], spans=[[125, 136], [145, 156]])
+            (split/'run.json').write_text(json.dumps(launch))
+            head = source[:source.index('[23:59:58.500]')]
+            first = source[source.index('[23:59:58.500]'):source.index('[00:00:00.000]')].rstrip()
+            def period(stamp, seq):
+                return (first.replace('23:59:58.500', stamp).replace('period=11', f'period={seq}') +
+                        f'\n[{stamp}] PERF90 frames=800 late=8 p50=5 p95=6 p99=7 max=9')
+            stamps = ['23:59:58.500', '00:00:03.500', '00:00:08.500', '00:00:13.500',
+                      '00:00:18.500', '00:00:23.500', '00:00:28.500']
+            reports = [period(t, k) for t, k in zip(stamps, [11, 12, 13, 14, 19, 20, 21])]
+            raw.write_text(head + '\n'.join(reports))
+            for summary in (summarize, summarize170, summarize160):
+                self.assertEqual(summary(split)['periods'], 4, summary.__name__)
+            self.assertTrue(summarize160(split)['valid'])
+            for budget in ('budget', 'budget170', 'budget160'):
+                rows = json.loads((split/f'{budget}.json').read_text())['windows']
+                self.assertEqual([r['end_s'] for r in rows], [30.5, 35.5, 50.5, 55.5])
+            raw.write_text(head + '\n'.join(reports).replace('period=21', 'period=22'))
+            self.assertIn('missing or duplicate interval', summarize160(split)['issues'])
+            raw.write_text(head + '\n'.join(reports[:4]))
+            self.assertIn('incomplete sample coverage', summarize160(split)['issues'])
+            # Even two adjacent reports cannot form a period across a short pause.
+            launch['windows']['spans'] = [[125, 132], [133, 136]]
+            (split/'run.json').write_text(json.dumps(launch))
+            for summary in (summarize, summarize170, summarize160):
+                self.assertEqual(summary(split)['periods'], 1, summary.__name__)
 
             dx, settings, logfile, text = make(1)
             settings.update(requested_msaa=None, ini=['FrameRateFlip=1'], expected_surface=[3840,2160,8])
