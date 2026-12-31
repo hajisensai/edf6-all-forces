@@ -1,9 +1,11 @@
 """Read the supported image as data. Do not load it or execute any callbacks."""
 from pathlib import Path
+import hashlib
 import struct
+import subprocess
 import sys
 
-if len(sys.argv) != 2 or not Path(sys.argv[1]).is_file():
+if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file():
     print('SKIP: no EDF.dll to check')
     raise SystemExit(77)
 
@@ -108,6 +110,22 @@ for start, offset, value in ((0x115443B, 0x38, 1), (0x1154443, 0x30, 1), (0x1154
 for at, length in ((0x1A3D970, 840), (0x1A78940, 1120), (0x1FDCE80, 2636), (0x1FD8750, 1208)):
     blob = pe.get_data(at, length)
     check(dxbc.profile(blob) == 'ps_5_0', at)
+    offset, size = dxbc.chunks(blob)[b'RDEF']
+    # Ordinary constant buffers, sampled textures and samplers only.
+    check(all(key[0] in (0, 2, 3) for key in dxbc._bindings(blob[offset:offset+size])), at)
     offset, size = dxbc.chunks(blob)[b'OSGN']
     check(dxbc._signature(blob[offset:offset+size]) == {(b'SV_TARGET', 0, 0, 3, 0, 15)}, at)
-print(f'picture_ui_sigs: {checks} checks passed')
+print(f'picture_ui_sigs: {checks} checks passed', flush=True)
+
+if len(sys.argv) > 2:
+    if len(sys.argv) not in (4, 5) or sys.argv[2] != '--replay' or sys.argv[4:] not in ([], ['--debug']):
+        raise SystemExit('expected DLL [--replay PROBE [--debug]]')
+    # In-memory access only. Pin the exact supported image, then send just
+    # the verified VS/PS pairs through stdin. No DLL load, files or dump.
+    expected = '0d5092393a1b9d8f1b75b0c93d8a8f65615a36a92c46e40349c2b66c733d0916'
+    check(hashlib.sha256(pe.__data__).hexdigest() == expected, 0)
+    inputs = ((0x1A3EBF0, 3788), (0x1A3D970, 840), (0x1FD8DE0, 3756), (0x1FD8750, 1208),
+              (0x1FDDAA0, 4144), (0x1FDCE80, 2636))
+    programs = b''.join(pe.get_data(at, size) for at, size in inputs)
+    result = subprocess.run([sys.argv[3], '--replay', *sys.argv[4:]], input=programs, timeout=20)
+    raise SystemExit(result.returncode)

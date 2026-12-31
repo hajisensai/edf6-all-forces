@@ -21,7 +21,7 @@ inline constexpr Blend opaque{Factor::One,Factor::Zero,Factor::One,Factor::Zero}
 inline constexpr Blend nativeGlow{Factor::One,Factor::One,Factor::One,Factor::Zero};
 inline constexpr Blend glow{Factor::One,Factor::One,Factor::Zero,Factor::One};
 
-enum class Path { Reject, Single, Dual };
+enum class Path { Reject, Single, Dual, Replay };
 struct Evidence {
     bool known=false,isolated=false;
     bool writesObject=false,readsScene=false,otherOutputs=false;
@@ -31,6 +31,9 @@ struct Evidence {
     // the original fragment's alpha to it. No stock shader is assumed
     // to satisfy this, even when the device can blend two outputs.
     bool mirrorsAlpha=false;
+    // A second traversal of the UI is forbidden. Replay can only issue
+    // the same already frozen sequence with equivalent sample behaviour.
+    bool frozenDraws=false,deterministic=false,sameCoverage=false;
 };
 struct Plan {
     Path path=Path::Reject;
@@ -53,9 +56,11 @@ struct Plan {
         const bool coverage=b.srcAlpha==F::One && b.dstAlpha==F::Inverse;
         const bool squared=b.srcAlpha==F::Alpha && b.dstAlpha==F::Inverse;
         const bool single=(over && coverage) || (overwrite && replace && e.alwaysOpaque) || (plus && preserve);
-        const bool dual=e.mirrorsAlpha && (over || overwrite || plus) && (coverage || squared || replace || preserve);
+        const bool affine=(over || overwrite || plus) && (coverage || squared || replace || preserve);
+        const bool dual=path==Path::Dual && e.mirrorsAlpha;
+        const bool replay=path==Path::Replay && e.frozenDraws && e.deterministic && e.sameCoverage;
         // Saturation before a later attenuation is not affine on UNORM.
-        if(!plain || (additiveTail && !plus) || !((path==Path::Single && single) || (path==Path::Dual && dual)))
+        if(!plain || (additiveTail && !plus) || !((path==Path::Single && single) || (affine && (dual || replay))))
             path=Path::Reject;
         nonempty=true;
         additiveTail|=plus;
@@ -121,22 +126,33 @@ struct Comparison {
         return tested==count && visible && visible<=tested && rgb<=1 && !alpha && !outside && !missing;
     }
 };
+// A direct comparison on a transparent backdrop alone cannot establish
+// alpha independence. In the panel/glyph subset a prior or subsequent
+// replacement of destination alpha is sufficient at every affected sample.
+struct ReplayCoverage {
+    std::uint64_t tested=0,touched=0,reset=0,different=0;
+    constexpr bool Independent(std::uint64_t n) const noexcept {
+        return tested==n && touched && touched<=tested && touched==reset && !different;
+    }
+};
 struct Receipt {
     unsigned epoch=0;
     bool cameraChildren=false,tree=false,stateRestored=false;
     Comparison samples{},resolved{};
+    ReplayCoverage replay{};
 };
 class Cache {
     Target target_{};
     std::uint64_t step_=0,latest_=0;
     unsigned pending_=0;
+    Path path_=Path::Reject;
     bool ready_=false;
 public:
     // Step numbers can repeat over picture frames. The epoch identifies
     // this recording only. It must never be used to advance animation.
     Action Begin(Window w,Target target,std::uint64_t step,unsigned epoch,bool advanced,Path plan) noexcept {
         if(pending_)return Action::Wait;
-        if(!(target_==target) || step<latest_)ready_=false;
+        if(!(target_==target) || step<latest_ || path_!=plan)ready_=false;
         latest_=step;
         if(!w.active || !w.exclusive || !w.markersFrozen || w.vr || w.online ||
            !target.Valid() || !epoch || plan==Path::Reject) {
@@ -145,14 +161,16 @@ public:
         }
         if(ready_ && step_==step)return Action::Reuse;
         if(!advanced) {ready_=false;return Action::Stock;}
-        pending_=epoch;target_=target;step_=step;ready_=false;
+        pending_=epoch;target_=target;step_=step;path_=plan;ready_=false;
         return Action::Record;
     }
     bool Finish(Receipt r) noexcept {
         if(!pending_ || r.epoch!=pending_ || !r.cameraChildren || !r.tree || !r.stateRestored)return false;
         pending_=0;
         const auto pixels=std::uint64_t(target_.width)*target_.height;
-        ready_=r.samples.Matches(pixels*target_.samples) && r.resolved.Matches(pixels);
+        const auto samples=pixels*target_.samples;
+        ready_=r.samples.Matches(samples) && r.resolved.Matches(pixels) &&
+            (path_!=Path::Replay || r.replay.Independent(samples));
         return ready_;
     }
     bool CanReleaseObjects() const noexcept {return !pending_;}
