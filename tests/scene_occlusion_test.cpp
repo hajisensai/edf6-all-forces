@@ -111,19 +111,32 @@ void Logic(float sign,bool reversed) {
     fill(clear);
     build();
     for(int x=-60;x<=60;x+=10)CHECK(!hidden(static_cast<float>(x),5000));
-    CHECK(Usable(p,c,3));
-    CHECK(!Usable(p,c,4));
+    Translation motion;
+    CHECK(Usable(p,c,3,motion));
+    CHECK(!motion.moved);
+    CHECK(!Usable(p,c,4,motion));
     auto now=c;
-    now.view[12]=4.9f;CHECK(Usable(p,now,1));
-    now.view[12]=5.1f;CHECK(!Usable(p,now,1));
+    now.view[12]=4.9f;CHECK(Usable(p,now,1,motion));
+    now.view[12]=5.1f;CHECK(!Usable(p,now,1,motion));
     now=c;now.view[0]=now.view[10]=0;now.view[2]=1;now.view[8]=-1;
-    CHECK(Usable(p,now,1));
-    now.proj[0]*=1.03f;CHECK(!Usable(p,now,1));
-    now=c;now.proj[5]*=0.97f;CHECK(!Usable(p,now,1));
-    now=c;now.view[0]=NAN;CHECK(!Usable(p,now,1));
+    CHECK(Usable(p,now,1,motion));
+    CHECK(!motion.moved);
+    fill(wall);
+    build();
+    const float centred[]{0,0,sign*100};
+    CHECK(Hidden(p,centred,3,motion));  // rotation alone leaves the old projection intact
+    now.view[12]=sign*4;  // rotated camera, eye four metres forward
+    CHECK(Usable(p,now,1,motion) && motion.moved);
+    const float close[]{0,0,sign*56};
+    CHECK(Hidden(p,close,2) && !Hidden(p,close,2,motion));  // only the translated front reaches the wall
+    const float border[]{92,0,sign*100};
+    CHECK(Hidden(p,border,2) && !Hidden(p,border,2,motion));
+    now.proj[0]*=1.03f;CHECK(!Usable(p,now,1,motion));
+    now=c;now.proj[5]*=0.97f;CHECK(!Usable(p,now,1,motion));
+    now=c;now.view[0]=NAN;CHECK(!Usable(p,now,1,motion));
     now=c;now.proj[15]=1;CHECK(!Perspective(now));
     now=c;now.proj[11]=0;CHECK(!Perspective(now));
-    p.valid=false;CHECK(!Usable(p,c,1));
+    p.valid=false;CHECK(!Usable(p,c,1,motion));
 }
 
 void NearPlane(float sign,bool reversed) {
@@ -147,6 +160,8 @@ void NearPlane(float sign,bool reversed) {
         };
         CHECK(!hidden(limit-0.1f));
         CHECK(hidden(limit+0.1f));
+        const float centre[]{0,0,sign*(limit+3.3f)};
+        CHECK(!Hidden(p,centre,2,Translation{{0,0,-sign*0.2f},true}));
     }
 }
 
@@ -622,6 +637,78 @@ void MovingOccluder(unsigned hz,unsigned lag,float distance) {
     std::printf("moving wall hz=%u lag=%u target=%g m peak=%u\n",hz,lag,distance,peak);
 }
 
+enum class Motion { together,forward,backward,half,stationary };
+
+void CameraMotion(Warp& w,Motion motion,const char* name) {
+    constexpr unsigned width=1920,height=1080;
+    constexpr float radius=2,distance=110;
+    const bool axial=motion==Motion::forward || motion==Motion::backward;
+    const bool blocked=motion==Motion::stationary;
+    Commander owner;
+    std::array<unsigned char,0x68> node{};
+    auto* target=node.data();
+    edf::Put(owner.data(),0x20,&target);
+    edf::Put(target,0x64,radius);
+    ResetOcclusion();
+    D3D11_VIEWPORT vp{0,0,width,height,0,1};
+    w.context->RSSetViewports(1,&vp);
+    std::vector<float> pixels(width*height);
+    Slot delayed;
+    unsigned tested=0,baseline=0,hidden=0;
+    for(int n=0;n<10;++n) {
+        const float eyeX=axial ? 0.f : 2.f*n;
+        const float eyeZ=axial ? (motion==Motion::forward ? 2.f : -2.f)*n : 0.f;
+        const float wallZ=eyeZ+10;
+        const float left=blocked ? -10.f : motion==Motion::half ? 1.f*n : axial ? -5.f : eyeX;
+        const float edge=(left-eyeX)/(wallZ-eyeZ);
+        const float centre[]{eyeX+(blocked ? 0.f : edge*distance)-0.5f,0,eyeZ+distance};
+        std::memcpy(target+0x50,centre,sizeof(centre));
+        auto camera=MakeCamera();
+        camera.view[12]=-eyeX;
+        camera.view[14]=-eyeZ;
+        edf::Put(owner.view(),0x20,camera);
+        NoteFrameEnd();
+        owner.begin(&owner);
+        auto* h=Current(owner.view());
+        CHECK(h);
+        if(n>=2) {
+            CHECK(h->built+2==h->frame && h->pyramid.valid);
+            CHECK(h->pyramid.wide==240 && h->pyramid.high==135);
+            // Tangent rays bound the sphere's projected ellipse. Normalize its horizontal
+            // chord to a unit circle to integrate the area left of today's wall.
+            const double x=centre[0]-eyeX,z=centre[2]-eyeZ,d=z*z-radius*radius;
+            const double u=std::clamp((edge*d-x*z)/(radius*std::sqrt(x*x+d)),-1.,1.);
+            const double visible=(std::acos(-u)+u*std::sqrt(1-u*u))/std::acos(-1.);
+            CHECK(blocked ? visible==0 : visible>0.5);
+            ++tested;
+            if(Hidden(h->pyramid,centre,radius))++baseline;
+            edf::Put(owner.data(),0x30,std::uint64_t{1});
+            NoteCollected(&owner,owner.data());
+            if(!At<std::uint64_t>(owner.data(),0x30))++hidden;
+        } else CHECK(!h->pyramid.valid);
+        // Keep the newest real readback out of Poll for one frame, independent of WARP speed.
+        h->slots[0]=std::move(delayed);
+        std::fill(pixels.begin(),pixels.end(),1.f);
+        const auto first=static_cast<unsigned>(std::clamp(std::ceil((1+edge)*width/2),0.f,float(width)));
+        for(unsigned y=0;y<height;++y)
+            std::fill_n(pixels.data()+y*width+first,width-first,Depth(camera,wallZ-eyeZ));
+        w.Target(width,height,1,pixels.data(),DXGI_FORMAT_D32_FLOAT);
+        NoteOpaque(w.context.Get(),owner.view());
+        auto& copy=h->slots[2];
+        CHECK(copy.pending==h->frame);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        CHECK(w.context->Map(copy.texture.Get(),0,D3D11_MAP_READ,0,&map)==S_OK);
+        w.context->Unmap(copy.texture.Get(),0);
+        delayed=std::move(copy);
+        copy=Slot{};
+        owner.end(&owner);
+    }
+    std::printf("motion=%s tested=%u history-only=%u culled=%u\n",name,tested,baseline,hidden);
+    CHECK(tested==8);
+    if(motion==Motion::together || blocked)CHECK(baseline==tested);
+    CHECK(hidden==(blocked ? tested : 0));
+}
+
 void Devices() {
     Warp w;
     rendererDevice=w.device.Get();
@@ -629,6 +716,11 @@ void Devices() {
     Lists(2000);
     Eviction();
     HistoryLifetime(w);
+    CameraMotion(w,Motion::together,"together");
+    CameraMotion(w,Motion::forward,"forward");
+    CameraMotion(w,Motion::backward,"backward");
+    CameraMotion(w,Motion::half,"half");
+    CameraMotion(w,Motion::stationary,"stationary-wall");
     for(unsigned hz:{60u,170u})for(unsigned lag:{1u,2u,3u})
         for(float distance:{100.f,110.f})MovingOccluder(hz,lag,distance);
     CHECK(!sourceLogs);

@@ -355,9 +355,9 @@ void Collected(void* camera,unsigned char* commander) noexcept {
     const bool debug=stack.back().debug;
     const auto start=debug ? Clock::now() : Clock::time_point{};
     const auto age=h->frame-h->built;
-    // At normal speeds we assume a moving occluder can cause a false cull only by fully revealing the target within three rendered frames.
+    Translation translation;
     const bool usable=age>0 && age<=3 &&
-        Usable(h->pyramid,At<Camera>(commander,kView+0x20),static_cast<unsigned>(age));
+        Usable(h->pyramid,At<Camera>(commander,kView+0x20),static_cast<unsigned>(age),translation);
     if(debug && !stack.back().counted) {
         stack.back().counted=true;
         if(usable) {++stats.usable;stats.age+=age;}
@@ -374,7 +374,7 @@ void Collected(void* camera,unsigned char* commander) noexcept {
                 if(node) {
                     float centre[3];
                     std::memcpy(centre,node+0x50,sizeof(centre));
-                    if(Hidden(h->pyramid,centre,At<float>(node,0x64)))continue;
+                    if(Hidden(h->pyramid,centre,At<float>(node,0x64),translation))continue;
                 }
                 if(kept!=i)nodes[kept]=node;
                 ++kept;
