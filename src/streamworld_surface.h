@@ -804,7 +804,7 @@ inline double FarDig(const GroundState& ed,double wx,double wz,double cell) noex
         if(!(d<1.0))return;
         const double add=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(d)));
         if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(add));
-        else if(e.shape&kOpening)mouth=(std::max)(mouth,add);
+        else if(e.shape&kReuse)mouth=(std::max)(mouth,add);
         else sum+=add;
     });
     sum+=mouth;

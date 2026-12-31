@@ -198,9 +198,10 @@ inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>
 constexpr double kMaxEditRadius=1000.0;
 constexpr std::uint8_t kOpening=1u;
 constexpr std::uint8_t kRidge=2u; // same bit as a placed terrain TDIG event
+constexpr std::uint8_t kReuse=8u; // repeated breaches specify absolute depth, not the remaining cut
 struct Event {
     std::uint32_t seq=0;     // the host's running number (applied in this order, never twice)
-    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits
+    std::uint8_t shape=0;    // terraindig opening / ridge / paving / reuse bits
     double x=0,z=0;          // world centre
     double radius=0,depth=0; // m; depth at the centre
 };
@@ -223,6 +224,7 @@ inline double GetF64(const unsigned char* p) noexcept { std::uint64_t v=0;for(in
 }  // namespace detail
 
 inline bool ValidEvent(const Event& e) noexcept {
+    if((e.shape&~15u) || ((e.shape&kReuse) && (!(e.shape&kOpening) || (e.shape&kRidge))))return false;
     return e.seq>0 && std::isfinite(e.x) && std::isfinite(e.z) && std::isfinite(e.radius) && std::isfinite(e.depth) &&
            e.radius>0.0 && e.radius<=kMaxEditRadius && e.depth>0.0 && e.depth<=std::max(8.0,2.0*e.radius) &&
            std::fabs(e.x)<1e9 && std::fabs(e.z)<1e9;
@@ -280,7 +282,7 @@ class GroundState {
             const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
             if(e.shape&kRidge){bank=(std::max)(bank,RidgeHeight(d));return;}
             const auto q=static_cast<std::int64_t>(std::llround(d*65536.0));
-            if(e.shape&kOpening)mouth=(std::max)(mouth,q);
+            if(e.shape&kReuse)mouth=(std::max)(mouth,q);
             else sum+=q;
         }
         double Depth() const noexcept {

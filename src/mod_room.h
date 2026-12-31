@@ -224,7 +224,9 @@ namespace crew {
 //     voxels too (Mods\MAP\VOXEL_STOCK.VXST): with others the same hole would be another there, so nobody with others comes in. Nor does a build that
 //     makes the generated buildings' shapes otherwise (EDF6_VOXEL_RULES, cmake/voxel_rules.cmake).
 //     PROPS v9: a template's trunks and its voxel recipe, each with a count of its own, and no storeys.
-constexpr std::int64_t kAllForcesRoomProtocol=65;
+// 66: TDIG v10, shape bit 8: repeated ant openings take the maximum depth on streamed terrain. A build of 65
+//     computes a different collision surface and cannot share the room.
+constexpr std::int64_t kAllForcesRoomProtocol=66;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

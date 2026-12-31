@@ -131,6 +131,18 @@ static void TestWire() {
     Event mouth=e;mouth.damage=0;mouth.opening=true;
     const auto packet=EncodeEvent(k,mouth);
     CHECK(Decode(packet.data(),packet.size(),m) && m.event.opening);
+    {Bytes c=packet;c[4]=9;CHECK(!Decode(c.data(),c.size(),m));}
+    for(bool paving:{false,true}) {
+        Event reused=mouth;reused.reuse=true;reused.paving=paving;
+        const auto bytes=EncodeEvent(k,reused);
+        CHECK(bytes.back()==(paving ? 13 : 9));
+        CHECK(Decode(bytes.data(),bytes.size(),m) && m.event.opening && m.event.reuse &&
+              !m.event.ridge && m.event.paving==paving);
+    }
+    for(int shape:{8,10,11,16}) {
+        Bytes bad=packet;bad.back()=static_cast<unsigned char>(shape);
+        CHECK(!Decode(bad.data(),bad.size(),m));
+    }
     Event deeper=e;deeper.depth=16;deeper.radius=100;
     Bytes valid=EncodeEvent(k,deeper);
     CHECK(Decode(valid.data(),valid.size(),m));

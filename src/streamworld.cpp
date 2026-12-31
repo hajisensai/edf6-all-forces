@@ -4923,11 +4923,14 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
     ReleaseSRWLockExclusive(&lock);
 }
 
-void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge) noexcept {
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool reuse) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(StreamedBlastAt(wx,wy,wz,radius))DigAt(wx,wz,radius,depth,ridge ? sw::kRidge : opening ? sw::kOpening : 0);
+        if(StreamedBlastAt(wx,wy,wz,radius)) {
+            const std::uint8_t shape=ridge ? sw::kRidge : static_cast<std::uint8_t>((opening ? sw::kOpening : 0)|(reuse ? sw::kReuse : 0));
+            DigAt(wx,wz,radius,depth,shape);
+        }
     }
     ReleaseSRWLockExclusive(&lock);
 }

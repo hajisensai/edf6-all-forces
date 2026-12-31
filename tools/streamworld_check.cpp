@@ -203,7 +203,7 @@ void EditsTests() {
         ridge.seq=5;
         Check(earth.Apply(ridge) && earth.Dig(1024,-108)==2.5 && surface::FarDig(earth,1024,-108,32)==2.5,
               "fresh banks cannot fill an existing hole");
-        Event mouth=Ev(6,1200,-108,40,3.25);mouth.shape=1;
+        Event mouth=Ev(6,1200,-108,40,3.25);mouth.shape=kOpening|kReuse;
         Check(earth.Apply(mouth) && earth.Dig(1200,-108)==3.25 && surface::FarDig(earth,1200,-108,32)==3.25,
               "mouths still dig");
     }
@@ -1043,8 +1043,33 @@ void RangeGrass() {
 }
 
 void OpeningTests() {
+    // The worm measures the floor before each cut. Reusing its remaining depth as an absolute
+    // depth would leave the tunnel shallow. A zero cell samples the point without a far cell's footprint.
+    const auto tunnel=[](std::uint8_t shape) {
+        Edits cuts;
+        double shallowest=11.;
+        for(unsigned step=0;step<8;++step) {
+            const double x=6.*step;
+            const double depth=std::clamp(11.-cuts.Dig(x,0.),0.,16.);
+            Check(cuts.Apply({step+1,shape,x,0.,13.,depth}),"apply remaining worm cut");
+            const double dug=cuts.Dig(x,0.);
+            if(shape==kOpening)Check(std::fabs(dug-11.)<=.001,"each worm cut reaches 11 m");
+            Check(std::fabs(surface::FarDig(cuts,x,0.,0.)-dug)<=.001,"far and collision point depth agree");
+            shallowest=std::min(shallowest,dug);
+        }
+        for(unsigned step=0;step<8;++step) {
+            const double x=6.*step;
+            Check(std::fabs(surface::FarDig(cuts,x,0.,0.)-cuts.Dig(x,0.))<=.001,"completed tunnel agrees at each point");
+        }
+        return shallowest;
+    };
+    tunnel(kOpening);
+    const double counterexample=tunnel(kOpening|kReuse);
+    Check(counterexample<9.,"a reused incremental cut leaves a shallow tunnel");
+    std::printf("worm       shallowest cut with reuse %.6f m\n",counterexample);
+
     Edits holes;
-    Event mouth{1,kOpening,-252,220,4.4,3.168};
+    Event mouth{1,kOpening|kReuse,-252,220,4.4,3.168};
     Check(holes.Apply(mouth),"first opening");
     const double single=holes.Dig(-252,220),distant=surface::FarDig(holes,-252,220,4.);
     for(unsigned id=2;id<=20;++id) {
@@ -1074,18 +1099,18 @@ void OpeningTests() {
     Check(deepest>0 && deepest<=3.168+1./65536.,"staggered breaches cannot dig a shaft");
 
     Edits mixed,paved;
-    const Event opening{1,kOpening,-252,220,4.4,3.168},blast{2,0,-252,220,4.4,1.25};
+    const Event opening{1,kOpening|kReuse,-252,220,4.4,3.168},blast{2,0,-252,220,4.4,1.25};
     Check(mixed.Apply(opening) && mixed.Apply(blast) && Same(mixed.Dig(-252,220),single+1.25),
           "ordinary blast adds to an opening");
     Check(mixed.Apply({3,0,-252,220,4.4,1.25}) && Same(mixed.Dig(-252,220),single+2.5),
           "ordinary blasts still stack");
     Check(holes.Apply({21,kRidge,-252,220,4.4,1.}) && Same(holes.Dig(-252,220),single) &&
           Same(surface::FarDig(holes,-252,220,4.),distant),"a bank does not fill an opening");
-    Check(paved.Apply({1,5,-252,220,4.4,3.168}) && paved.Apply({2,5,-252,220,4.4,3.168}) &&
+    Check(paved.Apply({1,5|kReuse,-252,220,4.4,3.168}) && paved.Apply({2,5|kReuse,-252,220,4.4,3.168}) &&
           Same(paved.Dig(-252,220),single) && Same(surface::FarDig(paved,-252,220,4.),distant),
           "paving preserves mouth reuse");
 
-    const Event events[]={opening,blast,{3,5,-253,222,4.4,3.168},{4,kRidge,-254,222,6.,1.},{5,0,-251,221,6.,.7}};
+    const Event events[]={opening,blast,{3,5|kReuse,-253,222,4.4,3.168},{4,kRidge,-254,222,6.,1.},{5,0,-251,221,6.,.7}};
     const int orders[][5]={{0,1,2,3,4},{4,3,2,1,0},{3,1,4,0,2}};
     std::vector<double> depths,grid;
     const auto compare=[&](const Edits& e) {
@@ -1126,7 +1151,7 @@ double ReferenceCut(const Edits& edits,double x,double z,double cell) {
         if(!(t<1.))continue;
         const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
         if(e.shape&kRidge)bank=std::max(bank,RidgeHeight(d));
-        else if(e.shape&kOpening)mouth=std::max(mouth,d);
+        else if(e.shape&kReuse)mouth=std::max(mouth,d);
         else if(!cell)fixed+=static_cast<std::int64_t>(std::llround(d*65536.));
         else sum+=d;
     }
@@ -1149,7 +1174,7 @@ void IndexedGround() {
         e.radius=i%19==0 ? 1000. : (2.+(random()%80));
         e.depth=(1.+random()%31)/16.;
         if(i%7==0)e.shape=kRidge;
-        else if(i%5==0)e.shape=kOpening;
+        else if(i%5==0)e.shape=i%2 ? kOpening : kOpening|kReuse;
         Check(ed.Apply(e),"accept unordered unique edits");
         if(i==1024) {
             previous=ed;

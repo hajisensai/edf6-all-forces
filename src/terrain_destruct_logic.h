@@ -402,7 +402,7 @@ struct Blast {
     float centre[3];   // piece model space
     float radius,damage;
     std::uint16_t demolitionFlags=kBreakBuilding;
-    bool opening=false,ridge=false;
+    bool opening=false,ridge=false,reuse=false; // DigGrid keeps its own loose-layer rules regardless of reuse
 };
 
 inline float CentreDepth(const Blast& b,const Params& p,int hardness) noexcept {
@@ -1522,18 +1522,21 @@ struct Event {
     float centre[3]={};          // world
     float radius=0.0f,damage=0.0f;
     float depth=0.0f;            // excavation work for this event, independent of accumulated depth
-    bool opening=false,ridge=false,paving=false;
+    bool opening=false,ridge=false,paving=false,reuse=false;
 };
 constexpr std::size_t kEventBytes=4+4+12+4+4+4+1;
 inline void PutEvent(const Event& e,unsigned char* out) noexcept {
     std::memcpy(out,&e.seq,4);std::memcpy(out+4,&e.instance,4);std::memcpy(out+8,e.centre,12);
-    std::memcpy(out+20,&e.radius,4);std::memcpy(out+24,&e.damage,4);std::memcpy(out+28,&e.depth,4);out[32]=static_cast<unsigned char>((e.ridge ? 2 : e.opening ? 1 : 0)|(e.paving ? 4 : 0));
+    std::memcpy(out+20,&e.radius,4);std::memcpy(out+24,&e.damage,4);std::memcpy(out+28,&e.depth,4);
+    out[32]=static_cast<unsigned char>((e.opening ? 1 : 0)|(e.ridge ? 2 : 0)|(e.paving ? 4 : 0)|(e.reuse ? 8 : 0));
 }
 inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
     if(n<kEventBytes)return false;
     std::memcpy(&e.seq,in,4);std::memcpy(&e.instance,in+4,4);std::memcpy(e.centre,in+8,12);
-    std::memcpy(&e.radius,in+20,4);std::memcpy(&e.damage,in+24,4);std::memcpy(&e.depth,in+28,4);e.opening=(in[32]&1)!=0;e.ridge=(in[32]&2)!=0;e.paving=(in[32]&4)!=0;
-    if((in[32]&~7u) || (e.opening && e.ridge) || (e.paving && !(e.opening || e.ridge)) || e.damage<0 || (in[32] && e.damage!=0) || (e.ridge && e.depth>1.f))return false;
+    std::memcpy(&e.radius,in+20,4);std::memcpy(&e.damage,in+24,4);std::memcpy(&e.depth,in+28,4);
+    e.opening=(in[32]&1)!=0;e.ridge=(in[32]&2)!=0;e.paving=(in[32]&4)!=0;e.reuse=(in[32]&8)!=0;
+    if((in[32]&~15u) || (e.reuse && !e.opening) || (e.opening && e.ridge) || (e.paving && !(e.opening || e.ridge)) ||
+       e.damage<0 || (in[32] && e.damage!=0) || (e.ridge && e.depth>1.f))return false;
     return std::isfinite(e.centre[0]+e.centre[1]+e.centre[2]+e.radius+e.damage+e.depth) && e.radius>0.0f &&
            e.radius<1000.0f && e.depth>0.0f && e.depth<=std::max(8.0f,2.0f*e.radius) && e.seq>0;
 }

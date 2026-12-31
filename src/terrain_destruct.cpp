@@ -733,7 +733,7 @@ std::size_t failedBlasts=0;
 // dug by the host as a blast's (one event per placed piece, the room's TDIG channel), heardLock.
 static_assert(plume::kMeltLayer==terraindig::kVoxelHeight,"a plume melt event is one voxel layer");
 static_assert(plume::kMeltMaxDepth==8.0f,"TDIG melt work per event");
-struct Melt { float centre[3]; float radius,depth; bool opening,ridge,paving; };
+struct Melt { float centre[3]; float radius,depth; bool opening,ridge,paving,reuse; };
 std::vector<Melt> melts;
 // Area hits the plugin makes for a purpose of its own (TerrainIgnoreBlast: a plume melting a building's face) that must
 // dig no crater here: their centres, for a few frames (heardLock).
@@ -1986,7 +1986,7 @@ bool Apply(const terraindig::Event& e) noexcept {
     if(!Resolve(p) || !FieldCurrent(p.undo.field))return false;
     terraindig::Blast b{};
     ToModel(p.m,e.centre,b.centre);
-    b.radius=e.radius;b.damage=e.damage;b.opening=e.opening;b.ridge=e.ridge;
+    b.radius=e.radius;b.damage=e.damage;b.opening=e.opening;b.ridge=e.ridge;b.reuse=e.reuse;
     // why the samples under the blast were not dug (logged when none was)
     struct Why { int samples=0,noMesh=0,paved=0,covered=0,mismatch=0,noDig=0; float worst=0.0f; } why;
     // The dug surface is the field's (what the collision and the render both become over a crater: Carve), wherever
@@ -2386,7 +2386,7 @@ void HostMelts(const std::vector<Melt>& list) noexcept {
             }
             if(!inside || !Resolve(p))continue;
             const terraindig::Event e{node.NextSeq(p.instance),p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
-                                      m.depth,m.opening,m.ridge,m.paving};
+                                      m.depth,m.opening,m.ridge,m.paving,m.reuse};
             if(Apply(e))node.Dug(e,p.applied);
         }
         ReleaseSRWLockExclusive(&placeLock);
@@ -2762,11 +2762,11 @@ bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexce
     return bestGap<INFINITY;
 }
 
-void TerrainMeltAt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool paving) noexcept {
+void TerrainMeltAt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool paving,bool reuse) noexcept {
     if(!installed || !centre || !std::isfinite(centre[0]+centre[1]+centre[2]+radius+depth) || !(radius>0.0f) ||
-       !(depth>0.0f) || radius>=1000.f || depth>(std::max)(8.f,2.f*radius))return;
+       (reuse && (!opening || ridge)) || !(depth>0.0f) || radius>=1000.f || depth>(std::max)(8.f,2.f*radius))return;
     AcquireSRWLockExclusive(&heardLock);
-    if(melts.size()<kMostHeard)melts.push_back(Melt{{centre[0],centre[1],centre[2]},radius,depth,opening,ridge,paving});
+    if(melts.size()<kMostHeard)melts.push_back(Melt{{centre[0],centre[1],centre[2]},radius,depth,opening,ridge,paving,reuse});
     ReleaseSRWLockExclusive(&heardLock);
 }
 
@@ -3045,7 +3045,7 @@ void TerrainDestructTick() noexcept {
                                            Cfg().terrainDestruction,OnlineHostOnly(),refused);
     if(targets.streamed) {
         for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
-        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth,m.opening,m.ridge);
+        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth,m.opening,m.ridge,m.reuse);
     }
     // Still drain shells when disabled or refused, so old impacts never
     // replay on re-enabling the map or admitting a new peer.
