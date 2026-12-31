@@ -196,7 +196,7 @@ void WorldCommand(void* commander,unsigned command) {
     auto* const view=activeView;
     const auto before=view ? view->command : ~0u;
     if(view)view->command=view->commander==commander ? command : ~0u;
-    if(command==5)scenedraw::NoteBarrier();
+    scenedraw::NoteBarrier(command);
     __try {
         reinterpret_cast<void(*)(void*,unsigned)>(image+kCommander)(commander,command);
     } __finally {
@@ -213,7 +213,6 @@ void WorldFlush(ID3D11DeviceContext* context) noexcept {
         ++view->submits;
         if(view->command==5)++view->queries;
     }
-    scenedraw::NoteBarrier();
     crew::coverage::Host11(crew::coverage::HostStage::world,context).Flush();
 }
 bool InstallWorldFlush() noexcept {
@@ -386,6 +385,7 @@ bool DeviceInitHook(void* renderer,void* params) {
 }  // namespace
 
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
+bool scenedraw::ViewsInstalled() noexcept { return batchReady.load(std::memory_order_acquire); }
 bool RenderFencesPassed(std::uint64_t& count) noexcept {
     count=fencesPassed.load(std::memory_order_acquire);
     return fenceCounted.load(std::memory_order_acquire);

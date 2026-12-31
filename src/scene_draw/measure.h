@@ -3,6 +3,7 @@
 // without linking measure.cpp, which their offline checks do not build.
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace crew::scenedraw {
@@ -11,9 +12,22 @@ struct WriteCount {
 };
 struct Tally {
     WriteCount writes;
-    const void* frameConstants=nullptr;                 // b0 as the last draw left it
-    std::uint64_t frameWrites=0;                        // writes to it after a draw of this view had read it
-    std::uint32_t segment=0;
+    const void* frameConstants=nullptr;
+    std::uint64_t pending=0;
+    unsigned lastPass=~0u;
+    std::uint32_t segment=0,order=0;
+    void Submitted(std::size_t before,std::size_t after) noexcept {
+        if(before==after)++order;
+    }
+    // Only a second model draw can close an interval. Discard the tail at a pass or query boundary.
+    std::uint64_t Draw(unsigned pass,bool model,const void* b0) noexcept {
+        if(pass!=lastPass){pending=0;frameConstants=nullptr;}
+        lastPass=pass;
+        if(!model)return 0;
+        const auto count=pending;
+        pending=0;frameConstants=b0;
+        return count;
+    }
 };
 inline thread_local Tally* tally=nullptr;               // set on the render thread inside a sampled view only
 
@@ -22,9 +36,12 @@ inline void NoteWrite(unsigned kind,std::uint32_t bytes) noexcept {
 }
 inline void NoteSame(unsigned kind) noexcept { if(auto* const t=tally)++t->writes.same[kind]; }
 inline void NoteBuffer(const void* buffer) noexcept {
-    if(auto* const t=tally)if(buffer && t->frameConstants==buffer)++t->frameWrites;
+    if(auto* const t=tally)if(buffer && t->frameConstants==buffer)++t->pending;
 }
-inline void NoteBarrier() noexcept { if(auto* const t=tally)++t->segment; }
+inline void NoteBarrier(unsigned command) noexcept {
+    if(command==5 && tally){++tally->segment;tally->pending=0;tally->frameConstants=nullptr;}
+}
+bool ViewsInstalled() noexcept;
 
 using ViewFn=void(*)(bool begin) noexcept;
 inline std::atomic<ViewFn> onView{nullptr};

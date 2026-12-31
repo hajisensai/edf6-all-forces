@@ -5,26 +5,60 @@
 #include "edf/layout.h"
 #include "../native_material.h"
 #include "measure_logic.h"
+#include <bitset>
 
 namespace crew::scenedraw {
 inline constexpr unsigned kUserConstants=2;    // b2 xgl_user_param: the only block a material fills by itself
 
+// The three shadow tables are contiguous (0x1145079, 0x1144EFB, 0x111F413).
+struct Table {
+    unsigned base,width;
+    constexpr unsigned Offset(unsigned stage,unsigned slot) const noexcept {return base+(stage*width+slot)*8;}
+};
+constexpr Table kSamplers{0x9C8,16},kConstants{0xCC8,14},kResources{0xF68,128};
+struct Bindings {
+    static constexpr unsigned kSlots=(kResources.Offset(6,0)-kSamplers.base)/8;
+    std::bitset<kSlots> present;
+    const void* expected[kSlots];
+    unsigned indices[kSlots],count=0;
+    const unsigned char* shaders[2]{};
+    static constexpr unsigned Index(unsigned offset) noexcept {return (offset-kSamplers.base)/8;}
+    void Bind(unsigned offset,const void* value) noexcept {
+        const unsigned i=Index(offset);
+        if(!present[i]){present[i]=true;indices[count++]=i;}
+        expected[i]=value;   // only the final assignment survives a second command for the slot
+    }
+    bool Wrong(const unsigned char* ctx) const noexcept {
+        for(unsigned j=0;j<count;++j) {
+            const unsigned i=indices[j];
+            if(edf::At<const void*>(ctx,kSamplers.base+8*i)!=expected[i])return true;
+        }
+        return false;
+    }
+    std::uint64_t Extra(std::uint64_t state,const unsigned char* ctx,const std::vector<unsigned>& used) const noexcept {
+        for(unsigned offset:used)if(!present[Index(offset)])
+            state=Mix(Mix(state,offset),edf::At<std::uint64_t>(ctx,offset));
+        return state;
+    }
+};
 struct MaterialKey {
-    std::uint64_t exact=kHashSeed,loose=kHashSeed;
+    std::uint64_t exact=kHashSeed,loose=kHashSeed,noPointers=kHashSeed;
     const void* vertex=nullptr;                 // ID3D11VertexShader*
     const void* pixel=nullptr;                  // ID3D11PixelShader*, null in the depth passes of opaque materials
     unsigned constantBytes=0;
-    void Both(std::uint64_t v) noexcept {exact=Mix(exact,v);loose=Mix(loose,v);}
+    void All(std::uint64_t v) noexcept {exact=Mix(exact,v);loose=Mix(loose,v);noPointers=Mix(noPointers,v);}
 };
 enum class KeyResult : std::uint8_t { ok, passes, handler, range };   // all but ok: leave the draw to the game
 
 inline std::uint64_t Bits(const void* p) noexcept {return reinterpret_cast<std::uintptr_t>(p);}
 
 // `material` is what 0x1151330 takes as its second argument, `technique` what 0x10FFAC0 returned.
-inline KeyResult KeyOf(const unsigned char* base,const unsigned char* material,std::uint64_t technique,MaterialKey& out) noexcept {
+inline KeyResult KeyOf(const unsigned char* base,const unsigned char* material,std::uint64_t technique,MaterialKey& out,
+                       Bindings* bindings=nullptr) noexcept {
     using edf::At;
     using Byte=const unsigned char;
     out={};
+    if(bindings){bindings->present.reset();bindings->count=0;}
     Byte* const row=At<Byte*>(At<Byte*>(material,0x110),8)+technique*32;
     if(At<std::uint64_t>(row,24)!=1)return KeyResult::passes;
     Byte* const pass=At<Byte*>(row,8);
@@ -37,29 +71,37 @@ inline KeyResult KeyOf(const unsigned char* base,const unsigned char* material,s
         if(fn==base+crew::material::kVsPs) {
             Byte* const table=At<Byte*>(At<Byte*>(material,0),0xB8);
             const auto shader=[&](unsigned index) {
-                Byte* const ptr=At<Byte*>(At<Byte*>(table,0x10+0xB8*At<std::uint64_t>(cmd,index)),8);
+                Byte* const record=table+0xB8*At<std::uint64_t>(cmd,index);
+                if(bindings)bindings->shaders[index==8 ? 0 : 1]=record;
+                Byte* const ptr=At<Byte*>(At<Byte*>(record,0x10),8);
                 return ptr ? At<const void*>(ptr,0) : nullptr;
             };
             out.vertex=shader(8);out.pixel=shader(16);
-            out.Both(Bits(out.vertex));out.Both(Bits(out.pixel));
+            out.All(Bits(out.vertex));out.All(Bits(out.pixel));
             continue;
         }
         const auto stage=At<unsigned>(cmd,8);
         const auto index=At<std::uint64_t>(cmd,16),first=At<std::uint64_t>(cmd,24);
         if(stage>=6 || first>=128)return KeyResult::range;
-        out.Both(std::uint64_t(stage)<<32|first);
         if(fn==base+crew::material::kConstant) {
+            if(first>=kConstants.width)return KeyResult::range;
+            const auto offset=kConstants.Offset(stage,unsigned(first));
+            out.All(offset);
             Byte* const group=At<Byte*>(At<Byte*>(material,0x38),8*index);
+            Byte* const ptr=At<Byte*>(group,0x20);
+            const auto value=ptr ? At<const void*>(ptr,0) : nullptr;
+            if(bindings)bindings->Bind(offset,value);
             Byte* const data=At<Byte*>(group,0x30);
             Byte* const holder=At<Byte*>(group,8);
             const auto bytes=holder ? At<unsigned>(holder,0x18) : 0u;
             if(first==kUserConstants && data && bytes && bytes<=4096) {
                 out.exact=MixBytes(Mix(out.exact,bytes),data,bytes);
+                out.noPointers=MixBytes(Mix(out.noPointers,bytes),data,bytes);
                 out.loose=Mix(out.loose,bytes);
                 out.constantBytes=bytes;
             } else {
-                Byte* const ptr=At<Byte*>(group,0x20);
-                out.Both(Bits(ptr ? At<const void*>(ptr,0) : nullptr));
+                out.exact=Mix(out.exact,Bits(value));out.loose=Mix(out.loose,Bits(value));
+                if(first==kUserConstants)out.noPointers=Mix(out.noPointers,Bits(value));
             }
             continue;
         }
@@ -72,12 +114,17 @@ inline KeyResult KeyOf(const unsigned char* base,const unsigned char* material,s
         else if(fn==base+crew::material::kResource)at={0xB8,16,32,16,16};
         else if(fn==base+crew::material::kBuffer)at={0xF8,16,40,32,8};
         else return KeyResult::handler;
+        const auto slots=fn==base+crew::material::kSampler ? kSamplers : kResources;
+        if(first+views>slots.width)return KeyResult::range;
+        out.All(slots.Offset(stage,unsigned(first)));out.All(views);
         Byte* const group=At<Byte*>(At<Byte*>(material,at.groups),8*index);
         if(fn!=base+crew::material::kSampler && At<int>(group,0)!=0)return KeyResult::handler;   // unordered access
         Byte* const entries=At<Byte*>(group,at.entries);
         for(std::uint64_t k=0;k<views;++k) {
             Byte* const ptr=At<Byte*>(entries,at.field+at.stride*k);
-            out.Both(Bits(ptr ? At<const void*>(ptr,at.view) : nullptr));
+            const auto value=ptr ? At<const void*>(ptr,at.view) : nullptr;
+            if(bindings)bindings->Bind(slots.Offset(stage,unsigned(first+k)),value);
+            out.All(Bits(value));
         }
     }
     return out.vertex ? KeyResult::ok : KeyResult::handler;
@@ -86,7 +133,7 @@ inline KeyResult KeyOf(const unsigned char* base,const unsigned char* material,s
 // One mesh in one pass, as 0x10FF4E0 would draw it. Reads what 0x10FFAC0 reads and binds nothing.
 struct MeshDraw {
     MaterialKey material;
-    std::uint64_t exact=0,loose=0;
+    std::uint64_t exact=0,loose=0,noPointers=0;
     std::uint64_t technique=0;
     unsigned char* holder=nullptr;              // the material pass's second argument
     const void* layout=nullptr;                 // ID3D11InputLayout*
@@ -96,7 +143,8 @@ struct MeshDraw {
     bool skinned=false;                         // false: one rigid bone, its world matrix in the same register
 };
 enum class MeshResult : std::uint8_t { ok, absent, material };   // absent: the game draws nothing either
-inline MeshResult ReadMesh(const unsigned char* base,unsigned char* mesh,int pass,bool late,MeshDraw& out,KeyResult& why) noexcept {
+inline MeshResult ReadMesh(const unsigned char* base,unsigned char* mesh,int pass,bool late,MeshDraw& out,KeyResult& why,
+                           Bindings* bindings=nullptr) noexcept {
     using edf::At;
     using Byte=unsigned char;
     out={};why=KeyResult::ok;
@@ -115,12 +163,17 @@ inline MeshResult ReadMesh(const unsigned char* base,unsigned char* mesh,int pas
     out.count=At<unsigned>(shape,0x18);out.topology=At<unsigned>(shape,0x60);
     out.skinned=At<signed char>(shape,8)>=1;
     out.holder=At<Byte*>(At<Byte*>(mesh,8),0);
-    why=KeyOf(base,out.holder,out.technique,out.material);
+    why=KeyOf(base,out.holder,out.technique,out.material,bindings);
     if(why!=KeyResult::ok)return MeshResult::material;
     std::uint64_t h=Mix(kHashSeed,Bits(out.layout));
     h=Mix(Mix(h,Bits(out.vertices)),Bits(out.indices));
     h=Mix(h,std::uint64_t(out.count)<<8|out.topology<<1|unsigned(out.skinned));
     out.exact=Mix(h,out.material.exact);out.loose=Mix(h,out.material.loose);
+    out.noPointers=Mix(h,out.material.noPointers);
     return MeshResult::ok;
+}
+inline void CheckBindings(const unsigned char* ctx,const MeshDraw& draw,const Bindings& bindings,std::uint64_t& wrong) noexcept {
+    if(edf::At<const void*>(ctx,0x990)!=draw.material.vertex || edf::At<const void*>(ctx,0x9B0)!=draw.material.pixel ||
+       edf::At<const void*>(ctx,0x9C0)!=draw.layout || bindings.Wrong(ctx))++wrong;
 }
 }  // namespace crew::scenedraw

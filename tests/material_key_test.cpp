@@ -70,8 +70,33 @@ struct Material {
     }
     KeyResult Key(MaterialKey& k) const {return KeyOf(kBase,holder,1,k);}
 };
+void Shadows() {
+    Material m(0xAAA0);
+    MeshDraw draw;
+    Bindings bound;
+    CHECK(KeyOf(kBase,m.holder,1,draw.material,&bound)==KeyResult::ok && bound.count==4);
+    Byte* ctx=m.memory.Block(0x2800);
+    Put(ctx,0x990,draw.material.vertex);Put(ctx,0x9B0,draw.material.pixel);
+    Put(ctx,0x1F68,0x2000ull);Put(ctx,0x1F70,0x2001ull);
+    Put(ctx,0xBC8,0x3000ull);Put(ctx,0xE98,0xAAA0ull);
+    std::uint64_t wrong=0;
+    CheckBindings(ctx,draw,bound,wrong);CHECK(wrong==0);
+    Put(ctx,0x1F70,0x9999ull);CheckBindings(ctx,draw,bound,wrong);CHECK(wrong==1);
+    Put(ctx,0x1F70,0x2001ull);Put(ctx,0xBC8,0ull);CheckBindings(ctx,draw,bound,wrong);CHECK(wrong==2);
+    Put(ctx,0xBC8,0x3000ull);Put(ctx,0xE98,0xBBB0ull);CheckBindings(ctx,draw,bound,wrong);CHECK(wrong==3);
+    const std::vector<unsigned> used={0x1F68,0x1F70,0xBC8,0xE98,0x1F78,0xBD0,0xEA8};
+    const auto hash=[&]{return bound.Extra(kHashSeed,ctx,used);};
+    const auto original=hash();
+    Put(ctx,0xE98,0xAAA0ull);Put(ctx,0x1F80,0x1234ull);CHECK(hash()==original);
+    for(unsigned at:{0x1F78u,0xBD0u,0xEA8u}) {
+        Put(ctx,at,1ull);CHECK(hash()!=original);Put(ctx,at,0ull);
+    }
+    m.Command(mat::kSampler,4,0,15,2);
+    CHECK(KeyOf(kBase,m.holder,1,draw.material,&bound)==KeyResult::range);
+}
 }  // namespace
 int main() {
+    Shadows();
     MaterialKey a,b;
     Material one(0xAAA0),two(0xBBB0);
     CHECK(one.Key(a)==KeyResult::ok);CHECK(two.Key(b)==KeyResult::ok);
@@ -80,6 +105,7 @@ int main() {
     CHECK(a.exact==b.exact && a.loose==b.loose);          // another object's buffer, the same values
     Put(two.constants,12,99.f);
     CHECK(two.Key(b)==KeyResult::ok);CHECK(a.exact!=b.exact);CHECK(a.loose==b.loose);
+    CHECK(a.noPointers!=b.noPointers);
     Put(two.constants,12,3.f);Put(two.view,16,std::uint64_t{0x2222});
     CHECK(two.Key(b)==KeyResult::ok);CHECK(a.exact!=b.exact && a.loose!=b.loose);
     Put(two.view,16,std::uint64_t{0x2000});
@@ -91,6 +117,7 @@ int main() {
     Material three(0xAAA0),four(0xBBB0);
     three.Command(mat::kConstant,0,1,0,1);four.Command(mat::kConstant,0,1,0,1);
     CHECK(three.Key(a)==KeyResult::ok && four.Key(b)==KeyResult::ok && a.exact!=b.exact && a.loose!=b.loose);
+    CHECK(a.noPointers==b.noPointers);
     Put(four.constantBuffer,0,std::uint64_t{0xAAA0});
     CHECK(four.Key(b)==KeyResult::ok && a.exact==b.exact);
     // a mesh: two objects' own mesh records of one shape merge, another index buffer does not
@@ -111,6 +138,13 @@ int main() {
     CHECK(x.holder==five.holder && x.layout==reinterpret_cast<const void*>(0x4000));
     CHECK(ReadMesh(kBase,left,0,false,y,why)==MeshResult::ok);
     CHECK(ReadMesh(kBase,left,2,false,y,why)==MeshResult::absent);CHECK(ReadMesh(kBase,left,1,true,y,why)==MeshResult::absent);
+    Put(shape,0x40,std::int64_t{1});Put(streams,0xB0,layout);
+    Bindings bindings;
+    MeshDraw firstLate,secondLate;
+    CHECK(ReadMesh(kBase,left,1,true,firstLate,why,&bindings)==MeshResult::ok && bindings.count==4);
+    CHECK(ReadMesh(kBase,right,2,true,secondLate,why)==MeshResult::ok && firstLate.exact==secondLate.exact &&
+          firstLate.noPointers==secondLate.noPointers);
+    Put(shape,0x40,std::int64_t{-1});
     CHECK(ReadMesh(kBase,left,3,false,y,why)==MeshResult::absent);Put(flags,0x21,std::uint8_t{1});
     CHECK(ReadMesh(kBase,left,3,false,y,why)==MeshResult::ok);
     Put(streams,0x48,std::uint64_t{0x6001});
