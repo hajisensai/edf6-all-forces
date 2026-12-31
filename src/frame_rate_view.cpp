@@ -47,6 +47,7 @@
 #include "picture_modes.h"
 #include "picture_poses.h"
 #include "picture_camera.h"
+#include "picture_rounds.h"
 #include "distant_pose.h"
 #include "sim_lod.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
@@ -369,6 +370,7 @@ void* FrameEndHook(void* a,void* b,void* c,void* d) {
     distant::End();
     if(on)ProbeLocalBody();
 #endif
+    picture::RestoreRounds(); // even if a toggle has already withdrawn this frame
     poseDue=false;
     if(on) {
         picture::FinishCameras(); // release the borrowed camera view before the pose reader closes it
@@ -403,6 +405,7 @@ void PoseFrame() noexcept {
 // then the poses when due.
 void ProjectStart() noexcept {
     if(picture::Now().camera)picture::DrawCameras(alphaNow);
+    if(picture::Now().rounds)picture::DrawRounds(poseDue ? alphaNow:1.f);
     if(picture::Now().poses) {
         // The original recording already populated all current poses.
         // A missing snapshot therefore leaves the exact current frame.

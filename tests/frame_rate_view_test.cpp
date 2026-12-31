@@ -42,7 +42,15 @@ bool owned=false;
 int draws=0,restored=0;
 float fraction=0;
 camera::Frame display;
-bool cameraBeforePose=false;
+bool cameraBeforePose=false,roundCamera=false,roundHeld=false,retiredBeforeCamera=false;
+float roundPhase=-1.f;
+void DrawRounds(float alpha) noexcept {
+    roundCamera=display.drawn && !owned;roundPhase=alpha;roundHeld=true;
+}
+void RestoreRounds() noexcept {
+    if(roundHeld)retiredBeforeCamera=display.drawn;
+    roundHeld=false;
+}
 void DrawCameras(float phase) noexcept {
     display.Draw(2);
     cameraBeforePose=!owned && display.alpha==phase;
@@ -667,7 +675,7 @@ void CameraWindow() {
     Check(picture::CameraSteps(cam,pair) && !picture::CameraSteps(cam2,pair),"only stepped cameras have a pair");
     std::memcpy(cam2,cam,sizeof cam);
     framerateview::BeginFrame(0,.25f);
-    picture::active.poses=picture::active.camera=true;
+    picture::active.rounds=picture::active.poses=picture::active.camera=true;
     picture::display.Open(2,.25f);
     Check(picture::display.Bind(cam,&pair,cam2,false,&pair),"camera window attached");
     Record();
@@ -680,6 +688,8 @@ void CameraWindow() {
           Near(World(cam2),Pose(.1f,1,0,.5f).m),"no live camera blend or pending restore");
     Fence();
     Check(!FrameRateDrawnEye(cam,eye) && Same(World(cam),b.m,64),"fence retires the private image");
+    Check(picture::roundCamera && picture::roundPhase==.25f && picture::retiredBeforeCamera && !picture::roundHeld,
+          "rounds project after camera, before poses and retire before the camera");
     picture::active={};
 }
 void SnapshotWindow() {

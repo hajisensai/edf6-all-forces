@@ -1021,6 +1021,16 @@ plugin_net::Channel BarrageNetChannel() noexcept {
     return c;
 }
 
+BarrageDrawState BarrageDrawObserver() noexcept {
+    return {reinterpret_cast<const void*>(&ProbeRocketDraw),nextRocketDraw,{
+        {kDrawLightCall,kLightDraw,reinterpret_cast<const void*>(&HidePointLight)},
+        {kDrawSmokeCall,kStripDraw,reinterpret_cast<const void*>(&HideSmokeStrip)},
+        {kDrawFlameCall,kStripDraw,reinterpret_cast<const void*>(&HideFlameStrip)},
+        {kDrawSpriteCall,kSpriteDraw,reinterpret_cast<const void*>(&HideHeadSprite)},
+        {kStripSubmitCall,kStripSubmit,reinterpret_cast<const void*>(&ProbeSubmit)}
+    }};
+}
+
 bool InstallBarrages() noexcept {
     __try {
         if(!Matches(kUpdate,kUpdateSig,sizeof(kUpdateSig)) || !Matches(kCoreStepCall,kCoreStepSig,sizeof(kCoreStepSig)) ||

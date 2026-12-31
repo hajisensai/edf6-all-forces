@@ -3,6 +3,7 @@
 #include "picture_record.h"
 #include "picture_poses.h"
 #include "picture_camera.h"
+#include "picture_rounds.h"
 #include "snapshot_feed.h"
 #include "frame_rate.h"
 #include "config.h"
@@ -82,6 +83,8 @@ bool Install() noexcept {
     if(!ready.poses)Log("PICTURE poses unavailable: no step or recording observer");
     ready.camera=ready.poses && InstallCameras();
     if(ready.poses && !ready.camera)Log("PICTURE camera unavailable: marker or environment binding");
+    ready.rounds=ready.camera && InstallRounds();
+    if(ready.camera && !ready.rounds)Log("PICTURE rounds unavailable: receiver or input ownership");
     installed=true;
     Log("PICTURE installed capable=%03X",ready.Bits());
     return true;
@@ -104,6 +107,7 @@ void Latch() noexcept {
     if(!installed){ReportMissing(requested,off,c);return;}
     auto next=c.enabled && c.frameRateCap ? snapshot::feed::Resolve(requested,ready,c.snapshotProbe!=0) : off;
     if(next.Bits()==selected.Bits()){ReportMissing(requested,selected,c);return;}
+    if(selected.rounds && !next.rounds)ResetRounds();
     if(selected.camera && !next.camera)ResetCameras();
     if(selected.poses && !next.poses)ResetPoses();
     if(selected.record && !next.record)DropShadow();
@@ -122,5 +126,5 @@ void NoteSteps(std::uint32_t n) noexcept {if(Installed())windows.Complete(n);}
 std::uint64_t WindowStep() noexcept {return windows.Step();}
 std::uint32_t Epoch() noexcept {return windows.Epoch();}
 void RunWindow() noexcept {if(!windows.Run())Refuse("invalid recording window");}
-void ResetWindow() noexcept {windows.Reset();skipped=false;last={};ResetCameras();ResetPoses();}
+void ResetWindow() noexcept {windows.Reset();skipped=false;last={};ResetRounds();ResetCameras();ResetPoses();}
 } // namespace crew::picture
