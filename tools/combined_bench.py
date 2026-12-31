@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 from pathlib import Path
+from statistics import mean
+import threading
 import time
 
 import _paths  # noqa: F401
@@ -24,6 +26,7 @@ import make_land_battleship
 import gamedir
 import perfrun
 import perf_report
+import render_stacks
 import rootcpk
 import steel_tide
 import steel_airfield
@@ -109,16 +112,42 @@ def record_load(out, run):
     machine.update(memory_context(out))
 
 
+def _cpu_spans(windows):
+    """A paused sample's cpu covers the longest raw file, including the busy tail."""
+    if 'spans' in windows:
+        return windows['spans']
+    return [windows['cpu']] if 'cpu' in windows else []
+
+
+def _relative_spans(run):
+    windows = run['windows']
+    start = windows['cpu'][0]
+    return [(lo-start, hi-start) for lo, hi in _cpu_spans(windows)]
+
+
+def _period(spans, previous, end):
+    """Index of the single clean span containing this entire log period."""
+    if previous is not None and previous < end:
+        for index, (lo, hi) in enumerate(spans):
+            if lo <= previous and end <= hi:
+                return index
+    return None
+
+
+def _hud_inside(run, spans, previous, end):
+    if 'spans' in run['windows']:
+        return _period(spans, previous, end) is not None
+    return 0 <= end <= spans[0][1]
+
+
 def summarize(out):
     """Only complete five-second periods in the CPU sample, not menu/loading or stack collection."""
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    begin, end = run['windows']['cpu']
-    def seconds(stamp):
-        lt = time.localtime(stamp)
-        return lt.tm_hour*3600+lt.tm_min*60+lt.tm_sec+stamp%1
-    base = seconds(begin)
+    begin = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    base = run.get('start_tod', perfrun.tod(begin))
     period = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] PERF90 frames=(\d+) late=(\d+) p50=([\d.]+) p95=([\d.]+) p99=([\d.]+) max=([\d.]+)')
     previous = None
     rows = []
@@ -129,7 +158,7 @@ def summarize(out):
                 continue
             hh, mm, ss, count, late, p50, p95, p99, worst = map(float, m.groups())
             elapsed = (hh*3600+mm*60+ss-base+43200)%86400-43200
-            if previous is not None and 0 <= previous < elapsed <= end-begin:
+            if _period(spans, previous, elapsed) is not None:
                 dt = elapsed-previous
                 rows.append(dict(end_s=round(elapsed+begin-run['deployed'], 2), seconds=round(dt, 3),
                                  frames=int(count), fps=round(count/dt, 2), late=int(late), p50=p50,
@@ -188,7 +217,9 @@ def summarize170(out):
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    start, end = run['windows']['cpu']
+    start = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    previous_hud = None
     local = time.localtime(start)
     # Logs use the capture machine's local clock. Analysis may run in a different time zone.
     base = run.get('start_tod', local.tm_hour*3600 + local.tm_min*60 + local.tm_sec + start%1)
@@ -205,12 +236,13 @@ def summarize170(out):
                 if sample := hud.match(raw):
                     h, minute, seconds, *values = map(float, sample.groups())
                     elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-                    if 0 <= elapsed <= end-start:
+                    if _hud_inside(run, spans, previous_hud, elapsed):
                         scopes.append((elapsed+start-run['deployed'], values))
+                    previous_hud = elapsed
                 continue
             h, minute, seconds, count, late, ms, stepped, missed, step_ms, catchup, worst = map(float, m.groups())
             elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-            if previous is not None and 0 <= previous < elapsed <= end-start and count and ms:
+            if _period(spans, previous, elapsed) is not None and count and ms:
                 if not (0 <= missed <= stepped <= count and 0 <= late-missed <= count-stepped
                         and catchup <= stepped and 0 <= step_ms <= ms):
                     raise ValueError(f'inconsistent frame counters at {elapsed}')
@@ -378,7 +410,9 @@ def summarize160(out):
     run = json.loads((out/'run.json').read_text(encoding='utf8'))
     if 'cpu' not in run.get('windows', {}):
         return None
-    start, end = run['windows']['cpu']
+    start = run['windows']['cpu'][0]
+    spans = _relative_spans(run)
+    previous_hud = None
     local = time.localtime(start)
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
     rows, scopes, surfaces, msaa, issues = [], [], [], [], []
@@ -386,6 +420,8 @@ def summarize160(out):
     primer_actors, primer_samples = set(), {}
     surface_trial = bool(run.get('measure_surface'))
     previous = row = None
+    covered = [0.0] * len(spans)
+    last_period = [None] * len(spans)
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
             if not (m := _STAMP.match(raw)):
@@ -409,12 +445,15 @@ def summarize160(out):
                 if not (matched := _FRAME160.fullmatch(body)):
                     raise ValueError('malformed PERF160 row')
                 row = None
-                if previous is not None and 0 <= previous < elapsed <= end-start:
+                index = _period(spans, previous, elapsed)
+                if index is not None:
                     row = _budget160(matched, rel)
+                    covered[index] += row['ms'] / 1000
                     if not 4.75 <= elapsed-previous <= 5.25:
                         issues.append(f'period {row["period"]}: unexpected report interval')
-                    if rows and row['period'] != rows[-1]['period']+1:
+                    if last_period[index] is not None and row['period'] != last_period[index]+1:
                         issues.append('missing or duplicate interval')
+                    last_period[index] = row['period']
                     rows.append(row)
                 previous = elapsed
             elif match := _RESOLVED.fullmatch(body):
@@ -427,8 +466,9 @@ def summarize160(out):
                 else:
                     issues.append('invalid MSAA measurement: ' + body[:150])
             elif sample := _PHASES.fullmatch(body):
-                if 0 <= elapsed <= end-start:
+                if _hud_inside(run, spans, previous_hud, elapsed):
                     scopes.append((rel, list(map(float, sample.groups()))))
+                previous_hud = elapsed
             elif row is not None and body.startswith('PERF '):
                 _evidence(row, body)
     if not rows:
@@ -449,7 +489,7 @@ def summarize160(out):
         issues.append('run, exit or restoration failed')
     if not surfaces or len(set(surfaces)) != 1:
         issues.append('missing or inconsistent swap chain')
-    if result['seconds'] < end-start-10.5:
+    if any(seconds < hi-lo-10.5 for seconds, (lo, hi) in zip(covered, spans)):
         issues.append('incomplete sample coverage')
     if not result.get('present') or result['present']['dropped'] or not result['present']['paired']:
         issues.append('missing or dropped Present measurements')
@@ -653,13 +693,54 @@ def parse_step(text):
     return seconds, settings
 
 
+def plan_steps(args, marks):
+    marks['planned_steps'] = len(args.step)
+    marks['steps'] = [dict(ini=settings, target_s=seconds, stack_target_s=args.step_stacks, complete=False)
+                      for seconds, settings in args.step]
+
+
+def _clean_seconds(spans):
+    # The sampler reports integer microseconds. Subtracting epoch floats can put an
+    # exact 80% window just below the threshold.
+    return sum(round(hi*1_000_000) - round(lo*1_000_000) for lo, hi in spans) / 1_000_000
+
+
+def _step_problem(step):
+    if step.get('error') or step.get('ended'):
+        return step.get('error') or step['ended']
+    spans = _cpu_spans(step.get('windows', {}))
+    target = step.get('target_s')
+    if not target or not spans or _clean_seconds(spans) < target * 4 / 5:
+        return 'insufficient clean CPU time'
+    if step.get('stack_target_s'):
+        stack = step['windows'].get('stacks')
+        if not stack or stack[0] < spans[-1][1] or stack[1] <= stack[0]:
+            return 'missing or overlapping stack window'
+    return None
+
+
+def steps_complete(marks):
+    steps = marks.get('steps', [])
+    return bool(steps and len(steps) == marks.get('planned_steps') and marks.get('worker_done')
+                and marks.get('drive_rc') == 0 and not marks.get('unrestored')
+                and not marks.get('error') and not marks.get('ended')
+                and all(s.get('complete') and not _step_problem(s) for s in steps))
+
+
+def _finish_steps(marks, worker):
+    worker_done = worker is not None and not worker.is_alive()
+    if not worker_done:
+        marks = json.loads(json.dumps(marks))
+        marks.setdefault('error', 'sampling worker did not finish before driver exit')
+    marks['worker_done'] = worker_done
+    return marks
+
+
 def run_steps(args, out, game, log, gate, effective, marks, busy):
     """The ini hot reloaded once a step inside the same battle, each step sampled on its own."""
-    marks['steps'] = []
-    for i, (seconds, settings) in enumerate(args.step):
-        step = dict(ini=settings)
-        marks['steps'].append(step)
-        if not busy.wait():
+    for i, step in enumerate(marks['steps']):
+        seconds, settings = step['target_s'], step['ini']
+        if not busy.wait() or not gate.started or not gate.started.alive():
             raise RuntimeError(busy.over or 'the game is gone')
         mark = perfrun.log_mark(log)
         with gate.writing():
@@ -668,45 +749,168 @@ def run_steps(args, out, game, log, gate, effective, marks, busy):
             raise RuntimeError(why)
         folder = out / f'step-{i + 1:02d}'
         folder.mkdir()
-        perfrun.sample(str(folder), STEP_WARM, seconds, 0, 3, step, args.presentmon, busy=busy)
-        if step.get('error') or 'windows' not in step:
-            raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
-        # The budgets of the whole battle: from the first step's sample to the last one's.
-        marks['windows'] = {'cpu': [marks['steps'][0]['windows']['cpu'][0], step['windows']['cpu'][1]]}
+        perfrun.sample(str(folder), STEP_WARM, seconds, step['stack_target_s'], 3, step, args.presentmon,
+                       started=gate.started, busy=busy)
+        spans = _cpu_spans(step.get('windows', {}))
+        step['clean_s'] = _clean_seconds(spans)
+        if spans:
+            # cpu anchors start_tod only. Never enclose gaps, warm-up or stack walks.
+            windows = marks.setdefault('windows', {'cpu': spans[0], 'spans': []})
+            windows['spans'].extend(spans)
+        if why := _step_problem(step):
+            raise RuntimeError(f'step {i + 1}: {why}')
+        step['complete'] = True
+
+
+_STEP_COLUMNS = {
+    'frames': 'frames', 'frame_ms': 'frame ms', 'views_wall_ms': 'views wall ms',
+    'submits': 'submits a view', 'requests': 'requested a view',
+    'views_cpu_ms': 'views CPU ms', 'before': 'before', 'fence': 'fence',
+    'visible_view_0': 'visible view 0', 'pass0': 'pass0', 'pass1': 'pass1',
+    'query_reads': 'query reads', 'query_wait_ms': 'query wait ms',
+    'gpu_process_ms': 'gpu process ms', 'occl_hidden': 'occl hidden',
+}
+_STEP_PATTERNS = {
+    'limit': re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/([\d.]+)?'),
+    'flush': re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)'),
+    'visible': re.compile(r'\] PERF VISIBLE .*?view 0 ([\d.]+)'),
+    'passes': re.compile(r'\] PERF RENDER .*?submits a frame by pass ([\d.]+) ([\d.]+)'),
+    'queries': re.compile(r'\] PERF GPU a frame: occlusion query reads ([\d.]+) \([^)]*\), [\d.]+ ms \(waiting ([\d.]+)'),
+    'gpu': re.compile(r'\] PERF GPU CHECK .*?\bprocess=([\d.]+|\?)'),
+    'occl': re.compile(r'\bOCCL .*?\btested=(\d+).*?\bhidden=(\d+)'),
+}
+
+
+def _step_rows(log):
+    stamp = re.compile(r'\[(\d+):(\d+):([\d.]+)\]')
+    for line in log.splitlines():
+        t = stamp.match(line)
+        if not t:
+            continue
+        for kind, pattern in _STEP_PATTERNS.items():
+            if m := pattern.search(line):
+                number = int if kind == 'flush' else float
+                values = tuple(number(v) if v not in (None, '?') else None for v in m.groups())
+                if kind == 'limit':
+                    fields = dict(re.findall(r'\b(before|fence)=([\d.]+)', line))
+                    values += tuple(float(fields[k]) if k in fields else None for k in ('before', 'fence'))
+                yield int(t[1])*3600 + int(t[2])*60 + float(t[3]), kind, values
+                break
+
+
+def _weighted(rows, weight, value):
+    samples = [(r[weight], r[value]) for r in rows if r[value] is not None]
+    total = sum(w for w, v in samples)
+    return sum(w*v for w, v in samples)/total if total else None
+
+
+def _average(values):
+    return mean(values) if values else None
+
+
+def _table_row(*cells):
+    def display(cell):
+        if isinstance(cell, float):
+            return str(round(cell, 4))
+        return '' if cell is None else str(cell)
+    return '| ' + ' | '.join(map(display, cells)) + ' |'
+
+
+def _paired_table(steps):
+    settings = [tuple(s['ini']) for s in steps]
+    if not steps or len(steps) % 2 or settings != settings[::-1] or any('windows' not in s for s in steps):
+        return []
+    half = len(steps) // 2
+    lines = ['', '## Paired steps (delta = setting minus first setting)', '',
+             '| ini | metric | first half | second half | mean | delta first | delta second | delta mean | verdict |',
+             '|---|---|---:|---:|---:|---:|---:|---:|---|']
+    pairs = {}
+    for i, ini in enumerate(settings[:half]):
+        pairs.setdefault(ini, []).append((steps[i], steps[-1-i]))
+    for key, label in _STEP_COLUMNS.items():
+        by_ini = {}
+        for ini, matches in pairs.items():
+            values = []
+            for side in zip(*matches):
+                samples = [s[key] for s in side]
+                values.append(_average(samples) if None not in samples else None)
+            values.append(_average(values) if None not in values else None)
+            by_ini[ini] = values
+        baseline = by_ini[settings[0]]
+        for ini, values in by_ini.items():
+            delta = [v-b if v is not None and b is not None else None for v, b in zip(values, baseline)]
+            unclear = None not in delta and (delta[0] < 0 < delta[1] or delta[1] < 0 < delta[0])
+            lines.append(_table_row(' '.join(ini), label, *values, *delta, 'unclear' if unclear else ''))
+    return lines
 
 
 def steps_table(out, marks):
-    """Whole five-second PERF LIMIT / FLUSH rows inside each step: the views' wall time and the frame, milliseconds."""
-    limit = re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/')
-    flush = re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)')
-    stamp = re.compile(r'\[(\d+):(\d+):([\d.]+)\]')
-    rows = []
-    for line in (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace').splitlines():
-        a, b, t = limit.search(line), flush.search(line), stamp.match(line)
-        if t and (a or b):
-            rows.append((int(t[1])*3600 + int(t[2])*60 + float(t[3]), a, b))
-    lines = ['| step | ini | frames | frame ms | views wall ms | submits a view | requested a view |', '|---|---|---:|---:|---:|---:|---:|']
-    for i, step in enumerate(marks.get('steps', []), 1):
+    """Use whole reporting periods inside each clean CPU window."""
+    rows = list(_step_rows((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')))
+    steps = marks.get('steps', [])
+    reported = list(steps)
+    lines = [_table_row('step', 'ini', *_STEP_COLUMNS.values()), '|---|---|' + '---:|'*len(_STEP_COLUMNS)]
+    for i, step in enumerate(steps, 1):
         if 'windows' not in step:
             continue
-        begin, end = step['windows']['cpu']
-        inside = [r for r in rows if 5.1 <= (r[0] - perfrun.tod(begin)) % 86400 <= end - begin]
-        lim = [tuple(map(float, r[1].groups())) for r in inside if r[1]]
-        flu = [tuple(map(int, r[2].groups())) for r in inside if r[2]]
-        n, seen, views = sum(v[0] for v in lim), sum(v[2] for v in lim), sum(v[0] for v in flu)
+        spans = _relative_spans(step)
+        base = perfrun.tod(step['windows']['cpu'][0])
+        inside = {kind: [] for kind in _STEP_PATTERNS}
+        previous_gpu = None
+        for timestamp, kind, values in rows:
+            elapsed = (timestamp-base+43200) % 86400 - 43200
+            # GPU CHECK has an independent clock. Even an unavailable result starts the next period.
+            if kind == 'gpu':
+                previous, previous_gpu = previous_gpu, elapsed
+                if values[0] is None:
+                    continue
+            else:
+                previous = elapsed - 5.1
+            if _period(spans, previous, elapsed) is not None:
+                inside[kind].append(values)
+        lim, flu = inside['limit'], inside['flush']
+        n = sum(v[0] for v in lim)
         step['frames'] = int(n)
-        step['frame_ms'] = round(sum(v[0]*v[1] for v in lim)/n, 4) if n else None
-        step['views_wall_ms'] = round(sum(v[2]*v[3] for v in lim)/seen, 4) if seen else None
-        step['submits'] = round(sum(v[2] for v in flu)/views, 2) if views else None
-        step['requests'] = round(sum(v[1] for v in flu)/views, 2) if views else None
-        lines.append(f'| {i} | {" ".join(step["ini"])} | {step["frames"]} | {step["frame_ms"]} | {step["views_wall_ms"]} | '
-                     f'{step["submits"]} | {step["requests"]} |')
+        step['frame_ms'] = _weighted(lim, 0, 1)
+        step['views_wall_ms'] = _weighted(lim, 2, 3)
+        views = sum(v[0] for v in flu)
+        step['submits'] = sum(v[2] for v in flu)/views if views else None
+        step['requests'] = sum(v[1] for v in flu)/views if views else None
+        step['views_cpu_ms'] = _weighted(lim, 2, 4)
+        step['before'] = _weighted(lim, 0, 5)
+        step['fence'] = _weighted(lim, 0, 6)
+        step['visible_view_0'] = _average([v[0] for v in inside['visible']])
+        step['pass0'] = _average([v[0] for v in inside['passes']])
+        step['pass1'] = _average([v[1] for v in inside['passes']])
+        step['query_reads'] = _average([v[0] for v in inside['queries']])
+        step['query_wait_ms'] = _average([v[1] for v in inside['queries']])
+        step['gpu_process_ms'] = _average([v[0] for v in inside['gpu']])
+        step['occl_hidden'] = _average([hidden/tested for tested, hidden in inside['occl'] if tested])
+        # Keep the frame count in run.json while distinguishing missing rows from measured zeroes.
+        if not lim:
+            reported[i-1] = dict(step, frames=None)
+        cells = []
+        for key in _STEP_COLUMNS:
+            value = reported[i-1][key]
+            cells.append(round(value, 2) if key in ('submits', 'requests') and value is not None else value)
+        lines.append(_table_row(i, ' '.join(step['ini']), *cells))
+    marks['complete'] = steps_complete(marks)
+    if marks['complete']:
+        lines.extend(_paired_table(reported))
+    else:
+        lines[:0] = ['# 未完成', '']
+        marks.setdefault('error', 'incomplete step capture')
+    for i, step in enumerate(steps, 1):
+        path = out / f'step-{i:02d}' / 'stacks.txt'
+        if path.is_file() and (marks.get('worker_done') or step.get('complete')):
+            lines.extend(['', f'## Step {i} render stacks ({" ".join(step["ini"])})', ''])
+            lines.extend(render_stacks.group_table(render_stacks.read_files([path])))
     text = '\n'.join(lines) + '\n'
     (out/'steps.md').write_text(text, encoding='utf8')
     print(text)
 
 
-def main():
+def _parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--expect-surface', type=parse_surface,
@@ -718,6 +922,8 @@ def main():
     parser.add_argument('--warm', type=int, default=25)
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
+    parser.add_argument('--step-stacks', type=int, choices=(0, *range(3, 11)), metavar='S',
+                        help='sample stacks after each --step CPU window (0 or 3-10 seconds, default 0)')
     parser.add_argument('--busy-wait', type=float, default=busy_gate.BUSY_WAIT, metavar='S',
                         help='the most the sampling may pause for a machine too busy to measure on (tools/busy_gate.py)')
     parser.add_argument('--ini', action='append', default=[])
@@ -741,13 +947,26 @@ def main():
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.step_stacks is not None and not args.step:
+        parser.error('--step-stacks requires --step')
+    args.step_stacks = args.step_stacks or 0
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.step:
-        args.seconds = sum(seconds for seconds, _ in args.step)
+        args.seconds = sum(seconds + args.step_stacks for seconds, _ in args.step)
         if args.stacks or args.pve:
             parser.error('--step takes neither --stacks nor --pve')
+    return parser, args
+
+
+def _exit_status(status, marks):
+    return int(bool(status or marks.get('error') or marks.get('drive_rc', 1) or marks.get('unrestored')
+                    or 'windows' not in marks or ('planned_steps' in marks and not steps_complete(marks))))
+
+
+def main():
+    parser, args = _parse_args(None)
     if args.report or args.compare_msaa or args.compare_terrain:
         if args.expect_surface or args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
@@ -787,7 +1006,7 @@ def main():
     # Mounting moves Mods-AllForces to Mods. A comparison requested by
     # installed DLL path must still use exactly the originally selected bytes.
     symbols = perfrun.keep_symbols(str(crew), str(out))
-    if args.crew_build or args.stacks:
+    if args.crew_build or args.stacks or args.step_stacks:
         saved = out / 'symbols' / crew.name
         saved.parent.mkdir(exist_ok=True)
         if not symbols:
@@ -890,7 +1109,13 @@ def main():
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
                      plugins={dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)
                               if dest.lower().endswith('.dll')})
-        def measure():
+        if args.step:
+            plan_steps(args, marks)
+        worker = None
+
+        def measure(marks=marks):
+            nonlocal worker
+            worker = threading.current_thread()
             try:
                 perfrun.watch_busy(busy, game, gate)
                 reason = perfrun.wait_next(game, 0, 0, 120, 'range:8', 1, gate)
@@ -931,19 +1156,27 @@ def main():
                     time.sleep(args.warm)
                     run_steps(args, out, game, log, gate, effective, marks, busy)
                 else:
-                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
+                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon,
+                                   started=gate.started, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)
             except Exception as exc:
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
+        # Do not let the autopilot withdraw at 800 s during a long pause. AskCycle accepts up to 3600 s.
+        timeout = args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit)
+        stay = min(3600, max(800, timeout)) if args.step else 800
         try:
-            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit),
-                str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
+            marks['drive_rc'] = drive.run(game, 'range:8', 1, timeout,
+                str(out / 'autopilot.log'), place=tuple(place), extra=('running', f'cycle 1 {stay}'), during=measure, gate=gate,
                 ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
+            if args.step:
+                # A driver failure can leave its daemon running. Freeze the partial record and
+                # never wait indefinitely for, or kill, a sampler holding another thread.
+                marks = _finish_steps(marks, worker)
             busy.stop()
             perfrun.busy_ended(busy, [marks])
             marks['busy'] = busy.summary()
@@ -959,6 +1192,8 @@ def main():
                 marks['start_tod'] = lt.tm_hour*3600 + lt.tm_min*60 + lt.tm_sec + sample_start%1
                 marks['sample_offset_s'] = round(sample_start-marks['deployed'], 3)
             if args.step:
+                if busy.over:
+                    marks['ended'] = busy.over
                 steps_table(out, marks)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
@@ -967,7 +1202,7 @@ def main():
                     temp.unlink()
         print(marks)
         if marks['busy']['pauses'] or busy.over:
-            print(perfrun.paused_text(marks['busy']), 'The budgets below are of the longest stretch without a pause.')
+            print(perfrun.paused_text(marks['busy']), 'Budgets include whole periods inside clean spans only.')
         print('90 Hz:', summarize(out))
         print('170 Hz:', summarize170(out))
         status = 0 if args.burrow else report160(out)
@@ -975,7 +1210,7 @@ def main():
             timing = perf_report.presentmon_summary(str(out / 'presentmon.csv'))
             print('Display:', timing or marks.get('presentmon', 'no display samples'))
             (out/'display.json').write_text(json.dumps(timing, indent=2), encoding='utf-8')
-        return int(bool(status or marks.get('error') or marks['drive_rc'] or marks['unrestored'] or 'windows' not in marks))
+        return _exit_status(status, marks)
 
 
 if __name__ == '__main__':

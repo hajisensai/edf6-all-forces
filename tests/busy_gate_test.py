@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time as real_time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import busy_gate as bg
 import drive
@@ -40,6 +40,7 @@ class World:
         self.busy = bg.Busy(limit, gpu=gpu, clock=lambda: self.t, sleep=self.sleep)
         self.commands: list[float] = []   # when a mission was asked for
         self.gate = drive.Gate()
+        self.gate.started = Mock(pid=1)
 
     def sleep(self, seconds: float) -> None:
         end = self.t + seconds
@@ -73,7 +74,11 @@ class World:
                     raise subprocess.TimeoutExpired('rip_sampler', timeout)
                 with open(args[4], 'w', encoding='utf-8') as f:
                     f.write(f'C total {self.ran * 1000:.0f}\n')
-                return '', f'ran {self.ran * 1000:.0f} ms\nsamples 0\n'
+                end = int(world.time() * 1_000_000)
+                if self.left > 1e-9:
+                    self.returncode = 6
+                note = 'incomplete: stop requested\n' if self.returncode else ''
+                return '', f'ran {self.ran * 1000:.0f} ms\nsamples 0\nwindow_us {end-round(self.ran*1e6)} {end}\n' + note
 
             def wait(self, timeout=None):  # noqa: ANN001
                 return 0
@@ -226,7 +231,7 @@ def one_build() -> None:
     w = World(burst(40, 70))
     marks: dict = {}
     with tempfile.TemporaryDirectory() as d, w.around():
-        perfrun.sample(d, 30.0, 20, 0, 2, marks, busy=w.busy)
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
         files = sorted(os.listdir(d))
         with open(os.path.join(d, 'cpu.txt'), encoding='utf-8') as f:
             total = int(f.read().split()[-1])
@@ -238,6 +243,13 @@ def one_build() -> None:
     check(abs((b - a) * 1000 - total) < 300 and files == ['cpu.txt'], 'the files are those of the longest stretch, `sampled` what they cover')
     check(marks['windows']['cpu'] == marks['windows']['spans'][0] and marks['windows']['cpu'][1] < b - 2,
           '`cpu` ends where the load began, before it was known for one')
+    w = World(burst(47, 70))  # pause confirmed at 50, exactly as communicate returns normally
+    marks = {}
+    with tempfile.TemporaryDirectory() as d, w.around():
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
+    spans = [[a - zero, b - zero] for a, b in marks['windows'].get('spans', [])]
+    check(len(spans) == 2 and spans[0] == [30, 47] and spans[1][0] >= 70 and spans[1][1]-spans[1][0] == 3,
+          f'pause during final communicate: exclude the whole busy tail and complete the missing seconds ({spans})')
     w = World(burst(40, 70))
     marks = {}
     with tempfile.TemporaryDirectory() as d, w.around():
@@ -245,7 +257,7 @@ def one_build() -> None:
         for name in ('kept.txt', 'stop'):
             with open(os.path.join(d, 'span-1', name), 'w', encoding='utf-8') as f:
                 f.write(name)
-        perfrun.sample(d, 30.0, 22, 0, 2, marks, busy=w.busy)
+        perfrun.sample(d, 30.0, 22, 0, 2, marks, started=w.gate.started, busy=w.busy)
         left = sorted(os.listdir(d)), sorted(os.listdir(os.path.join(d, 'span-1')))
     a, b = (x - zero for x in marks['windows']['cpu'])
     check(a >= 70 and b - a >= 11.9 and 'sampled' not in marks['windows'],
@@ -254,7 +266,7 @@ def one_build() -> None:
     w = World(burst(5, 1e9), limit=60)
     marks = {}
     with tempfile.TemporaryDirectory() as d, w.around():
-        perfrun.sample(d, 30.0, 20, 0, 2, marks, busy=w.busy)
+        perfrun.sample(d, 30.0, 20, 0, 2, marks, started=w.gate.started, busy=w.busy)
     check('windows' not in marks and '--busy-wait' in marks['ended'] and 'error' not in marks and w.t < 95, 'nothing sampled by the limit: said, no error')
 
 
