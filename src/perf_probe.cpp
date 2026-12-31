@@ -30,6 +30,7 @@
 #include "object_update_mt.h"
 #include "scene_pool.h"
 #include "havok_mt.h"
+#include "team_wake.h"
 #include "bullet_expand_cull.h"
 #include "particle_throttle.h"
 #include "perf_hud.h"
@@ -1836,6 +1837,7 @@ void Report(unsigned frames) noexcept {
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);
     ReportScenePool(frames);
+    ReportTeamWake(frames);
     ReportBulletExpandCull(frames);
     ReportParticleThrottle(frames);
     for(auto& graphs:havokGraphs)graphs={};
