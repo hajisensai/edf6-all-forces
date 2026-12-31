@@ -1,5 +1,6 @@
 # 笔记本端的一次性准备（tools/remote_live.py kit 打进压缩包，由「双击我.cmd」提权后运行）。
-# 只做三件事：装 / 启动 OpenSSH 服务、放测试用公钥、放行防火墙（只限局域网和 Tailscale）；包里带 Tailscale 时顺便连上。
+# 只做三件事：装 / 启动 OpenSSH 服务（新装的只听本机 127.0.0.1，不对外开端口）、放测试用公钥、
+# 装一个开机自动连回测试方公网入口的隧道（remote_live_tunnel.ps1）。
 param([Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][string]$Sid, [switch]$Admin)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -27,11 +28,11 @@ try {
     $key = [IO.File]::ReadAllText((Join-Path $here 'key.pub')).Trim()
 
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Install-Msi (Join-Path $here 'openssh.msi') @('ADDLOCAL=Server')
+        Install-Msi (Join-Path $here 'openssh.msi') @('ADDLOCAL=Server,Client')
         Start-Service sshd    # 首次启动会生成 sshd_config 和主机密钥
         $conf = Join-Path $ssh 'sshd_config'
         $text = [IO.File]::ReadAllText($conf)
-        [IO.File]::WriteAllText($conf, "PasswordAuthentication no`r`n" + $text)   # 只许密钥登录；先出现的设置生效
+        [IO.File]::WriteAllText($conf, "ListenAddress 127.0.0.1`r`nPasswordAuthentication no`r`n" + $text)   # 先出现的设置生效
         Restart-Service sshd
     }
     Set-Service sshd -StartupType Automatic
@@ -47,26 +48,56 @@ try {
         Set-KeyFile (Join-Path $dir 'authorized_keys') $key @('S-1-5-18', 'S-1-5-32-544', $Sid)
     }
 
-    $from = @('LocalSubnet', '100.64.0.0/10')
-    Get-NetFirewallRule -DisplayName 'OpenSSH*' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Direction -eq 'Inbound' } | Set-NetFirewallRule -RemoteAddress $from
-    if (-not (Get-NetFirewallRule -Name 'EDF6RemoteTest' -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -Name 'EDF6RemoteTest' -DisplayName 'EDF6 remote test (SSH)' -Direction Inbound `
-            -Protocol TCP -LocalPort 22 -Action Allow -Profile Any -RemoteAddress $from | Out-Null
+    # 隧道的文件只有 SYSTEM 和管理员能碰：任务以 SYSTEM 运行，别人能改脚本就等于能提权。
+    $task = 'EDF6RemoteTunnel'
+    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    $dir = Join-Path $env:ProgramData 'EDF6RemoteTunnel'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    & icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null
+    & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE) { throw "设置 $dir 的权限失败" }
+    foreach ($f in 'tunnel.ps1', 'tunnel.json', 'tunnel.key', 'known_hosts') {
+        $to = Join-Path $dir $f
+        [IO.File]::WriteAllBytes($to, [IO.File]::ReadAllBytes((Join-Path $here $f)))
+        & icacls.exe $to /setowner '*S-1-5-32-544' | Out-Null
+        & icacls.exe $to /reset | Out-Null
+        if ($LASTEXITCODE) { throw "设置 $to 的权限失败" }
     }
 
-    $ts = Join-Path $here 'tailscale.msi'
-    if (Test-Path -LiteralPath $ts) {
-        $exe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-        if (-not (Test-Path $exe)) { Install-Msi $ts @('TS_NOLAUNCH=1') }
-        $auth = [IO.File]::ReadAllText((Join-Path $here 'tailscale.key')).Trim()
-        & $exe up --unattended=true "--auth-key=$auth"
-        if ($LASTEXITCODE) { throw "Tailscale 没连上，代码 $LASTEXITCODE" }
+    # 编号就是对面的端口。先试上次的，再从本机固定的起点往后找没被占的。
+    $ports = @(([IO.File]::ReadAllText((Join-Path $dir 'tunnel.json')) | ConvertFrom-Json).ports)
+    $guid = [guid](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
+    $first = [int]($guid.ToByteArray()[0]) % $ports.Count
+    $tries = @(0..($ports.Count - 1) | ForEach-Object { $ports[($first + $_) % $ports.Count] })
+    $saved = Join-Path $dir 'port.txt'
+    if (Test-Path $saved) { $tries = @([int][IO.File]::ReadAllText($saved)) + $tries; Start-Sleep -Seconds 5 }
+    $port = 0
+    foreach ($try in $tries) {
+        $log = Join-Path $dir 'first-try.log'
+        $p = & (Join-Path $dir 'tunnel.ps1') -Port $try -Log $log
+        $text = ''
+        for ($i = 0; $i -lt 60 -and -not $p.HasExited -and $text -notmatch 'remote forward success'; $i++) {
+            Start-Sleep -Milliseconds 500
+            $text = [string](Get-Content $log -Raw -ErrorAction SilentlyContinue)
+        }
+        if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        $text = [string](Get-Content $log -Raw)
+        if ($text -match 'remote forward success') { $port = $try; break }
+        if ($text -notmatch 'remote port forwarding failed') { throw "连不上测试方的入口：`n$text" }
     }
+    if (-not $port) { throw '测试方入口的编号都被占用了' }
+    [IO.File]::WriteAllText($saved, "$port")
+    Start-Sleep -Seconds 3    # 等对面放开刚才试连占的端口
 
-    $ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
-        $_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | ForEach-Object { $_.IPAddress }
-    $info = "用户名: $User`r`n地址: $($ips -join ', ')"
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$dir\tunnel.ps1`" -Port $port"
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $task -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings `
+        -User 'S-1-5-18' -RunLevel Highest -Force | Out-Null
+    Start-ScheduledTask -TaskName $task
+
+    $info = "用户名: $User`r`n编号: $port"
     try { Set-Clipboard $info } catch { }
     Write-Host "`n弄好了！把下面两行发给朋友（已经复制好，直接去微信里粘贴就行）：`n" -ForegroundColor Green
     Write-Host $info -ForegroundColor Yellow

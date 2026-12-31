@@ -2,25 +2,33 @@
 我这台电脑平时要用」).
 
   python tools/remote_live.py kit                 the zip its owner unpacks and double-clicks once (build/remote-live/)
-  python tools/remote_live.py connect NAME USER@ADDR   remember a laptop, put the portable Python there, check it
+  python tools/remote_live.py connect NAME USER@NUMBER   remember a laptop, put the portable Python there, check it
   python tools/remote_live.py check               what is missing on each (game, plugin, Steam, power)
   python tools/remote_live.py run [--on NAME] [--anyway] SCRIPT ARGS...    one test there, e.g.
       python tools/remote_live.py run tests/autopilot/drive.py run range 1 60 run.log --shots shots
       python tools/remote_live.py run tools/perfrun.py bench:2000 --flip "ObjectUpdateMT=0" --normal-priority
   python tools/remote_live.py fetch JOB           join a job again after a dropped connection, and get its results
 
-The owner's own Windows account, Steam and EDF6 are used. Their part is the kit alone: it installs OpenSSH, adds this
-machine's test key and opens the port to the local network and Tailscale. With TS_AUTHKEY set (a one-time key), `kit`
-also packs Tailscale and that key, for a laptop on another network.
+The owner's own Windows account, Steam and EDF6 are used. Their part is the kit alone: it installs OpenSSH (listening
+on the laptop's 127.0.0.1 only), adds this machine's test key, and a startup task that dials our public SSH entry and
+holds a reverse tunnel there (2026-12-31: 「你直接让他连我公网啊」). The window then shows the user name and a NUMBER
+(the tunnel's port at the entry) for `connect`; from here the laptop is reached through the entry (ProxyJump).
 
-run: the laptops are tried in the order they were connected until one is free (--on: that one alone). This worktree's Python folders and built DLLs (build them first) go into a new folder there, and the script runs
-in the logged-in desktop through tools/remote_live_agent.py; paths in ARGS are relative to that folder. For
+run: the laptops are tried in the order they were connected until one is free (--on: that one alone). This worktree's
+Python folders and built DLLs (build them first) go into a new folder there, and the script runs in the logged-in
+desktop through tools/remote_live_agent.py; paths in ARGS are relative to that folder. For
 `drive.py run` this build's plugins are placed for the run, unless ARGS place a VehicleCrew themselves. Whatever the
 run wrote comes back into build/remote-live/<job>/. It refuses while the owner uses the laptop, plays, or is on battery
 (--anyway: ask them first). The full mod must be installed there once with the normal installer.
 Performance: compare only runs of the same laptop (--flip in one launch), never with this machine's numbers.
 
-The laptops are kept in %APPDATA%/EDF6AllForces/remote-live.json, the key in ~/.ssh/edf6_remote_live.
+The laptops are kept in %APPDATA%/EDF6AllForces/remote-live.json, the key in ~/.ssh/edf6_remote_live. The entry
+is machine-specific too: remote-live-tunnel.json beside it,
+  {"host": "<public name>", "port": 22, "user": "<tunnel account>", "ports": [...], "jump": "root@<entry from here>",
+   "host_key": "ssh-ed25519 AAAA..."}
+with the tunnel key in ~/.ssh/edf6_remote_tunnel. That key goes to the owners, so its account at the entry must be able
+to do nothing but listen on 127.0.0.1:<ports> (sshd_config: Match User, AllowTcpForwarding remote, PermitListen,
+ForceCommand nologin, PermitTTY no).
 """
 from __future__ import annotations
 
@@ -43,12 +51,14 @@ import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'EDF6AllForces', 'remote-live.json')
 KEY = os.path.join(os.path.expanduser('~'), '.ssh', 'edf6_remote_live')
+TUNNEL = os.path.join(os.path.dirname(CONFIG), 'remote-live-tunnel.json')
+TUNNEL_KEY = os.path.join(os.path.dirname(KEY), 'edf6_remote_tunnel')
 OUT = os.path.join(ROOT, 'build', 'remote-live')
+LAPTOP = '127.0.0.1'         # at the entry
 REFUSED = 76                # remote_live_agent.py's: the laptop is in use
 BASE = 'EDF6RemoteTest'     # the folder in the owner's profile everything of ours is in
 OPENSSH = ('https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi',
            'ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9')
-TAILSCALE = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi'
 PYTHON = 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip'
 PACKAGES = ('pillow==11.0.0', 'numpy==2.4.4')
 SOURCES = ('pylib', 'tools', 'testrange', 'tests', 'autoturret/tools', 'data', 'i18n', 'edf5campaign', 'CMakeLists.txt',
@@ -103,31 +113,41 @@ def digest(path: str) -> str:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+def tunnel() -> dict:
+    try:
+        with open(TUNNEL, encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise SystemExit(f'remote_live: no {TUNNEL} (see this script\'s docstring)') from None
+
+
 def kit() -> int:
-    if not os.path.exists(KEY):
-        os.makedirs(os.path.dirname(KEY), exist_ok=True)
-        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'edf6-remote-test', '-f', KEY], check=True)
+    entry = tunnel()
+    for key, comment in ((KEY, 'edf6-remote-test'), (TUNNEL_KEY, 'edf6-remote-tunnel')):
+        if not os.path.exists(key):
+            os.makedirs(os.path.dirname(key), exist_ok=True)
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', comment, '-f', key], check=True)
     out = os.path.join(OUT, 'EDF6远程测试准备.zip')
     openssh = download(*OPENSSH)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('双击我.cmd', starter())
-        with open(os.path.join(ROOT, 'tools', 'remote_live_setup.ps1'), encoding='utf-8-sig') as f:
-            z.writestr('setup.ps1', f.read().encode('utf-8-sig'))    # Windows PowerShell reads UTF-8 only with a BOM
+        for name, script in (('setup.ps1', 'remote_live_setup.ps1'), ('tunnel.ps1', 'remote_live_tunnel.ps1')):
+            with open(os.path.join(ROOT, 'tools', script), encoding='utf-8-sig') as f:
+                z.writestr(name, f.read().encode('utf-8-sig'))    # Windows PowerShell reads UTF-8 only with a BOM
         z.write(KEY + '.pub', 'key.pub')
+        z.write(TUNNEL_KEY, 'tunnel.key')
+        z.writestr('tunnel.json', json.dumps({k: entry[k] for k in ('host', 'port', 'user', 'ports')}))
+        z.writestr('known_hosts', f'[{entry["host"]}]:{entry["port"]} {entry["host_key"]}\n')
         z.write(openssh, 'openssh.msi')
-        auth = os.environ.get('TS_AUTHKEY')
-        if auth:
-            z.write(download(TAILSCALE), 'tailscale.msi')
-            z.writestr('tailscale.key', auth)
     print(out)
-    print('with Tailscale: send it to the owner only, it holds your auth key' if auth else
-          'without Tailscale: works only on the same local network')
     return 0
 
 
 def options(cfg: dict) -> list[str]:
-    return ['-i', KEY, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
-            '-o', 'ServerAliveInterval=30', '-o', 'StrictHostKeyChecking=accept-new', '-o', f'User="{cfg["user"]}"']
+    """The laptop is its tunnel's port on the entry's loopback; known by its number, not by that address."""
+    return ['-i', KEY, '-J', tunnel()['jump'], '-o', f'Port={cfg["number"]}', '-o', f'HostKeyAlias=edf6-laptop-{cfg["number"]}',
+            '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
+            '-o', 'ServerAliveInterval=30', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'User=' + cfg['user'].replace(' ', '\\ ')]
 
 
 def config() -> dict:
@@ -147,11 +167,11 @@ def laptop(name: str) -> dict:
 
 
 def ssh(cfg: dict, command: str) -> int:
-    return subprocess.run(['ssh', *options(cfg), cfg['host'], command]).returncode
+    return subprocess.run(['ssh', *options(cfg), LAPTOP, command]).returncode
 
 
 def put(cfg: dict, path: str, dest: str) -> None:
-    subprocess.run(['scp', '-q', *options(cfg), path, f'{cfg["host"]}:{dest}'], check=True)
+    subprocess.run(['scp', '-q', *options(cfg), path, f'{LAPTOP}:{dest}'], check=True)
 
 
 def unpack(cfg: dict, archive: str, folder: str) -> None:
@@ -236,7 +256,7 @@ def fetch(cfg: dict, job: str) -> int:
     local = os.path.join(OUT, job)
     os.makedirs(local, exist_ok=True)
     archive = os.path.join(local, 'results.tar.gz')
-    got = subprocess.run(['scp', '-q', *options(cfg), f'{cfg["host"]}:{BASE}/jobs/{job}/results.tar.gz', archive])
+    got = subprocess.run(['scp', '-q', *options(cfg), f'{LAPTOP}:{BASE}/jobs/{job}/results.tar.gz', archive])
     if got.returncode:
         print('remote_live: no results came back')
         return rc or 1
@@ -249,7 +269,7 @@ def fetch(cfg: dict, job: str) -> int:
 
 def run(names: list[str], args: list[str], anyway: bool) -> int:
     if not names:
-        raise SystemExit('remote_live: no laptop yet: `kit`, then `connect NAME USER@ADDR`')
+        raise SystemExit('remote_live: no laptop yet: `kit`, then `connect NAME USER@NUMBER`')
     for name in names:
         cfg = laptop(name)
         if ssh(cfg, 'cmd /c "exit 0"'):
@@ -275,13 +295,13 @@ def rejoin(job: str) -> int:
 
 
 def connect(name: str, target: str) -> int:
-    user, _, host = target.rpartition('@')
-    if not user or not host:
-        raise SystemExit('remote_live: connect NAME USER@ADDR')
+    user, _, number = target.rpartition('@')
+    if not user or not number.isdigit() or int(number) not in tunnel()['ports']:
+        raise SystemExit('remote_live: connect NAME USER@NUMBER')
     archive, python = portable_python()
-    cfg = {'user': user, 'host': host, 'python': python}
+    cfg = {'user': user, 'number': int(number), 'python': python}
     if ssh(cfg, 'cmd /c "ver"'):
-        raise SystemExit(f'remote_live: cannot log in to {host}')
+        raise SystemExit(f'remote_live: cannot log in to laptop {number}')
     if ssh(cfg, f'cmd /c "if not exist {BASE}\\{python}\\python.exe exit 1"'):
         ssh(cfg, f'cmd /c "if exist {BASE}\\{python} rmdir /s /q {BASE}\\{python}"')    # an upload cut short
         unpack(cfg, archive, f'{BASE}/{python}')

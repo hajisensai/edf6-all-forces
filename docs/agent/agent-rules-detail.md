@@ -41,7 +41,7 @@
 - 测前备份、测后逐字节还原：`drive.py` / `run_test.py` / `perfrun.py` 已经逐文件做了（带清单，结束后自动放回）。不要整份复制 `Mods/`（约 10 GB）或游戏目录再逐个算 sha256，那样每次测试要写十几 GB，硬盘会卡死。
 - 游戏排队的细节见 README「实测排队」。
 - 笔记本实机测试（`tools/remote_live.py`，用机主自己的 Windows 账户、Steam 和 EDF6）：
-  - 接入一台：`kit` 打出准备包，机主解压后双击「双击我.cmd」、点「是」，把窗口里的用户名和地址发回来；`connect 名字 用户名@地址` 记下这台并检查缺什么。不在同一局域网时，先设环境变量 `TS_AUTHKEY`（Tailscale 一次性密钥）再打包。插件用正常安装包在那边装一次。
+  - 接入一台：`kit` 打出准备包，机主解压后双击「双击我.cmd」、点「是」，把窗口里的用户名和编号发回来；`connect 名字 用户名@编号` 记下这台并检查缺什么。笔记本开机自动连回我们的公网入口（反向隧道），那边不开端口；入口配置只在本机 `%APPDATA%\EDF6AllForces\remote-live-tunnel.json`，不进仓库。插件用正常安装包在那边装一次。
   - 跑：先在 worktree 编译，再 `run tests/autopilot/drive.py run range 1 60 run.log --shots shots`；输出路径写相对路径，结果回到 `build/remote-live/<job>/`。断线后用 `fetch <job>` 接回。
   - 机主 5 分钟内动过键鼠、在玩别的游戏、用电池或已有测试在跑时，这台会拒绝并换下一台；`--anyway` 要先问机主。
   - 性能只比同一台同一局（`--flip`），用 `--on 名字` 固定机器，不和别的机器比数字。
