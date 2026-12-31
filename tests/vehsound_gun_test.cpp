@@ -71,6 +71,49 @@ void Cool(unsigned char* w){
 }
 void Run(int n){for(int i=0;i<n;++i){Cool(weapon[0]);Cool(weapon[1]);Step();}}
 bool Held(const unsigned char* w){return edf::At<const void*>(w,crew::kFirePreset+crew::kCues)==nullptr;}
+void CheckKeys(){
+    for(int i=0;i<crew::kVehicles;++i)
+        Check(crew::keys[i]==crew::vehicles[i].ref.obj,"sound key matches the vehicle in its slot");
+}
+void SoundSlots(){
+    Reset(100.0f,0);
+    static unsigned char fleet[60][sizeof vehicle]{},controls[60][sizeof ctrl]{};
+    for(int i=0;i<60;++i){
+        std::memcpy(fleet[i],vehicle,sizeof vehicle);
+        edf::Put<void*>(fleet[i],crew::kSelfCtrl,controls[i]);
+        crew::VehicleSound(fleet[i]);
+    }
+    for(int i=0;i<60;++i)
+        Check(crew::EntryFor(fleet[i],false)==(i<48 ? &crew::vehicles[i] : nullptr),"only the first 48 vehicles get slots in order");
+    CheckKeys();
+
+    // Refresh the survivors right at the expiry boundary so only the missing ten age out.
+    ++frame;now+=crew::kStaleMs;
+    for(int i=10;i<60;++i)crew::VehicleSound(fleet[i]);
+    Check(crew::EntryFor(fleet[48],false)==nullptr,"a slot at the expiry boundary is still occupied");
+    ++frame;++now;
+    for(int i=10;i<48;++i)crew::VehicleSound(fleet[i]);
+    for(int i=0;i<10;++i)Check(!crew::vehicles[i].ref && !crew::keys[i],"the first ten expired slots lose their keys");
+    CheckKeys();
+    for(int i=48;i<60;++i)crew::VehicleSound(fleet[i]);
+    for(int i=10;i<48;++i)Check(crew::EntryFor(fleet[i],false)==&crew::vehicles[i],"a survivor keeps its slot");
+    for(int i=48;i<60;++i)
+        Check(crew::EntryFor(fleet[i],false)==(i<58 ? &crew::vehicles[i-48] : nullptr),"late arrivals take the ten vacated slots in order");
+    CheckKeys();
+
+    Reset(100.0f,0);Step();
+    edf::Put<void*>(vehicle,crew::kSelfCtrl,controls[0]);Step();
+    Check(crew::vehicles[0].ref.ctrl==ctrl && crew::vehicles[1].ref.Is(vehicle) &&
+          crew::EntryFor(vehicle,false)==&crew::vehicles[1],"a reused address with a different control block gets a new slot");
+    CheckKeys();
+    now+=crew::kStaleMs;++frame;crew::VehicleSound(vehicle);
+    Check(!crew::vehicles[0].ref && !crew::keys[0] && crew::EntryFor(vehicle,false)==&crew::vehicles[1],
+          "only the old identity expires at a reused address");
+    CheckKeys();
+    config.vehicleSound=false;Step();
+    Check(!crew::vehicles[1].ref && !crew::keys[1] && !crew::EntryFor(vehicle,false),"VehicleSound=0 releases the slot and key");
+    CheckKeys();
+}
 }  // namespace fixture
 
 unsigned char* crew::image=reinterpret_cast<unsigned char*>(0x180000000ull);   // never read: the vtable's slot compared
@@ -117,6 +160,7 @@ void Note(const char* event,int layers,float,const Heard&) noexcept{fixture::not
 int main(){
     using namespace fixture;
     namespace vmix=crew::vmix;namespace audio=crew::audio;
+    SoundSlots();
     primer=true;
     Reset(100.0f);Step();Fire(weapon[0]);Run(30);
     Check(crew::vehicles[0].guns==0 && !Held(weapon[0]) && Note("report_rail")==0,

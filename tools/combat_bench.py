@@ -565,8 +565,8 @@ def report(out):
     if cpu_ms is None or not run.get('machine'):
         missing.append('缺少 CPU 负载采样')
     else:
-        others = round(max(0, run['machine']['busy_cores'] - cpu_ms / (1000 * seconds)), 2)
-        if why := perfrun.contention(run, cpu_ms / (10 * seconds)):
+        others = round(max(0, run['machine']['busy_cores'] - cpu_ms / (1000 * perf_report.sampled_s(run))), 2)
+        if why := perfrun.contention(run, cpu_ms / (10 * perf_report.sampled_s(run))):
             missing.append(why)
     budget = combined_bench.summarize170(out)
     if not budget:

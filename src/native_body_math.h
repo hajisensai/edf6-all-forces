@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace crew {
-inline constexpr unsigned kNativeBodyMathSites=12;
+inline constexpr unsigned kNativeBodyMathSites=13;
 using BulletAddBodyFn=void(__fastcall*)(void*,std::uint32_t);
 unsigned InstallNativeBodyMath() noexcept;
 bool UmbraLatentQueriesActive() noexcept;

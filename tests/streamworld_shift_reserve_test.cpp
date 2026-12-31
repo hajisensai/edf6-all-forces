@@ -329,7 +329,9 @@ void InstalledGate() {
 
 void InstalledQueryGates() {
     namespace mt=crew::objmt;
-    CHECK(!mt::QueryGateSite(mt::kPoseFunction) && !mt::QueryGateSite(0x11A70B0));
+    CHECK(!mt::QueryGateSite(mt::kPoseFunction));
+    const auto* box=mt::QueryGateSite(0x11A70B0);
+    CHECK(box && box->site==0x11A70EE && box->size==6);
     U pending=0,alien=0;
     for(const auto function:mt::kQueryFunctions) {
         const auto* g=mt::QueryGateSite(function);

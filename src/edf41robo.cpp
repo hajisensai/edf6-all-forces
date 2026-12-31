@@ -2597,6 +2597,12 @@ bool ControlPvpHooks(const void* object,controlled_pvp::Hooks* out) noexcept {
 }
 }  // namespace
 
+int Edf41RoboBody(const void* object) noexcept {
+    std::lock_guard<std::mutex> hold(lock);
+    const auto found=robos.find(object);
+    return found==robos.end() ? -1 : found->second.body;
+}
+
 const EnemyControlAdapter& Edf41RoboControlAdapter() noexcept {
     static const EnemyControlAdapter adapter{"EDF4.1 Argo",&ControlMatch,&ControlAbilities,&ControlHash,&ControlBegin,&ControlApply,&ControlRestore,&ControlNetwork,&ControlPvpHooks};
     return adapter;

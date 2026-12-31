@@ -69,6 +69,8 @@
 #include "underground_recover_logic.h"
 #include "body506.h"
 #include "game_clock.h"
+#include "perf_body_player.h"
+#include "diagnostic_read.h"
 #include "edf/game_frame.h"
 #include "gravity.h"
 #include "gravity_net.h"
@@ -119,14 +121,17 @@ bool CheckPauseFlag() noexcept {
 }
 namespace {
 // The pause bits (the System asked Readable: only here, once a period).
-bool ReadPaused() noexcept {
+template<bool diagnostic>
+bool PauseBits() noexcept {
     if(!pauseOk)return false;
     __try {
         const unsigned char* const system=At<const unsigned char*>(image,kSystem);
-        if(!system || !Readable(system,kPauseCounts+4) || At<const void*>(system,0)!=image+kSystemVtable)return false;
+        if(!system || !(diagnostic ? DiagnosticReadable(system,kPauseCounts+4) : Readable(system,kPauseCounts+4)) ||
+           At<const void*>(system,0)!=image+kSystemVtable)return false;
         return (At<std::uint32_t>(system,kPauseWhy)&At<std::uint32_t>(system,kPauseCounts))!=0;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+bool ReadPaused() noexcept { return PauseBits<false>(); }
 stepobj::PerPeriod<bool> paused;
 }  // namespace
 // Once a frame (stepobj's period): a pause set within a frame is seen from the next one, as the game's own sub-step
@@ -135,6 +140,10 @@ bool GamePaused() noexcept { return stepobj::Once(paused,&ReadPaused); }
 // The game clock (game_clock.h): stopped while the game is paused, a gap longer than 250 ms (loading) one 16 ms frame.
 // It starts an hour in: 0 is "never" for the timestamps it fills (crashAt, missileAt, launchAt, ...).
 namespace { gameclock::Clock clock; }
+perfbodies::TimeFix perfbodies::TimeForCensus() noexcept {
+    // GamePaused would fill stepobj's shared per-period cache.
+    return {clock,GetTickCount64(),PauseBits<true>()};
+}
 ULONGLONG GameMs() noexcept { return gameclock::Read(clock,GetTickCount64(),GamePaused()); }
 // The native scene step (common/edf/game_frame.h, shared with EDF6AutoTurret): the System increments it once before the
 // scene's complete input/update traversal. Reading it on the game thread avoids guessing frame boundaries from vehicle order.
@@ -146,6 +155,7 @@ namespace { gameframe::Clock frameClock; bool frameClockOk=false; std::uint32_t 
 namespace { stepfresh::Traversals traversals; }
 ULONGLONG GameFrame() noexcept { return frameClock.logical; }
 ULONGLONG WallMs() noexcept { return GetTickCount64(); }
+std::uint32_t perfbodies::MissionForCensus() noexcept { return missionCount; }
 SceneStep SceneStepNow() noexcept {
     gameframe::Step s{};
     if(!frameClockOk || !gameframe::ReadStep(image,s))return {};

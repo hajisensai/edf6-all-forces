@@ -2,6 +2,7 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -200,7 +201,8 @@ class StepReport(unittest.TestCase):
         events = []
 
         def span(folder, pid, seconds, *_):
-            self.assertEqual((folder, pid, seconds), (str(self.root/'step-01'/'span-1'), 43, 22))
+            self.assertEqual((os.path.dirname(folder), pid, seconds), (str(self.root/'step-01'), 43, 22))
+            self.assertTrue(os.path.basename(folder).startswith('span-1-'))
             events.append('cpu')
             return dict(wall=[1, 23], clean=[1, 23], cut=False)
 
@@ -273,7 +275,6 @@ class StepReport(unittest.TestCase):
 
         def span(folder, *_):
             lo, hi, clean = next(samples)
-            Path(folder).mkdir()
             (Path(folder)/'cpu.txt').write_text(f'raw {lo}')
             if lo == 60:
                 busy.over = 'busy budget exhausted'

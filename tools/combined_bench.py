@@ -104,7 +104,7 @@ def record_load(out, run):
     try:
         total = perf_report.read_cpu(out/'cpu.txt').get('total')
         if total is not None:
-            game = total / (cpu[1] - cpu[0]) / 1000
+            game = total / perf_report.sampled_s(run) / 1000
             machine['game_cores'] = round(game, 2)
             machine['other_cores'] = round(machine['busy_cores'] - game, 2)
     except OSError:

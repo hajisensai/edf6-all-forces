@@ -107,12 +107,15 @@ public:
                 hi[axis].resize(count+4,-inf);
             }
         }
-        for(int axis=0;axis<3;++axis) {
-            lo[axis][count]=box.lo[axis];
-            hi[axis][count]=box.hi[axis];
-        }
+        Set(count,box);
         owners.push_back(owner);
         ++count;
+    }
+    void Set(std::size_t i,const Box& box) noexcept {
+        for(int axis=0;axis<3;++axis) {
+            lo[axis][i]=box.lo[axis];
+            hi[axis][i]=box.hi[axis];
+        }
     }
     std::size_t Size() const noexcept { return count; }
 
