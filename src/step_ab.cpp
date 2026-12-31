@@ -7,7 +7,8 @@ namespace crew::stepab {
 namespace {
 constexpr unsigned kRetrySteps=300;
 Note notes[4]{};
-unsigned mask=0,said=0;
+unsigned mask=0;
+std::uint64_t said=0;   // asked, installed and usable items of the last status lines
 std::uint32_t first=0;
 struct Segment {
     unsigned index,steps;
@@ -78,8 +79,10 @@ unsigned Usable(const Config& cfg) noexcept {
     unsigned usable=0;
     for(unsigned i=0;i<kItems;++i)
         if(asked&installed&(1u<<i) && (i==static_cast<unsigned>(Item::units) ? cfg.unitDecideMT : switches[i].On(cfg)))usable|=1u<<i;
-    if(said!=(asked|usable<<16)) {
-        said=asked|usable<<16;
+    static_assert(3*kItems<=64);
+    const auto told=std::uint64_t{asked}|std::uint64_t{asked&installed}<<kItems|std::uint64_t{usable}<<(2*kItems);
+    if(said!=told) {
+        said=told;
         for(unsigned i=0;i<kItems;++i)if(asked&(1u<<i))
             Log("STEPAB item %s: %s",kKinds[i].name,usable&(1u<<i) ? "in the rotation" :
                 installed&(1u<<i) ? "LEFT OUT, its own switch is off" : "LEFT OUT, not installed");
@@ -114,7 +117,8 @@ void Reset() noexcept {
     meter.framing=false;
     meter.thread.store(0,std::memory_order_relaxed);
     meter.held.store(0,std::memory_order_relaxed);
-    mask=said=0;
+    mask=0;
+    said=0;
     retrying=false;   // a new mission starts its step count again
     Finish(false);
 }
@@ -126,7 +130,7 @@ void Begin(std::uint32_t step,unsigned objects) noexcept {
     const unsigned next=Usable(cfg);
     if(mask!=next) {
         if(mask) {
-            const unsigned told=said;
+            const auto told=said;
             Reset();
             said=told;
         }
