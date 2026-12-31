@@ -86,6 +86,7 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
+#include "frame_seam.h"
 #include "render_device.h"
 #include "wind_runtime.h"
 #include "render_arrays.h"
@@ -389,6 +390,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kPerfProbe,"perf probe",kLoadOnly) \
     M(kSceneMeasure,"scene measure",kLoadOnly) \
     M(kPerfD0,"perf d0",kLoadOnly) \
+    M(kFrameSeam,"frame seam",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
     M(kFixedWing,"fixed wing",kLoadOnly) \
     M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
@@ -690,6 +692,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
     {IP::kLast,Id::kSnapshotProbe,&Install<&snapshot::InstallProbe>},   // SnapshotProbe is off by default.
     {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
+    {IP::kLast,Id::kFrameSeam,&Install<&InstallFrameSeam>},  // after the render wait; chain over voxel and scene measurement
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
     // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)

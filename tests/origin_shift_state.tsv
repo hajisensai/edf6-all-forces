@@ -610,6 +610,7 @@ src/qmark.cpp	Tracked	enemyAt	moved	qmark.cpp 的 originShift 钩子在找到敌
 src/qmark.h	QMarkView	at	frame	每步从 ownPoint / tracked / 收件箱重新发布的 HUD 快照；源头由钩子平移
 src/qmark_protocol.h	State	enemyAt	moved	收到后存进收件箱的那份由 qmark.cpp 钩子调 Link::MoveOrigin 平移；在途消息由 plugin_net 的原点标签管
 src/qmark_protocol.h	State	pointAt	moved	收到后存进收件箱的那份由 qmark.cpp 钩子调 Link::MoveOrigin 平移；在途消息由 plugin_net 的原点标签管
+src/render_landing.h	Look	box,world,obb	elsewhere	流式叶子暂存的局部盒、世界矩阵和遮挡盒，移原点时 MoveLeaves 与远景显隐按新原点重算，帧末再发布
 src/ride_motion.h	Suspension	last,lastUp,filteredUp,correction	moved	由 firstperson.cpp 的 seatMotion 跨帧持有，上一步位置 last 应由该文件的钩子平移；其余三项是方向和修正量
 src/room_preview_logic.h	Rgba	v	vector	颜色
 src/room_preview_logic.h	CameraShift	base	local	整备预览镜头的基准，菜单场景内

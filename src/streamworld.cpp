@@ -10,8 +10,8 @@
 //  - render: each leaf's world matrix L+0x100 (the draw's own), its model box L+0x10 / +0x20, the umbra box L+0xB0 by
 //    fieldshare's CopyChunk formula, placed by 0x11B30C0(L+0x30, box) once umbra has it (*(L+0x30+0x10) != 0, the test
 //    of 0x11B2870); the leaf's vertices drawn from a copy G of the chunk with a vertex buffer of its own (VbBuild
-//    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G, the old G freed kRetireFrames later (the render
-//    thread may hold it); the ground's index buffer is the chunk's own (the grid's triangles never change);
+//    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G in the frame seam after the render thread drains,
+//    the old G held kRetireFrames from that publication; the ground's index buffer is the chunk's own (the grid's triangles never change);
 //  - what covers it (streamworld_surface.h; docs/re/streamworld-re.md section 13): G's meshes are ours: the ground with a splat of
 //    the block's own, then its water, its roads and their paint, each with an index buffer of its own over G's vertices.
 // The pool's last surface::kFarTiles blocks are never planned: their leaves draw the ground past the others on coarse cells
@@ -23,6 +23,9 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
+#include "frame_pacing.h"
+#include "frame_seam.h"
+#include "render_landing.h"
 #include "world_altitude.h"
 #include "wind_ground_stream.h"
 #include "streamworld_packs.h"
@@ -153,6 +156,7 @@ constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kFirstInfo=0x18,kBody
                       kFieldRender=0x10D8;
 constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderLive=0x10,kChunkObb=0xB0,kChunkSelf=0xF8,
                       kChunkWorld=0x100,kChunkVb=0x140;
+static_assert(kChunkBox==0x10 && kChunkObb==0xB0 && kChunkWorld==0x100); // landing::Look
 // A chunk's meshes: a vector at +0x168 (its elements +0x170, their count +0x180) of kMeshSize each: the index buffer's wrapper,
 // the splat grid's cell size, cells a side and corner (model x, z), two flag bytes and the shader's index by the layers a cell
 // blends, the splat's and the layer lists' wrappers (0x10D8A0 makes them out of the FMB; docs/re/streamworld-re.md section 13).
@@ -234,6 +238,8 @@ struct Image {
     alignas(16) unsigned char chunk[kChunkSize];   // G: L's bytes and our vertex buffer once it is bound (Bind)
     alignas(16) unsigned char mesh[(1+surface::kMeshKinds)*kMeshSize];
     std::shared_ptr<Geometry> geometry;
+    landing::Link<Image> retirement;
+    bool bound=false;
     bool mixed=false;
     float cell=0;
     std::uint32_t cells=0;
@@ -254,11 +260,12 @@ struct Leaf {
     unsigned char* chunk=nullptr;
     unsigned char* parked=nullptr;  // original geometry, pinned by FieldRender
     float box0[8]={},world0[16]={},obb0[16]={};   // as the game made them (parked)
-    std::unique_ptr<Image> pub;                   // drawn through L+0xF8, null: L itself
+    landing::Look look;    // latest game-thread transform, including edits not drawn yet
+    std::unique_ptr<Image> pub; // current game image; a previous one may still be drawn
 };
 struct Block {
     unsigned char* fmex=nullptr;
-    bool resolved=false;
+    bool resolved=false,looksDue=false;
     unsigned char* body=nullptr;    // the game's Body
     std::uint32_t bodyId=0;
     const unsigned char* rootShape=nullptr; // owner shape; identity only, may be a compound
@@ -276,7 +283,6 @@ struct Block {
     unsigned publishes=0;           // Publish calls that took (Lay's first block counts one): 0 = its first is to come
     double pubAt=0;                 // NowMs() of the last one (the drop checks pick the newest)
 };
-struct Retired { std::unique_ptr<Image> image; ULONGLONG at; };
 
 enum class Phase : std::uint8_t { kOff,kWaiting,kLive,kRefused };
 
@@ -313,7 +319,9 @@ std::atomic<unsigned> spawnsPut{0};   // since the map loaded: what the scripts 
 double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kFleetPoolSlots]={};
 // These hold the game's render buffers: on the heap for good, so that the process's end runs no release into a gone renderer.
-std::vector<Retired>& retired=*new std::vector<Retired>;
+landing::Retirement<Image>& retired=*new landing::Retirement<Image>;
+std::atomic<bool> looksDue{false}; // only a hint, all leaf accesses under lock
+bool hasImages=false;              // game thread: have we published since the last drain?
 std::array<Block,sw::kFleetPoolSlots>& blocks=*new std::array<Block,sw::kFleetPoolSlots>;
 // GroundHit can run inside the streaming lock. Publish just the parked IDs for that path.
 constexpr std::uint32_t kNoParkedBody=0xFFFFFFFFu;
@@ -780,13 +788,60 @@ void Bind(Image& im,const Leaf& leaf) noexcept {
         put(m+kMeshCorner,corner);
     }
     put(g+kChunkMeshes,&im.mesh[0]);put(g+kChunkMeshCount,n);
+    im.bound=true;
 }
-void Retire(std::unique_ptr<Image>& im) noexcept { if(im)retired.push_back(Retired{std::move(im),GameFrame()}); }
-// L drawn from itself again; our G retired.
-void Unpublish(Leaf& l) noexcept {
-    if(!l.pub)return;
+// Do not capture a pointer to a Leaf for the frame callback. A loader can
+// destroy or replace its Fmex under lock before the game reaches the seam.
+void MarkLooks(Block& b) noexcept {
+    b.looksDue=true;
+    looksDue.store(true,std::memory_order_release);
+}
+void Retire(std::unique_ptr<Image>& im) noexcept {
+    if(!im)return;
+    retired.Hold(im);
+    looksDue.store(true,std::memory_order_release);
+}
+// Exceptional ownership transfer. The native destructor is about to
+// destroy L, possibly on a loader thread. Only detach its published pointer.
+// Even a parked pending leaf (pub null) might still display an older G.
+void UnpublishNow(Leaf& l) noexcept {
     InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.parked);
+    l.look.due=false;
     Retire(l.pub);
+}
+// Game thread after the queue drained. No simulation-side frame count
+// alone can prove the render thread has stopped reading a displaced G.
+void LandLooks() noexcept {
+    for(Block& b:blocks)if(b.looksDue) {
+        b.looksDue=false;
+        if(!b.resolved)continue;
+        for(Leaf& l:b.leaves)if(l.look.due) {
+            auto* draw=l.parked;
+            l.look.CopyTo(l.chunk);
+            if(l.look.visible && l.pub) {
+                if(!l.pub->bound)Bind(*l.pub,l);
+                else l.look.CopyTo(l.pub->chunk);
+                draw=l.pub->chunk;
+                hasImages=true;
+            }
+            InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),draw);
+            PlaceUmbra(l.chunk);
+            l.look.due=false;
+        }
+    }
+    retired.Landed(GameFrame());
+    looksDue.store(false,std::memory_order_release);
+}
+void SeamLand() noexcept {
+    if(!looksDue.load(std::memory_order_acquire))return;
+    AcquireSRWLockExclusive(&lock);
+    LandLooks();
+    ReleaseSRWLockExclusive(&lock);
+}
+void LandWithoutSeam() noexcept {
+    // An occupied seam still has the regular render fence. Drain only on
+    // a publication, outside lock: servicing window messages may re-enter.
+    if(!FrameSeamReady() && looksDue.load(std::memory_order_acquire) && WaitRenderFence())SeamLand();
 }
 
 // --- resolving the pool and the map's own ground ----------------------------------------------------------------------
@@ -852,6 +907,8 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
         l.chunk=c;l.parked=parked;
         std::memcpy(l.box0,c+kChunkBox,sizeof l.box0);std::memcpy(l.world0,c+kChunkWorld,sizeof l.world0);
         std::memcpy(l.obb0,c+kChunkObb,sizeof l.obb0);
+        l.look.Stage(l.box0,l.world0,l.obb0,false);
+        l.look.due=false;
         const float* w=l.world0;
         const bool upright=std::fabs(w[0]-1.0f)<1e-4f && std::fabs(w[5]-1.0f)<1e-4f && std::fabs(w[10]-1.0f)<1e-4f &&
                            std::fabs(w[1])+std::fabs(w[2])+std::fabs(w[4])+std::fabs(w[6])+std::fabs(w[8])+std::fabs(w[9])<1e-4f;
@@ -955,18 +1012,15 @@ bool Publish(int slot,Built& built) noexcept {
         editWork.samples+=region.Samples();
     }
     if(!same)reservefloor::Promote(build.key);
-    // Render: each leaf's matrix, boxes, umbra, then its geometry.
+    // Collision is already live. Publish only the final visual state at
+    // the frame boundary, even if a second step edits this block again.
     for(int k=0;k<sw::kLeaves;++k) {
         Leaf& l=b.leaves[k];
-        std::memcpy(l.chunk+kChunkBox,boxes[k],sizeof boxes[k]);
-        std::memcpy(l.chunk+kChunkWorld,worlds[k],sizeof worlds[k]);
-        std::memcpy(l.chunk+kChunkObb,obbs[k],sizeof obbs[k]);
-        PlaceUmbra(l.chunk);
-        Bind(*built.image[k],l);
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),built.image[k]->chunk);
+        l.look.Stage(boxes[k],worlds[k],obbs[k],true);
         Retire(l.pub);
         l.pub=std::move(built.image[k]);
     }
+    MarkLooks(b);
     if(!b.live || b.at!=build.key) {
         ++movedCount;
         // streamworld_props.cpp's merge point: the block's props follow it (queued; its tick takes them)
@@ -1003,21 +1057,13 @@ void Park(int slot) noexcept {
         if(attached)MoveBody(b.body,h,id,s->slots[static_cast<std::size_t>(slot)].park);
     }
     for(Leaf& l:b.leaves) {
-        std::memcpy(l.chunk+kChunkBox,l.box0,sizeof l.box0);
-        std::memcpy(l.chunk+kChunkWorld,l.world0,sizeof l.world0);
-        std::memcpy(l.chunk+kChunkObb,l.obb0,sizeof l.obb0);
-        PlaceUmbra(l.chunk);
-        Unpublish(l);
+        l.look.Stage(l.box0,l.world0,l.obb0,false);
+        Retire(l.pub);
     }
+    MarkLooks(b);
     if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);   // streamworld_props.cpp's merge point
     b.live=false;
     NoteParked(slot);
-}
-void FreeRetired(bool all) noexcept {
-    const ULONGLONG now=GameFrame();
-    retired.erase(std::remove_if(retired.begin(),retired.end(),[&](const Retired& r) {
-        return all || r.at+kRetireFrames<=now;
-    }),retired.end());
 }
 
 // --- the ground past the blocks -----------------------------------------------------------------------------------------
@@ -1034,24 +1080,15 @@ FarSlot farSlots[surface::kFarTiles];
 bool farCentred=false;
 double farX=0,farZ=0;                              // where the tiles were last asked for round
 constexpr double kFarDrift=0.75*surface::kFarSnap; // m the player may go from their centre: half a step and as much again to spare
-void PlaceLeaf(Leaf& l,const float* box,const float* world,const float* obb) noexcept {
-    std::memcpy(l.chunk+kChunkBox,box,sizeof l.box0);
-    std::memcpy(l.chunk+kChunkWorld,world,sizeof l.world0);
-    std::memcpy(l.chunk+kChunkObb,obb,sizeof l.obb0);
-    PlaceUmbra(l.chunk);
-}
 bool ShowFar(int n,int k,bool show) noexcept {
     FarSlot& f=farSlots[n];
-    Leaf& l=blocks[GroundSlots()+n].leaves[static_cast<std::size_t>(k)];
+    auto& b=blocks[GroundSlots()+n];
+    Leaf& l=b.leaves[static_cast<std::size_t>(k)];
     if(f.shown[k]==show || !l.pub)return false;
     f.shown[k]=show;
-    if(show) {
-        PlaceLeaf(l,f.box[k],f.world[k],f.obb[k]);
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.pub->chunk);
-    } else {
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.parked);
-        PlaceLeaf(l,l.box0,l.world0,l.obb0);
-    }
+    if(show)l.look.Stage(f.box[k],f.world[k],f.obb[k],true);
+    else l.look.Stage(l.box0,l.world0,l.obb0,false);
+    MarkLooks(b);
     return true;
 }
 bool PublishFar(int n,Built& built) noexcept {
@@ -1078,7 +1115,6 @@ bool PublishFar(int n,Built& built) noexcept {
     std::memcpy(f.box,box,sizeof box);std::memcpy(f.world,world,sizeof world);std::memcpy(f.obb,obb,sizeof obb);
     for(int k=0;k<sw::kLeaves;++k) {
         Leaf& l=b.leaves[static_cast<std::size_t>(k)];
-        Bind(*built.image[k],l);
         Retire(l.pub);
         l.pub=std::move(built.image[k]);
     }
@@ -1991,7 +2027,7 @@ void Status() noexcept {
     Log("STREAMWORLD status: phase %d, origin (%.2f, %.2f, %.2f), %zu edits, last frame %.3f ms, %zu jobs queued, %zu retired images, "
         "%u laid at once (%u before a physics step), %zu units' blocks, %zu holds, %u ticks over budget; shells past the window: %u taken, "
         "%u queued (%u refused, the queue full), %u dug, %zu due",
-        static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,queuedJobs,retired.size(),syncLays,stepLays,lastUnits,
+        static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,queuedJobs,retired.Size(),syncLays,stepLays,lastUnits,
         holds.size(),unmetTicks,farTaken,farQueued,farFull,farDug,farShells.Size());
     for(int s=0;s<poolCount;++s) {
         const Block& b=blocks[s];
@@ -3143,6 +3179,13 @@ void SayStart() noexcept {
         sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z),static_cast<int>(bodiesNow.size()),sunk,lowest,spawnsPut.load());
 }
 bool Lay() noexcept {
+    std::uint64_t fences=0;
+    // Scene teardown and retry need the independent drain even when
+    // normal publication has its end-of-frame callback.
+    if(!RenderFencesPassed(fences)) {
+        Refuse("unverified render fence for terrain release");
+        return false;
+    }
     const auto s=stream;
     if(!s)return false;
     unsigned char* const human=PlayerHuman();
@@ -3690,13 +3733,14 @@ void MoveLeaves(int slot,double wx,double wz) noexcept {
     Block& b=blocks[slot];
     for(Leaf& l:b.leaves) {
         float world[16],obb[16];
-        std::memcpy(world,l.chunk+kChunkWorld,sizeof world);
+        std::memcpy(world,l.look.world,sizeof world);
         world[12]=static_cast<float>(wx-origin.x);world[14]=static_cast<float>(wz-origin.z);
-        const float* const box=reinterpret_cast<const float*>(l.chunk+kChunkBox);
-        if(!sw::ObbOf(box,box+4,world,ObbW(),obb))continue;   // it was finite where it was; whole blocks do not change that
-        std::memcpy(l.chunk+kChunkWorld,world,sizeof world);
-        std::memcpy(l.chunk+kChunkObb,obb,sizeof obb);
-        PlaceUmbra(l.chunk);
+        const float* const box=l.look.box;
+        if(!sw::ObbOf(box,box+4,world,ObbW(),obb))continue;
+        std::memcpy(l.look.world,world,sizeof world);
+        std::memcpy(l.look.obb,obb,sizeof obb);
+        l.look.due=true;
+        MarkLooks(b);
     }
 }
 // The general world shift may keep fixed bodies inside its safety
@@ -3807,7 +3851,11 @@ void ShiftOrigin() noexcept {
         for(int k=0;k<sw::kLeaves;++k) {
             f.world[k][12]=static_cast<float>(f.at.x*sw::kBlock-origin.x);f.world[k][14]=static_cast<float>(f.at.z*sw::kBlock-origin.z);
             sw::ObbOf(f.box[k],f.box[k]+4,f.world[k],ObbW(),f.obb[k]);
-            if(f.shown[k])PlaceLeaf(blocks[GroundSlots()+n].leaves[static_cast<std::size_t>(k)],f.box[k],f.world[k],f.obb[k]);
+            if(f.shown[k]) {
+                auto& b=blocks[GroundSlots()+n];
+                b.leaves[static_cast<std::size_t>(k)].look.Stage(f.box[k],f.world[k],f.obb[k],true);
+                MarkLooks(b);
+            }
         }
     }
     plugin_net::SetOrigin({room.Key().run,to.epoch,static_cast<std::int32_t>(to.x/sw::kBlock),static_cast<std::int32_t>(to.z/sw::kBlock)});
@@ -4076,6 +4124,7 @@ void BeforeStep() noexcept {
         standing.clear();
     }
     ReleaseSRWLockExclusive(&lock);
+    LandWithoutSeam();
 }
 template<int I> void __fastcall StepHook(void* context,void* services,void* queue,float dt) {
     BeforeStep();
@@ -4823,7 +4872,7 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         Block& b=blocks[k];
         if(b.fmex!=fmex)continue;
         // its chunks go with it: drawn from themselves (our images retired), the block forgotten
-        if(b.resolved)for(Leaf& l:b.leaves)Unpublish(l);
+        if(b.resolved)for(Leaf& l:b.leaves)UnpublishNow(l);
         const std::uint32_t gen=b.gen+1;
         b=Block{};
         NoteParked(k);
@@ -5176,6 +5225,7 @@ bool InstallStreamWorld() noexcept {
         Log("HOOK stream world NOT installed: the renderer's thread ids (%#x %#x) are not the supported build's",kRenderThreadSays,kAsksGameThread);
         return false;
     }
+    if(!AddFrameSeam(&SeamLand))return false;
     threadwatch::renderer.store(image+kRenderDevice,std::memory_order_release);
     const HANDLE t=CreateThread(nullptr,0,&Worker,nullptr,0,nullptr);
     if(!t){Log("HOOK stream world NOT installed: no worker thread");return false;}
@@ -5192,6 +5242,7 @@ bool InstallStreamWorld() noexcept {
 #include "streamworld_island_probe.inc"
 
 void ResetStreamWorld() noexcept {
+    const bool idle=(!hasImages && !looksDue.load(std::memory_order_acquire)) || WaitRenderFence();
     AcquireSRWLockExclusive(&lock);
     islandprobe::Stop();
     SetWorldDatum(0.f);
@@ -5202,7 +5253,8 @@ void ResetStreamWorld() noexcept {
     NewProbe();
     playerRadius=kPlayerRadius;
     PutBackAll("mission start");
-    FreeRetired(true);
+    LandLooks();
+    if(idle){retired.FreeAll();hasImages=false;}
     entered.clear();
     for(int slot=0;slot<sw::kFleetPoolSlots;++slot) {
         Block& b=blocks[slot];
@@ -5243,6 +5295,7 @@ std::atomic<bool> aiStepAsked{false};
 float aiStepTo[3]{};   // requestLock
 
 void StreamWorldSceneOver() noexcept {
+    const bool idle=(!hasImages && !looksDue.load(std::memory_order_acquire)) || WaitRenderFence();
     if(aiStep.on)Log("AISTEP stop: the scene is over");
     aiStep.on=false;
     aiStepAsked.store(false,std::memory_order_release);
@@ -5254,6 +5307,8 @@ void StreamWorldSceneOver() noexcept {
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
     NewProbe();
     PutBackAll("scene over");
+    LandLooks();
+    if(idle){retired.FreeAll();hasImages=false;}
     SetWorldDatum(0.f);
     volley::flights.Clear();
     farShells.Clear();   // release the last attacker's weak refs while the scene is still present
@@ -5332,7 +5387,7 @@ void StreamWorldTick() noexcept {
     const bool roomReady=!plugin_net::Ready() || !roompack::TerrainDestructRefusal(OnlineHostOnly());
     AcquireSRWLockExclusive(&lock);
     flushed=false;
-    FreeRetired(false);
+    retired.Free(GameFrame(),kRetireFrames);
     if(stream && roomReady)room.RefreshData();
     if(phase==Phase::kWaiting)Lay();
     if(phase==Phase::kLive && shiftDue)ShiftOrigin();
@@ -5358,6 +5413,7 @@ void StreamWorldTick() noexcept {
         }
     }
     ReleaseSRWLockExclusive(&lock);
+    LandWithoutSeam();
     if(roundPair.fire)projectiletest::Fire();
     if(probe.rearHit)RearHitStep();
     if(probe.win) {
