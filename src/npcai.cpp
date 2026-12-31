@@ -92,6 +92,8 @@
 #include "crash_dump.h"
 #include "worker_pool.h"
 #include "unit_step.h"
+#include "unit_stats.h"
+#include "step_ab.h"
 #include "vehicle_target.h"
 #include "soldier_identity.h"
 #include <algorithm>
@@ -6221,6 +6223,7 @@ void RotateSeats(ULONGLONG frame) noexcept {
     seatStep=frame;
 }
 unsigned BeginSeats(const unitstep::StepArg&) noexcept {
+    if(!stepab::On(stepab::Item::seats))return 0;
     const auto frame=GameFrame();
     RotateSeats(frame);
     seatPoints=nullptr;
@@ -6281,10 +6284,13 @@ void SeatInputs(unitstep::AddInput add) noexcept {
 bool GuardSeat(unsigned i,bool arm) noexcept { return seatReplies[i].Guard(arm); }
 void InstallSeats() noexcept {
     if(!unitstep::Add({"seats",BeginSeats,PrepareItem,DiscardSeat,SeatInputs,GuardSeat}))Log("UNITSTEP seats off");
-    else Log("UNITSTEP seats installed");
+    else {
+        stepab::Ready(stepab::Item::seats,&Config::unitDecideMT);
+        Log("UNITSTEP seats installed");
+    }
 }
 bool TakeSeatPick(unsigned char* v,unsigned seat,GunnerPick& p) noexcept {
-    if(!unitstep::Split())return false;
+    if(!unitstep::Split() || !stepab::On(stepab::Item::seats))return false;
     const int i=seatIndex.Find(v,ObjRef::Of(v).ctrl,seat);
     if(i<0)return false;
     const auto& reply=seatReplies[static_cast<std::size_t>(i)].value;
@@ -6300,7 +6306,6 @@ bool TakeSeatPick(unsigned char* v,unsigned seat,GunnerPick& p) noexcept {
 } // namespace
 
 void NpcGunnersInput(unsigned char* v) noexcept {
-    unitstep::Timed t(unitstep::Part::guns);
     PurgeStaleWrites();
     ReleaseDriverPayload(v,false); // never erase this frame's still-valid stock driver aim
     ReleaseGunnerInputs(v);
@@ -6355,7 +6360,8 @@ void NpcGunnersInput(unsigned char* v) noexcept {
             }
             if(!reused) {
                 const bool used=TakeSeatPick(v,i,p);
-                unitstep::Count(unitstep::Part::guns,used);
+                if(used && unitstats::active)++unitstats::execution.used;
+                if(stepab::Measuring()){++unitstep::adoption.seats;unitstep::adoption.used+=used;}
                 if(!used)NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
                 slot.vehicle=ObjRef::Of(v);
                 slot.seat=i;

@@ -90,7 +90,20 @@ def sound(path):
     for untimed in (fixture(['sound'], 14, saves={'sound': 2}), [row.replace('frames=360', 'frames=0') for row in rows]):
         check("frames' work was not timed" in run(path, untimed, 3, 'sound=0.1'))
     check(report.built('sound', '[VehicleCrew]\nSoundAsync=1\n') and not report.built('sound', '; SoundAsync=1\n'))
-    check(report.built('crowdPose') and not report.built('wheels'))
+    check(report.built('crowdPose') and not report.built('enlist'))
+
+
+def units(path):
+    items = ['wheels', 'seats', 'units']
+    check(all(report.built(item) and report.ITEMS[item] == 'UnitDecideMT' for item in items))
+    rows = [r.rstrip() + ' units seats=10 used=7 casts=20 castused=16\n'
+            for r in fixture(items, 14, saves=dict.fromkeys(items, 1))]
+    stops = [item + '=0.5' for item in items]
+    text = run(path, rows, 0, *stops)
+    check(text.count('70.000%') == 2 and text.count('80.000%') == 2)
+    check(text.count('停止线 0.5: 过') == 3)
+    for fault in ('UNITSTEP FAULT audit torn=1 overrun=0', 'UNITSTEP TORN'):
+        check(run(path, rows + [fault], 2, *stops).count('停止线 0.5: 不明确') == 3)
 
 
 def lost(path):
@@ -135,6 +148,7 @@ def main():
         path = Path(directory) / 'vehiclecrew.log'
         several(path)
         sound(path)
+        units(path)
         lost(path)
         rows = fixture(['crowdPose'], 14, saves={'crowdPose': 1})
         run(path, [rows[0].replace('faults=0', 'faults=1'), *rows[1:]], 2, 'crowdPose=0.8')

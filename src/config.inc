@@ -594,7 +594,6 @@
     float npcGoalLeash=120.0f;      // ...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
     bool unitDecideMT=true;
-    int unitStepRotate=0;
     int unitStats=0;
     int unitStepAudit=0;
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/re/npc-backpack-re.md)
@@ -1284,7 +1283,6 @@
     n.npcGoalLeash=ReadFloat(L"NpcGoalLeash",n.npcGoalLeash);
     n.npcAiStagger=ReadBool(L"NpcAiStagger",n.npcAiStagger);
     n.unitDecideMT=ReadBool(L"UnitDecideMT",n.unitDecideMT);
-    n.unitStepRotate=ReadInt(L"UnitStepRotate",static_cast<DWORD>(n.unitStepRotate));
     n.unitStats=ReadInt(L"UnitStats",static_cast<DWORD>(n.unitStats));
     n.unitStepAudit=ReadInt(L"UnitStepAudit",static_cast<DWORD>(n.unitStepAudit));
     n.npcBackpack=ReadBool(L"NpcBackpack",n.npcBackpack);
@@ -1472,7 +1470,7 @@
     n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
     n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
     n.havokWorkers=static_cast<int>(FixInt("HavokWorkers",n.havokWorkers,0,31));
-    n.stepAb=static_cast<int>(FixInt("StepAb",n.stepAb,0,1023));
+    n.stepAb=static_cast<int>(FixInt("StepAb",n.stepAb,0,2047));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
     n.targetGridCell=static_cast<int>(FixInt("TargetGridCell",n.targetGridCell,4,64));
     n.particleSoftCap=static_cast<int>(FixInt("ParticleSoftCap",n.particleSoftCap,0,20000));
@@ -1719,7 +1717,6 @@
     Fix("NpcFlankDeg",n.npcFlankDeg,10.0f,80.0f);
     n.npcParallelThink=static_cast<int>(FixInt("NpcParallelThink",n.npcParallelThink,0,1));
     Fix("NpcGoalLeash",n.npcGoalLeash,0.0f,1000.0f);
-    n.unitStepRotate=static_cast<int>(FixInt("UnitStepRotate",n.unitStepRotate,0,60));
     n.unitStats=static_cast<int>(FixInt("UnitStats",n.unitStats,0,60));
     n.unitStepAudit=static_cast<int>(FixInt("UnitStepAudit",n.unitStepAudit,0,1));
     Fix("NpcEngageShare",n.npcEngageShare,0.2f,1.0f);

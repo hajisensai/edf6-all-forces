@@ -1,4 +1,6 @@
 #include "unit_step_logic.h"
+#include "unit_stats.h"
+#include "step_ab_logic.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -62,15 +64,16 @@ int main() {
         CHECK(RowsFor(items,workers)==(n<2 ? 0u : n));
     }
     const std::uint32_t base=0xffffff00u;
-    constexpr bool expected[]={false,true,true,false,false,true,true,false};
+    using crew::unitstats::Mode;
+    using crew::unitstats::ModeOf;
+    CHECK(ModeOf(true,false)==Mode::wheels && ModeOf(false,true)==Mode::seats);
+    CHECK(ModeOf(false,false)==Mode::stock && ModeOf(true,true)==Mode::split);
     for(unsigned i=0;i<4800;++i) {
         const std::uint32_t step=base+i;
-        auto s=SideOf(step-base,0);
-        CHECK(s.split && s.counted && s.segment==0);
-        s=SideOf(step-base,10);
-        CHECK(s.segment==i/600 && s.split==expected[i/600] && s.counted==(i%600>=60));
+        const auto s=crew::stepab::TurnOf(step-base,crew::stepab::kUnits);
+        CHECK(s.segment==i/600 && s.counted==(i%600>=420));
+        CHECK(s.on==(i/600%2 ? static_cast<int>(crew::stepab::Item::units) : -1));
     }
-    CHECK(SideOf(3600,61).split);
     for(unsigned n:{1u,4u,8u}){Dispatch(n,false,0);Dispatch(n,true,0);}
     Dispatch(8,false,3);Dispatch(4,false,65);
     std::printf("unit_step %u checks\n",checks);

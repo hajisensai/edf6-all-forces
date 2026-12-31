@@ -213,10 +213,49 @@ void Switches() {
     Reset();
 }
 
+void Units() {
+    settings.stepAb=kUnits;
+    settings.unitDecideMT=true;
+    Ready(Item::wheels,&Config::unitDecideMT);
+    Begin(0,100);
+    CHECK(!mask && Said(lines.back(),"units: LEFT OUT, not installed"));
+    Ready(Item::seats,&Config::unitDecideMT);
+    settings.unitDecideMT=false;
+    Begin(1,100);
+    CHECK(!mask && Said(lines.back(),"units: LEFT OUT, its own switch is off"));
+    settings.unitDecideMT=true;
+    for(unsigned i=0;i<2400;++i) {
+        Step(i+2);
+        const bool on=(i/600)%2!=0;
+        CHECK(mask==kUnits && On(Item::wheels)==on && On(Item::seats)==on);
+    }
+    CHECK(Said(lines.back(),"on=off steps=180"));
+    Step(2402);
+    CHECK(Said(lines.back(),"on=units steps=180"));
+    settings.stepAb=kUnits|kUnitParts;
+    // The initial off settles units. The other two off stretches settle the individual turns.
+    Step(2500);
+    CHECK(!On(Item::wheels) && !On(Item::seats));
+    Step(3100);
+    CHECK(On(Item::wheels) && !On(Item::seats));
+    Step(3580);
+    CHECK(!On(Item::wheels) && On(Item::seats));
+    Step(4060);
+    CHECK(On(Item::wheels) && On(Item::seats));
+    Unready(Item::seats);
+    Step(4061);
+    CHECK(mask==Bit(Item::wheels) && Said(lines.back(),"units: LEFT OUT, not installed"));
+    Unready(Item::wheels);
+    Step(4062);
+    CHECK(!mask && !Measuring());
+    Reset();
+}
+
 int Run() {
     CHECK(TurnOf(12345,0).on==-1 && !TurnOf(12345,0).counted);
     Rotation({Item::crowdPose});
     Rotation({Item::bulletBlocks});
+    Rotation({Item::wheels,Item::seats,Item::units});
     Rotation({Item::crowdPose,Item::teamWake,Item::bulletBlocks,Item::commitFold});
     Rotation({Item::crowdPose,Item::enlist,Item::ball,Item::distant,Item::teamWake,Item::bulletBlocks,Item::commitFold,
               Item::wheels,Item::seats,Item::sound});
@@ -228,6 +267,7 @@ int Run() {
     Steps();
     Frames();
     Switches();
+    Units();
     std::printf("step_ab: %u assertions\n",checks);
     return 0;
 }

@@ -73,10 +73,11 @@ void Finish(bool publish) noexcept {
 // The asked items that are installed and switched on. The others would be measured against themselves.
 unsigned Usable(const Config& cfg) noexcept {
     const auto asked=static_cast<unsigned>(cfg.stepAb);
-    const unsigned installed=ready.load(std::memory_order_acquire);
+    unsigned installed=ready.load(std::memory_order_acquire);
+    if((installed&kUnitParts)==kUnitParts)installed|=kUnits;
     unsigned usable=0;
     for(unsigned i=0;i<kItems;++i)
-        if(asked&installed&(1u<<i) && switches[i].On(cfg))usable|=1u<<i;
+        if(asked&installed&(1u<<i) && (i==static_cast<unsigned>(Item::units) ? cfg.unitDecideMT : switches[i].On(cfg)))usable|=1u<<i;
     if(said!=(asked|usable<<16)) {
         said=asked|usable<<16;
         for(unsigned i=0;i<kItems;++i)if(asked&(1u<<i))
@@ -93,7 +94,8 @@ void Rotate(std::uint32_t step) noexcept {
     }
     segment.index=turn.segment;
     segment.on=turn.on;
-    meter.held.store(turn.on<0 ? mask : mask&~(1u<<turn.on),std::memory_order_relaxed);
+    const unsigned running=turn.on<0 ? 0 : Expand(1u<<turn.on);
+    meter.held.store(Expand(mask)&~running,std::memory_order_relaxed);
     if(!turn.counted)return;
     std::fill_n(meter.windows,kWindows,Cost{});
     meter.waitMs=0;

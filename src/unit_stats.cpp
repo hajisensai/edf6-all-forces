@@ -25,21 +25,14 @@ using Byte=unsigned char;
 Table table{};
 unsigned live[kCapacity]{},liveCount=0;
 struct Window {
-    unsigned segment,phase,length,steps,units,enemyUnits,lines,lost;
-    bool split;
+    unsigned segment,length,steps,units,enemyUnits,lines,lost;
+    Mode mode;
     Totals friendly,enemy;
     Deaths deaths;
-    long long ticks;
 };
 Window w{};
 Clock clock{};
 unsigned alive[static_cast<unsigned>(Kind::count)]{},cursor[30]{};
-double tickMs=0;
-long long Tick() noexcept {
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return t.QuadPart;
-}
 void Moved(const float* off) noexcept {
     if(active)for(auto& r:table.rows)if(r.object)AddOffset(r.from,off);
 }
@@ -140,13 +133,14 @@ void Measure() noexcept {
 void Print(unsigned elapsed) noexcept {
     const auto& f=w.friendly;
     const auto& e=w.enemy;
-    const char* tag=w.length && w.phase+1==kWarm ? "UNITWARM" : "UNITSTATS";
+    constexpr const char* names[]={"stock","wheels","seats","split"};
+    const char* tag=w.length && w.steps==kWarm ? "UNITWARM" : "UNITSTATS";
     Log("PERF %s t=%u side=%s hitsF=%u hitsE=%u dmgF=%.0f dmgE=%.0f unitsec=%.0f below=%u stuck=%u "
         "seg=%u phase=%u length=%u steps=%u unitsF=%u unitsE=%u killsF=%u killsE=%u teamkill=%u other=%u "
-        "lost=%u ms=%.4f dispatched=%u used=%u castused=%u faults=%u disabled=%u",
-        tag,elapsed/60,w.split ? "split" : "stock",f.hits,e.hits,f.damage,e.damage,w.units/60.0,f.below,f.stuck,
-        w.segment,w.phase+1,w.length,w.steps,w.units,w.enemyUnits,w.deaths.friendly,w.deaths.enemy,
-        w.deaths.teamkill,w.deaths.other,w.lost+table.lost,w.ticks*tickMs/w.steps,
+        "lost=%u dispatched=%u used=%u castused=%u faults=%u disabled=%u",
+        tag,elapsed/60,names[static_cast<unsigned>(w.mode)],f.hits,e.hits,f.damage,e.damage,w.units/60.0,f.below,f.stuck,
+        w.segment,w.steps,w.length,w.steps,w.units,w.enemyUnits,w.deaths.friendly,w.deaths.enemy,
+        w.deaths.teamkill,w.deaths.other,w.lost+table.lost,
         execution.dispatched,execution.used,execution.castused,execution.faults,unsigned(execution.disabled));
 }
 } // namespace
@@ -157,50 +151,41 @@ void Reset() noexcept {
     std::memset(&table,0,sizeof table);
     std::memset(cursor,0,sizeof cursor);
 }
-void Step(std::uint32_t now,unsigned segment,bool split,unsigned phase,unsigned length) noexcept {
-    const auto start=Tick();
-    if(!active) {
-        LARGE_INTEGER hz;
-        QueryPerformanceFrequency(&hz);
-        tickMs=1000.0/static_cast<double>(hz.QuadPart);
-        active=true;
-    }
+void Step(std::uint32_t now,Mode mode,unsigned length) noexcept {
+    active=true;
     const unsigned elapsed=clock.elapsed;
+    const bool gap=now-clock.native!=1;
     if(!clock.Advance(now))return;
-    const bool changed=w.steps && (segment!=w.segment || split!=w.split || length!=w.length || phase!=w.phase+1);
-    if(w.steps && (elapsed%kReport==0 || changed || (w.length && w.phase+1==kWarm)))Print(elapsed);
+    // Start a fresh warm-up at each real switch, including after a late StepAb calibration.
+    const bool changed=w.steps && (w.steps==length || mode!=w.mode || length!=w.length || gap);
+    if(w.steps && (elapsed%kReport==0 || changed || (w.length && w.steps==kWarm)))Print(elapsed);
     if(w.steps && elapsed%kReport==0)
         Log("PERF UNITALIVE t=%u soldier=%u humanoid=%u ground=%u air=%u enemy=%u",
             elapsed/60,alive[0],alive[1],alive[2],alive[3],alive[4]);
-    if(changed){w={};execution={};table.lost=0;}
-    w.segment=segment;w.split=split;w.phase=phase;w.length=length;w.lines=0;
+    if(changed) {
+        const unsigned next=w.segment+1;
+        w={};w.segment=next;execution={};table.lost=0;
+    }
+    w.mode=mode;w.length=length;w.lines=0;
     if(elapsed%30==0)Gather();
     Measure();
     ++w.steps;
-    w.ticks+=Tick()-start;
 }
 Kind BeforeHit(const Byte* o) noexcept {
-    const auto start=Tick();
-    const auto classify=[&]() noexcept {
-        if(const auto* r=table.Get(o,ObjRef::Of(o).ctrl,clock.elapsed,false))return r->kind;
-        if(!stepobj::Reads(o,kTeam+4))return Kind::count;
-        const auto* relation=edf::Relations(image,player.at ? player.team : kTeamFriend);
-        const auto team=At<std::int32_t>(o,kTeam);
-        if(!relation || team<0 || team>=enemypoints::kMaxTeam)return Kind::count;
-        if(relation[team]==1)return Classify(o,false); // 0x5E11D0 walks friendly teams only.
-        const Byte* head=nullptr;
-        std::uint64_t nodes=0;
-        if(relation[team]!=enemypoints::kEnemyRelation || !edf::LockList(image,head,nodes) ||
-           !ListedEnemy(o,head,relation,nodes))return Kind::count;
-        return Classify(o,true);
-    };
-    const Kind kind=classify();
-    w.ticks+=Tick()-start;
-    return kind;
+    if(const auto* r=table.Get(o,ObjRef::Of(o).ctrl,clock.elapsed,false))return r->kind;
+    if(!stepobj::Reads(o,kTeam+4))return Kind::count;
+    const auto* relation=edf::Relations(image,player.at ? player.team : kTeamFriend);
+    const auto team=At<std::int32_t>(o,kTeam);
+    if(!relation || team<0 || team>=enemypoints::kMaxTeam)return Kind::count;
+    if(relation[team]==1)return Classify(o,false); // 0x5E11D0 walks friendly teams only.
+    const Byte* head=nullptr;
+    std::uint64_t nodes=0;
+    if(relation[team]!=enemypoints::kEnemyRelation || !edf::LockList(image,head,nodes) ||
+       !ListedEnemy(o,head,relation,nodes))return Kind::count;
+    return Classify(o,true);
 }
 void Hit(const Byte* o,Kind kind,Byte* attacker,float damage,float hp,bool dead) noexcept {
     if(!active)return;
-    const auto start=Tick();
     const auto side=AttackerSide(attacker);
     if(side==dmgstat::Side::enemy || dmgstat::Friendly(side)) {
         auto& totals=side==dmgstat::Side::enemy ? w.enemy : w.friendly;
@@ -208,6 +193,5 @@ void Hit(const Byte* o,Kind kind,Byte* attacker,float damage,float hp,bool dead)
     }
     if(auto* r=table.Register(o,ObjRef::Of(o).ctrl,kind,clock.elapsed,Position(o),hp,true))
         Observe(*r,o,hp,dead,side,attacker);
-    w.ticks+=Tick()-start;
 }
 } // namespace crew::unitstats

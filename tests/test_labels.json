@@ -6505,6 +6505,15 @@
     "tools/terrain_check.py"
    ]
   },
+  "heli_shield_gate_native": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "heli_yaw_native": {
    "labels": [
     "test-data"
@@ -11618,6 +11627,14 @@
    ],
    "scripts": []
   },
+  "seat_pick": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "seat_switch_check": {
    "labels": [
     "plugin-core",
@@ -14158,6 +14175,42 @@
     "tools/terrain_check.py"
    ]
   },
+  "unit_stats": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "unit_stats_compare": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/unit_stats_compare_test.py"
+   ]
+  },
+  "unit_step": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "unit_step_guard": {
+   "labels": [
+    "guards",
+    "plugin-core",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "unlock_ported_check": {
    "labels": [
     "plugin-core",
@@ -15967,6 +16020,15 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "wheel_probe": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },

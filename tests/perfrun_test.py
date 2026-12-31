@@ -2036,6 +2036,10 @@ def loadtime_rows() -> None:
 def rotation_run() -> None:
     """--rotate: the ini that lets the plugin switch the items, a long window without stacks, one verdict an item from its log."""
     from step_ab_report_test import fixture
+    for items, bits in ((['wheels', 'seats'], 384), (['units'], 1024), (['wheels', 'seats', 'units'], 1408)):
+        _, units = perfrun.options(['bench:1500', '--dll', 'installed', *(a for n in items for a in ('--rotate', n + '=0.5'))])
+        check(units['ini'] == [f'StepAb={bits}', 'UnitDecideMT=1'] and units['rotate'] == dict.fromkeys(items, 0.5),
+              'independent and joint unit turns use a single shared switch')
     _, sound = perfrun.options(['bench:2000', '--dll', 'installed', '--rotate', 'sound=1.15'])
     check(sound['rotate'] == {'sound': 1.15} and sound['ini'] == ['StepAb=512', 'SoundAsync=1'],
           '--rotate accepts the measurement-only sound switch')
@@ -2045,7 +2049,7 @@ def rotation_run() -> None:
           (o['cpu'], o['stacks']) == (perfrun.ROTATE_CPU, 0) and o['rotate'] == {'crowdPose': 0.8, 'teamWake': 0.25},
           '--rotate: StepAb, each item switched on, watched long, nothing suspended')
     for bad in (['M001', 'RM015'], ['M001', '--stop', 'step<=20'], ['M001', '--flip', 'A=1'], ['M001', '--cycle', '2'],
-                ['M001', '--rotate', 'wheels=1'], ['M001', '--rotate', 'pose=1']):
+                ['M001', '--rotate', 'enlist=1'], ['M001', '--rotate', 'pose=1']):
         try:
             perfrun.options([*bad, '--dll', 'installed', '--rotate', 'crowdPose=1'])
             check(False, f'{bad} refused with --rotate')

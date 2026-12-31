@@ -20,7 +20,8 @@ from pathlib import Path
 
 # ini StepAb's bits in order (src/step_ab_logic.h kKinds) and each item's own switch; None: not on this branch yet
 ITEMS = {'crowdPose': 'CrowdPose', 'enlist': None, 'ball': None, 'distant': None, 'teamWake': 'TeamWakeFast',
-         'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': None, 'seats': None, 'sound': 'SoundAsync'}
+         'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': 'UnitDecideMT',
+         'seats': 'UnitDecideMT', 'sound': 'SoundAsync', 'units': 'UnitDecideMT'}
 FRAME_ITEMS = ('sound',)   # work after the steps too, once a frame: judged by the step's saving + the frame's, spread over the steps
 WINDOWS = ('ai', 'slot4', 'bullet', 'physics', 'slot5', 'rest')
 MIN_PAIRS = 10
@@ -57,7 +58,7 @@ def read(lines):
     rows, absent = [], {}
     faults = 0
     for line in lines:
-        if 'CROWDPOSE FAULT' in line:
+        if 'CROWDPOSE FAULT' in line or 'UNITSTEP FAULT' in line or 'UNITSTEP TORN' in line:
             faults += 1
         if out := LEFT_OUT.search(line):
             absent[out[1]] = out[2].strip()
@@ -153,7 +154,7 @@ def report(lines, stops, pauses=()):
             cost = [step + frame for step, frame in zip(cost, saved('framestep'))]
         mean, error = statistics.mean(cost), error95(cost, [on['seg'] for _, on, _ in samples])
         result = '' if stop is None else verdict(mean, error, n, stop)
-        if faults and item == 'crowdPose' and result:
+        if faults and item in ('crowdPose', 'wheels', 'seats', 'units') and result:
             result = '不明确'
         if item in FRAME_ITEMS and not framed and result:
             result = '不明确'   # the half after the steps was not timed
@@ -166,6 +167,13 @@ def report(lines, stops, pauses=()):
         notes = Counter()
         for _, on, _ in samples:
             notes.update(on['notes'])
+        if item in ('wheels', 'seats', 'units'):
+            for part, used, total in (('wheels', 'castused', 'casts'), ('seats', 'used', 'seats')):
+                if item in (part, 'units'):
+                    count = notes['units.' + total]
+                    taken = notes['units.' + used]
+                    rate = f'{taken / count:.3%}' if count else '无样本'
+                    text.append(f'  {part} {used}/{total} {taken}/{count} {rate}')
         if item == 'crowdPose' and (ants := notes['pose.used'] + notes['pose.stock']):
             text.append(f'  used/ants {notes["pose.used"] / ants:.3%} stale/probed {notes["pose.stale"]}/{notes["pose.probed"]}')
     code = 2 if faults else 1 if '不过' in results else 3 if '不明确' in results else 0

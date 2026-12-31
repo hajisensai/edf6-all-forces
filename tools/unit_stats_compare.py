@@ -31,6 +31,9 @@ def paired(lines):
         key = (int(fields["seg"]), fields["side"], int(fields["length"]))
         if int(fields["faults"]) or int(fields["disabled"]):
             raise ValueError(f"第 {key[0]} 段发生故障或并行路径已停用")
+        if key[1] in ("wheels", "seats"):
+            warm = previous = None
+            continue
         phase = int(fields["phase"])
         if phase == WARM:
             warm = key, fields
@@ -72,7 +75,7 @@ def analyze(lines):
     except (ValueError, KeyError) as exc:
         print(f"实验无效，{exc}")
         return 2
-    print(f"相邻完整配对 {len(pairs)} 组，均已舍去前 5 秒")
+    print(f"相邻完整配对 {len(pairs)} 组，均已舍去前 5 秒，单开 wheels 或 seats 的段不配对")
     failed = False
     limits = []
     for side, label in (("F", "我方"), ("E", "敌方")):

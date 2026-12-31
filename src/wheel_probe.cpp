@@ -1,6 +1,8 @@
 #include "wheel_probe.h"
 #include "wheel_probe_logic.h"
 #include "unit_step.h"
+#include "unit_stats.h"
+#include "step_ab.h"
 #include "edf_layout.h"
 #include "object_update_mt.h"
 #include "objref.h"
@@ -35,6 +37,7 @@ bool HasPlayer(const Byte* vehicle) noexcept {
     return false;
 }
 unsigned BeginWheels(const unitstep::StepArg& arg) noexcept {
+    if(!stepab::On(stepab::Item::wheels))return 0;
     Rotate();
     size=0;current=nullptr;
     if(arg.remaining || !unitstep::BatchSize(before.count))return 0;
@@ -70,7 +73,7 @@ void __fastcall Box(void* collector,void* world,const float* a,const float* b,co
     const auto* v=Load<const Byte*>(collector,0x28);
     const auto ref=ObjRef::Of(v);
     Remember(seen.car,seen.count,ref);
-    if(!unitstep::Split() || !native.physics || native.physics+16!=world)return;
+    if(!unitstep::Split() || !stepab::On(stepab::Item::wheels) || !native.physics || native.physics+16!=world)return;
     for(unsigned i=0;i<size;++i) {
         auto& p=rows[i].value;
         if(p.vehicle==v && ref.ctrl==p.ctrl) {
@@ -82,12 +85,12 @@ void __fastcall Box(void* collector,void* world,const float* a,const float* b,co
 template<Id Kind>
 void __fastcall Cast(void* world,void* hit,const void* request,const Id* ids,int count) {
     const auto* a=unitstep::Split() && current ? Take(native,*current,Kind,request) : nullptr;
-    unitstep::Count(unitstep::Part::wheels,a!=nullptr);
+    if(a && unitstats::active)++unitstats::execution.castused;
+    if(stepab::Measuring()){++unitstep::adoption.casts;unitstep::adoption.castused+=a!=nullptr;}
     if(a)std::memcpy(static_cast<Byte*>(hit)+8,a->hit+8,0x98);
     else (Kind==1 ? native.shape : native.ray)(world,hit,request,ids,count);
 }
 void __fastcall Wheels(void* vehicle,const unitstep::StepArg* arg) {
-    unitstep::Timed t(unitstep::Part::wheels);
     current=nullptr;
     reinterpret_cast<void(*)(void*,const unitstep::StepArg*)>(image+0x67B560)(vehicle,arg);
     current=nullptr;
@@ -124,6 +127,7 @@ bool InstallWheelProbe() noexcept {
             reinterpret_cast<CastFn>(image+calls[2].target),nullptr};
     const auto failed=InstallChecked(image,VerifyObjectQueryGate,Redirect);
     if(failed){Log("WHEELPROBE REFUSED %X",failed);return false;}
+    stepab::Ready(stepab::Item::wheels,&Config::unitDecideMT);
     Log("WHEELPROBE installed");
     return true;
 }

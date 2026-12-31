@@ -4,9 +4,9 @@
 
 ## 调用边界
 
-系统在 0x1199232 整理对象表，返回后进入槽 4。此时槽 7 的更新和作业批已经完成，物理步还未开始。批前提交积压的对象更新。游戏线程在 Havok 行派发中等待，返回后再进入各单位的槽 4。0x1199274 的解锁调用前取时间，故 slot4 包含整个批。步参数来自调用者栈偏移 0x38，布局由 0x1189BE0 和槽 7 的调用确认。
+系统在 0x1199232 整理对象表，返回后进入槽 4。此时槽 7 的更新和作业批已经完成，物理步还未开始。车轮与座位全关时直接返回，不提交积压的对象更新。开启时先提交，再派发。游戏线程在 RunHavokRows 的派发与汇合处用 stepab::Blocked 计入等待。0x1199274 解锁后清除本步采用标志。统一计时在 0x1199323 结束 slot4 窗口，包含整个批。步参数来自调用者栈偏移 0x38，布局由 0x1189BE0 和槽 7 的调用确认。
 
-0x673C86 调用 0x67B560。这里仅计时。函数内保留原有车轮写入、悬挂、速度、法线修正和压毁地物的次序。
+0x673C86 调用 0x67B560。调用前后都清除当前车辆的答案指针。函数内保留原有车轮写入、悬挂、速度、法线修正和压毁地物的次序。
 
 | 调用位置 | 查询入口 | 处理 |
 | --- | --- | --- |
@@ -34,16 +34,22 @@
 
 wheel_probe 用安装版 DLL 的进程私有映射，对 500 辆假车调用原版车体更新和轮探测。记录桩核对盒、候选序列、种类、过滤、模式、形状和起终点。原函数走未命中分支，另用模拟命中检查答案及指针清理。没有执行真实窄相、接触解算或游戏内行派发。
 
-父会话在钢铁洪流只跑一局。保持 PerfProbe 开启，用下列命令收集并比较统计，同时观察远车抖动、陷地、漂浮和玩家驾驶手感。
+## 一局轮测
+
+父会话在钢铁洪流跑一局。以下命令同时测单项和联动，采样 600 秒，默认预热 25 秒，另计加载和忙碌暂停。启动器自动申请游戏、使用正常优先级、静音并打开 PerfProbe。输出目录要是新目录。
 
 ```powershell
-python tools/combined_bench.py build/units2-01d --seconds 300 --ini HavokMultithread=1 --ini UnitDecideMT=1 --ini UnitStepRotate=10 --ini UnitStats=10 --ini UnitStepAudit=1
-python tools/unit_stats_compare.py build/units2-01d/vehiclecrew.log
-python tools/unit_step_report.py build/units2-01d/vehiclecrew.log
+python tools/combined_bench.py build/units2-07b --seconds 600 --ini HavokMultithread=1 --ini UnitDecideMT=1 --ini StepAb=1408 --ini UnitStats=10 --ini UnitStepAudit=0
+python tools/step_ab_report.py build/units2-07b/vehiclecrew.log --stop units=0.5
+python tools/unit_stats_compare.py build/units2-07b/vehiclecrew.log
 ```
 
-先确认日志有 `UNITSTEP installed`、`WHEELPROBE installed` 和 `UNITSTEP seats installed`。UnitStepRotate 按旧、新、新、旧循环。UnitStats 单独设置统计段长，0 关闭，1～5 秒会提示并停用，6～60 秒可用。做配对时两项设为相同秒数，避免统计段中途换侧。脚本舍去每段前 5 秒，只配相邻、完整、等长的一旧一新。每单位秒命中数含友伤和打建筑。穿地和卡住分别在新旧总数之差达到 `max(3, 2*sqrt(新+旧))` 时报警。无样本的项目无法判断。
+先确认 `UNITSTEP installed`、`WHEELPROBE installed`、`UNITSTEP seats installed` 和 `STEPAB installed` 都出现，三个轮测项均为 `in the rotation`。车轮、座位共用 UnitDecideMT。StepAb 的 128 和 256 分别轮测 wheels 和 seats，1024 轮测两项同开同关的 units，三项相加为 1408。只要联动就用 1024。perfrun 的对应参数是 `--rotate wheels=… --rotate seats=… --rotate units=…`，等号后各填开测前定好的每步节省毫秒数。
 
-击杀只比较 `killsF` 和 `killsE`。同阵营误杀计入 `teamkill`，自杀、环境和扫描补记的死亡计入 `other`。首伤到死亡和卡住用时只数实际模拟步。每个完整 split 段扣除预热后，`dispatched` 和 `used + castused` 都要大于零。任何段有 `faults` 或 `disabled` 都会使实验无效。
+每个开段后跟一个等长的关段。车轮、座位各段 240 步，联动各段 600 步，每段末 180 步计时。三项合计一轮 2160 步，按每秒 60 步约 36 秒。step_ab_report 比较开段与前后相邻关段均值，正值代表节省。上例只给联动设整步停止线，单项只看分项贡献。看 cost、cpu、blocked、uncounted、slot4、配对数、95% 区间和采用率。保留原验收要求，至少 12 对、slot4 平均节省至少 0.5 毫秒且 95% 区间下界高于 0.3 毫秒、p95 不增加、炮手采用率至少 70%、投射采用率至少 80%、故障为零。统一报告的整步判定不能证明 slot4 区间或逐步 p95，缺证据时这两项仍未验证。跨线或样本不足不加局。
 
-本次开启审计，耗时不作性能对照。输入改变或输出越界会废弃整批结果，并停用并行路径到下次启动。`tools/unit_step_report.py` 检出故障、`torn`、`overrun` 或 `UNITSTEP TORN` 时退出 2。它的性能配对仍需要旧、新、旧三个连续段，用并行段减前后两个原版段的均值。当前段序无法形成这种组合，预期会报样本不足并退出 3，不能据此验收性能。原标准仍为至少 12 对，slot4 平均差不高于 −0.5 毫秒且 95% 区间上界低于 −0.3 毫秒，p95 不增加，炮手采用率至少 70%，投射采用率至少 80%，故障为零。跨线视为收益不明确，不加局。
+UnitStats 单独设置统计段长，0 关闭，1～5 秒会提示并停用，6～60 秒可用。全开记 split，全关记 stock，单开记 wheels 或 seats，单开段不参与新旧配对。切换或跳步时重新起段。推荐 10 秒，刚好覆盖联动的一整段。脚本舍去每段前 5 秒，只配相邻、完整、等长的一旧一新。每单位秒命中数含友伤和打建筑。穿地和卡住分别在新旧总数之差达到 `max(3, 2*sqrt(新+旧))` 时报警。无样本的项目无法判断。
+
+击杀只比较 `killsF` 和 `killsE`。同阵营误杀计入 `teamkill`，自杀、环境和扫描补记的死亡计入 `other`。首伤到死亡和卡住用时只数实际模拟步。每个完整 split 段扣除预热后，`dispatched` 和 `used + castused` 都要大于零。任何段有 `faults` 或 `disabled` 都会使实验无效。观察远车抖动、陷地、漂浮和玩家驾驶手感。
+
+若本局目的为审计，开测前将 UnitStepAudit 改为 1，耗时不作性能对照。输入改变或输出越界会废弃整批结果、注销两项轮测，并停用并行路径到下次启动。日志出现 `UNITSTEP FAULT` 或 `UNITSTEP TORN` 时两个脚本均退出 2。

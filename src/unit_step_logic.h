@@ -8,7 +8,7 @@
 namespace crew::unitstep {
 struct StepArg { float dt; std::int32_t remaining,count; std::uint32_t step; };
 static_assert(sizeof(StepArg)==16);
-constexpr unsigned kMaxBatches=8,kMaxRows=16,kSettleSteps=60;
+constexpr unsigned kMaxBatches=8,kMaxRows=16;
 struct Fault { unsigned count; unsigned long code; const void* at; unsigned batch,item; };
 extern thread_local bool onItem;
 using AddInput=void(*)(const void*,std::size_t) noexcept;
@@ -79,19 +79,6 @@ constexpr unsigned RowsFor(unsigned items,unsigned workers) noexcept {
     if(n>workers)n=workers+1;
     return n<2 ? 0 : n;
 }
-struct Side { bool split,counted; unsigned segment; };
-constexpr Side SideOf(std::uint32_t steps,unsigned seconds) noexcept {
-    if(!seconds)return {true,true,0};
-    const unsigned length=(seconds>60 ? 60 : seconds)*60;
-    const unsigned segment=steps/length;
-    return {((segment+1)&2)!=0,steps%length>=kSettleSteps,segment};
-}
-struct Segment {
-    unsigned index,steps; bool split;
-    double slot4,begin,wait,guns,wheels;
-    float each[4096];
-};
-
 struct Work {
     const Batch* batches;
     unsigned size;
