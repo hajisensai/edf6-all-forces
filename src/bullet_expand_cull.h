@@ -33,8 +33,24 @@
 // SWEEPINDEX row. (A per-part grid queried per cast, skipping groups before addBody, measured slower in the game:
 // the section 5 of the document.)
 #pragma once
+#include <cstdint>
 
 namespace crew {
+enum class BulletSample : unsigned char { none, tick, settle };   // why a cast is left whole and recorded
+// Any thread. Cuts as the settings say; never records a sample, never feeds the island observer, never touches the
+// shared counters: a thread flushes its own with FlushBulletCullStats() after its last cast.
+std::uintptr_t CastBulletSweep(unsigned char* collector,void* world,const float* from,const float* to,const float* extent);
+// Game thread: the same cast, recorded when `sample` says so, and shown to the island observer.
+std::uintptr_t CastBulletSweepChecked(unsigned char* collector,void* world,const float* from,const float* to,const float* extent,
+                                      BulletSample sample);
+// Game thread. The one place a sample is decided: ask exactly once per bullet cast, in the bullets' order.
+BulletSample TakeBulletSample(const unsigned char* core) noexcept;
+void FlushBulletCullStats() noexcept;
+// Called by the batch step around the stock step: begin(container) before it, end() after it, also when it throws.
+// Null (the default): nothing to call. Set at load, before the first step.
+struct BulletStepHooks { void (*begin)(void* container); void (*end)() noexcept; };
+void SetBulletStepHooks(const BulletStepHooks* hooks) noexcept;   // static lifetime
+
 bool InstallBulletExpandCull() noexcept;
 bool InstallBulletExpandCullSettle() noexcept;   // kLast: chains the settle call; arms the cut
 void ReportBulletExpandCull(unsigned frames) noexcept;

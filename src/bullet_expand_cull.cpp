@@ -44,6 +44,7 @@ bool flatCopies=true;   // the cut walks off the groups' flat copies (the test t
 // Casts are cut only once the settle is chained (InstallBulletExpandCullSettle): before, a settle would not end the
 // boxes' generation.
 std::atomic<bool> armed{false};
+std::atomic<const BulletStepHooks*> stepHooks{nullptr};
 std::atomic<unsigned> boxGen{1};     // the box cache's generation: up per batch step and per settle with entries (0 never one)
 std::atomic<unsigned> stepStart{1};  // the generation the batch step began with
 std::atomic<unsigned> stepNo{0};     // the batch steps (a sample's step)
@@ -530,14 +531,16 @@ bool BodiesOf(void* world,Bodies& b) noexcept {
 
 // The bullet step's casts (rcx its collector, core+0x800; rdx the world; r8 / r9 from / to; the 5th the extent).
 // Not noexcept, as Expand: the scope puts the outer cast back.
-std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float* from,float* to,float* extent) {
-    const auto cast=reinterpret_cast<CastFn>(image+kCast);
+std::uintptr_t CastWith(unsigned char* collector,void* world,const float* from,const float* to,const float* extent,
+                        BulletSample sample) {
+    const auto cast=[&] {
+        return reinterpret_cast<CastFn>(image+kCast)(collector,world,const_cast<float*>(from),const_cast<float*>(to),
+                                                      const_cast<float*>(extent));
+    };
     Thread* const t=Self();
-    if(!t)return cast(collector,world,from,to,extent);
+    if(!t)return cast();
     Stats& s=t->stats;
     ++s.casts;
-    const bool afterSettle=t->afterSettle;
-    t->afterSettle=false;
     Cast c;
     c.collector=collector;
     unsigned char* const core=collector-kCollectorCore;
@@ -545,19 +548,17 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     else if(Rd<unsigned>(core,kCoreFlags)&kFlagBlast)++s.blast;
     else if(!armed.load(std::memory_order_relaxed))++s.unarmed;
     else {
-        // The debug samples: every 256th cast, and the first cast after every 8th settle with entries on this thread.
-        const bool settleSample=shadowing && afterSettle && (++t->settleTick&7)==0;
-        if(shadowing && (settleSample || (++t->tick&255)==0)) {
+        if(sample!=BulletSample::none) {
             Sample& m=t->samples[t->nextSample++%kSamples];
             m.core=nullptr;
             m.step=stepNo.load(std::memory_order_relaxed);
             m.settles=settleCount.load(std::memory_order_relaxed);
-            m.afterSettle=settleSample;
+            m.afterSettle=(sample==BulletSample::settle);
             m.rayDone=m.bad=false;
             m.list.clear();m.keep.clear();
             c.record=&m;
             ++s.sampled;
-            if(settleSample)++s.settleSampled;
+            if(m.afterSettle)++s.settleSampled;
         } else {
             c.cut=true;
             ++s.culling;
@@ -566,12 +567,10 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     struct Scope {
         Thread* t;
         Cast* prev;
-        ~Scope() { t->cast=prev;if(counting)Flush(t->stats); }
+        ~Scope() { t->cast=prev; }
     } scope{t,t->cast};
     t->cast=&c;
-    const std::uintptr_t r=cast(collector,world,from,to,extent);
-    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
-        audit->capture(core,world,from,to,stepNo.load(std::memory_order_relaxed));
+    const std::uintptr_t r=cast();
     if(Sample* const m=c.record) {
         const int count=Rd<int>(collector,kCollectorCount);
         const auto* const list=Rd<const unsigned*>(collector,kCollectorList);
@@ -579,6 +578,13 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
         if(!m->bad && m->keep.size()<=m->list.size())m->core=core;   // complete: the step's builds may check it
     }
     return r;
+}
+
+std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float* from,float* to,float* extent) {
+    struct FlushOnExit {
+        ~FlushOnExit() { FlushBulletCullStats(); }
+    } flush;
+    return CastBulletSweepChecked(collector,world,from,to,extent,TakeBulletSample(collector-kCollectorCore));
 }
 
 // The batch step (0x237CF0 from 0x704ED4): a new generation of body boxes for its casts.
@@ -591,7 +597,16 @@ std::uintptr_t __fastcall Step(void* a,void* b) {
     // same offline session and thread before examining an object.
     const auto* audit=shadowing ? islandprobe::observer.load(std::memory_order_acquire) : nullptr;
     if(audit)audit->begin(a,b,step);
-    const auto result=reinterpret_cast<StepFn>(image+kStep)(a,b);
+    std::uintptr_t result;
+    {
+        const auto* hooks=stepHooks.load(std::memory_order_acquire);
+        if(hooks)hooks->begin(a);
+        struct EndStep {
+            const BulletStepHooks* hooks;
+            ~EndStep() { if(hooks)hooks->end(); }
+        } end{hooks};
+        result=reinterpret_cast<StepFn>(image+kStep)(a,b);
+    }
     if(t)perfprobe::work::detail.bullets+=perfprobe::work::Now()-t;
     if(audit)audit->complete(step);
     return result;
@@ -967,6 +982,40 @@ void InstallSweepIndex() noexcept {
         std::size(kOnByteSites),writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
 }
 }  // namespace
+
+std::uintptr_t CastBulletSweep(unsigned char* collector,void* world,const float* from,const float* to,const float* extent) {
+    return CastWith(collector,world,from,to,extent,BulletSample::none);
+}
+
+std::uintptr_t CastBulletSweepChecked(unsigned char* collector,void* world,const float* from,const float* to,const float* extent,
+                                      BulletSample sample) {
+    const auto result=CastWith(collector,world,from,to,extent,sample);
+    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->capture(collector-kCollectorCore,world,from,to,stepNo.load(std::memory_order_relaxed));
+    return result;
+}
+
+BulletSample TakeBulletSample(const unsigned char* core) noexcept {
+    Thread* const t=Self();
+    if(!t)return BulletSample::none;
+    const bool afterSettle=t->afterSettle;
+    t->afterSettle=false;
+    if(!shadowing || !Cfg().expandCull || (Rd<unsigned>(core,kCoreFlags)&kFlagBlast) ||
+       !armed.load(std::memory_order_relaxed))return BulletSample::none;
+    // Deciding in bullet order precedes BodiesOf and Capture, so a missing world or nonfinite input now advances
+    // the sampling cadence even though CastWith cannot record that cast.
+    if(afterSettle && (++t->settleTick&7)==0)return BulletSample::settle;
+    if((++t->tick&255)==0)return BulletSample::tick;
+    return BulletSample::none;
+}
+
+void FlushBulletCullStats() noexcept {
+    if(counting && self)Flush(self->stats);
+}
+
+void SetBulletStepHooks(const BulletStepHooks* hooks) noexcept {
+    stepHooks.store(hooks,std::memory_order_release);
+}
 
 bool InstallBulletExpandCull() noexcept {
     if(!image)return false;
