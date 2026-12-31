@@ -38,6 +38,8 @@ import time
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import busy_gate  # noqa: E402
 import gen  # noqa: E402
+
+os.environ['EDF6_LIVE_HERE'] = '1'    # its games are fakes: where real ones run is live_place_test.py's
 import perf_report  # noqa: E402
 import perfrun  # noqa: E402
 

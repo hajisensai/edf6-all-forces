@@ -74,7 +74,7 @@ BASE = 'EDF6RemoteTest'     # the folder in the owner's profile everything of ou
 OPENSSH = ('https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi',
            'ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9')
 PYTHON = 'https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip'
-PACKAGES = ('pillow==11.0.0', 'numpy==2.4.4')
+PACKAGES = ('pillow==11.0.0', 'numpy==2.4.4', 'pefile==2024.8.26')
 SOURCES = ('pylib', 'tools', 'testrange', 'tests', 'autoturret/tools', 'data', 'i18n', 'edf5campaign', 'CMakeLists.txt',
            'EDF6VehicleCrew.ini', 'edf5port/*.py', 'edf5port/*.json', 'edf41port/*.py', 'edf41port/*.json')
 CREW = 'build/Mods/Plugins/EDF6VehicleCrew.dll'
@@ -82,6 +82,7 @@ TURRET = 'build/Mods/Plugins/EDF6AutoTurret.dll'
 BUILT = (CREW, TURRET, 'build/tools/EDF6Autopilot.dll')
 PERF_BUILT = ('build/rip_sampler.exe', 'build/perf_ruler.exe', 'build/Mods/Plugins/EDF6VehicleCrew.pdb')
 MAP = 'build/EDF6VehicleCrew.map'
+NATIVE = 'build/pylib/edf6cmpl.dll'     # pylib/edf6native.py: textures, compression
 BUILD_PARTS = (CREW, TURRET, *PERF_BUILT, MAP)    # what of another build's folder (--build DIR) a script reads
 BESIDE = ('EDF6AutoTurret.dll', 'EDF6VehicleCrew.pdb')    # what a script looks for next to a VehicleCrew it is given
 # These need the plugins alone; every other script gets the symbols and the measuring tools too, when they are built.
@@ -196,19 +197,27 @@ def put(cfg: dict, path: str, dest: str) -> None:
 
 
 def unpack(cfg: dict, archive: str, folder: str) -> None:
-    """The local tar.gz `archive` unpacked into the new remote `folder` (under BASE)."""
+    """The local `archive` unpacked into the new remote `folder` (under BASE): a zip by .NET (the Python itself), a tar.gz
+    by that Python. Windows' own tar.exe does not start on every laptop."""
     win = folder.replace('/', '\\')
     if ssh(cfg, f'cmd /c "mkdir {win}"'):
         raise ConnectionError(f'cannot make {folder} there')
-    put(cfg, archive, f'{folder}/upload.tar.gz')
-    if ssh(cfg, f'cmd /c "%SystemRoot%\\System32\\tar.exe -xf {folder}/upload.tar.gz -C {folder} && del {win}\\upload.tar.gz"'):
+    if archive.endswith('.zip'):
+        sent = f'{folder}/upload.zip'
+        how = ('powershell -NoProfile -Command "$ErrorActionPreference=\'Stop\'; Add-Type -A System.IO.Compression.FileSystem; '
+               f"$d=(Resolve-Path '{win}').Path; [IO.Compression.ZipFile]::ExtractToDirectory($d+'\\upload.zip',$d)\"")
+    else:
+        sent = f'{folder}/upload.tar.gz'
+        how = f'.\\{BASE}\\{cfg["python"]}\\python.exe -m tarfile -e {sent} {folder}'
+    put(cfg, archive, sent)
+    if ssh(cfg, how) or ssh(cfg, 'cmd /c "del ' + sent.replace('/', '\\') + '"'):
         raise ConnectionError(f'cannot unpack into {folder} there')
 
 
 def portable_python() -> tuple[str, str]:
-    """(tar.gz, name) of a Python with the tests' packages that needs no installing there."""
+    """(zip, name) of a Python with the tests' packages that needs no installing there."""
     name = 'python-' + hashlib.sha256(' '.join((PYTHON, *PACKAGES)).encode()).hexdigest()[:8]
-    out = os.path.join(OUT, 'cache', name + '.tar.gz')
+    out = os.path.join(OUT, 'cache', name + '.zip')
     if not os.path.exists(out):
         tree = os.path.join(OUT, 'cache', name)
         shutil.rmtree(tree, ignore_errors=True)
@@ -218,10 +227,26 @@ def portable_python() -> tuple[str, str]:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--only-binary', ':all:', '--python-version', '3.12',
                         '--platform', 'win_amd64', '--target', os.path.join(tree, 'Lib', 'site-packages'), *PACKAGES],
                        check=True)
-        with tarfile.open(out + '.tmp', 'w:gz') as tar:
-            tar.add(tree, '.')
+        with zipfile.ZipFile(out + '.tmp', 'w', zipfile.ZIP_DEFLATED) as z:
+            for at, _, names in os.walk(tree):
+                for f in names:
+                    z.write(os.path.join(at, f), os.path.relpath(os.path.join(at, f), tree))
         os.replace(out + '.tmp', out)
     return out, name
+
+
+def ensure_python(cfg: dict) -> None:
+    """This checkout's portable Python there, `cfg` naming it."""
+    archive, name = portable_python()
+    if cfg.get('python') == name:
+        return
+    if ssh(cfg, f'cmd /c "if not exist {BASE}\\{name}\\python.exe exit 1"'):
+        ssh(cfg, f'cmd /c "if exist {BASE}\\{name} rmdir /s /q {BASE}\\{name}"')    # an upload cut short
+        unpack(cfg, archive, f'{BASE}/{name}')
+    cfg['python'] = name
+    for known, its in config().items():
+        if its['number'] == cfg['number']:
+            remember(known, its | {'python': name})
 
 
 def probe(cfg: dict) -> int:
@@ -290,7 +315,7 @@ def job_files(script: str) -> list[str]:
                             check=True, capture_output=True).stdout.decode('utf-8').split('\0')
     built = BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
     if script not in PLAIN:
-        built += tuple(f for f in (*PERF_BUILT, MAP) if f not in built and os.path.isfile(os.path.join(ROOT, f)))
+        built += tuple(f for f in (*PERF_BUILT, MAP, NATIVE) if f not in built and os.path.isfile(os.path.join(ROOT, f)))
     missing = [f for f in built if not os.path.isfile(os.path.join(ROOT, f))]
     if missing:
         raise SystemExit(f'remote_live: build first, missing: {missing}')
@@ -321,11 +346,13 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     try:
         with open(spec, 'w', encoding='utf-8') as f:
             json.dump({'args': args, 'anyway': anyway or cfg.get('open', False), 'visible': cfg.get('open', False),
+                       'keep': cfg.get('keep', []),
                        'sha256': {f: digest(at) for f, at in files.items() if f.startswith(('build/', 'inputs/'))}}, f)
         with tarfile.open(archive, 'w:gz', compresslevel=6) as tar:
             for f, at in files.items():
                 tar.add(at, f)
             tar.add(spec, 'job.json')
+        ensure_python(cfg)
         print(f'remote_live: job {job}, {os.path.getsize(archive) / 1e6:.0f} MB', flush=True)
         unpack(cfg, archive, f'{BASE}/jobs/{job}')
     finally:
@@ -411,8 +438,7 @@ def connect(name: str, target: str, folder: str = '') -> int:
     user, _, number = target.rpartition('@')
     if not user or not number.isdigit() or int(number) not in tunnel()['ports']:
         raise SystemExit('remote_live: connect NAME USER@NUMBER')
-    archive, python = portable_python()
-    cfg = {'user': user, 'number': int(number), 'python': python}
+    cfg = {'user': user, 'number': int(number)}
     if ssh(cfg, 'cmd /c "ver"'):
         raise SystemExit(f'remote_live: cannot log in to laptop {number}')
     if folder:
@@ -423,9 +449,7 @@ def connect(name: str, target: str, folder: str = '') -> int:
             raise SystemExit(f'remote_live: {BASE} is already a folder in the profile there: move it to {folder} first')
         if ssh(cfg, f'cmd /c "if not exist {BASE} (if not exist {win} mkdir {win}) & (if not exist {BASE} mklink /J {BASE} {win})"'):
             raise SystemExit(f'remote_live: cannot put {BASE} at {folder} there')
-    if ssh(cfg, f'cmd /c "if not exist {BASE}\\{python}\\python.exe exit 1"'):
-        ssh(cfg, f'cmd /c "if exist {BASE}\\{python} rmdir /s /q {BASE}\\{python}"')    # an upload cut short
-        unpack(cfg, archive, f'{BASE}/{python}')
+    ensure_python(cfg)
     remember(name, config().get(name, {}) | cfg)
     return check(cfg)
 

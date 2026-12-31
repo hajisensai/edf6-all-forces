@@ -775,12 +775,17 @@ def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
     return edit_ini(raw, settings)
 
 
+# What the plugin writes into its ini by itself once (npcai.cpp, the first mission of a new installation): written before,
+# or the file a run placed no longer holds what it placed and is taken for somebody else's.
+SELF_WRITTEN = ('CommandHintShown=1',)
+
+
 def edit_ini(raw: bytes, settings: tuple[str, ...]) -> bytes:
-    """Apply only the given settings to an ini's bytes."""
+    """The given settings applied to an ini's bytes, over SELF_WRITTEN's."""
     import support_config
     bom = raw.startswith(b'\xef\xbb\xbf')
     text = raw[3 if bom else 0:].decode('utf-8')
-    for setting in settings:
+    for setting in (*SELF_WRITTEN, *settings):
         key, _, value = setting.partition('=')
         text = support_config.put(text, key.strip(), value.strip())
     return (b'\xef\xbb\xbf' if bom else b'') + text.encode('utf-8')

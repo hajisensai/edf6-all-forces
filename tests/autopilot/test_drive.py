@@ -752,7 +752,7 @@ class DriverTest(unittest.TestCase):
         payload = json.dumps(dict(session=session, segment=0, health=dict(vptrLost=1, lost=[], droppedCalls=3)))
 
         def launch(game):
-            self.assertEqual(ini.read_bytes(), original + b'D3DCalls=1\r\n')
+            self.assertEqual(ini.read_bytes(), original + b'CommandHintShown=1\r\nD3DCalls=1\r\n')
             record.parent.mkdir()
             record.write_text(payload, encoding='utf-8')
             self.path('.log').write_text(SILENT)
@@ -829,7 +829,7 @@ class DriverTest(unittest.TestCase):
         for failure, options in ((None, {'calls': 0}), (OSError('locked'), {'ini': ('D3DCalls=1',)})):
             with patch.object(drive.records, 'existing', side_effect=failure), patch.object(drive.records, 'collect') as collect, \
                  patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(
-                     ini.read_bytes(), b'[VehicleCrew]\nD3DCalls=0\n')) as launch, \
+                     ini.read_bytes(), b'[VehicleCrew]\nD3DCalls=0\nCommandHintShown=1\n')) as launch, \
                  patch.object(drive, 'wait_for', return_value=False), redirect_stdout(io.StringIO()):
                 drive.run(self.game, 'RM015', 1, 0, None, **options)
             launch.assert_called_once()
@@ -905,7 +905,7 @@ class DriverTest(unittest.TestCase):
             drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll', f'{sgo}=OBJECT/X.SGO'),
                       ini=('AirdropTest=2',), calls=0)
         self.assertEqual(seen[0][0], b'our build')
-        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nAirdropTest=2\r\nD3DCalls=0\r\n')
+        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nCommandHintShown=1\r\nAirdropTest=2\r\nD3DCalls=0\r\n')
         self.assertEqual(seen[0][2], b'sgo')
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertEqual(ini.read_bytes(), b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\n')

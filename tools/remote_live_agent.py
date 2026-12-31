@@ -96,13 +96,18 @@ def in_use() -> str | None:
     return 'the laptop runs on battery' if on_battery() else None
 
 
-def wrong_mods() -> str | None:
-    """The owner may keep several Mods folders and rename the one he plays: only the one the pack is installed in is ours."""
+def wrong_mods(keep: list[str]) -> str | None:
+    """Why the game folder is not as the tests need it. The pack is in Mods-AllForces, in Mods only while it is mounted
+    (allforces_launch.py). `keep`: folders the owner wants left alone; one that is gone may be his Mods of the moment."""
     sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import gamedir
-    mods = os.path.join(gamedir.find_or_dev(), 'Mods')
-    return None if os.path.isfile(os.path.join(mods, '.edf6vc_files.json')) else \
-        f'{mods} is not the Mods folder the pack was installed in (swapped by the owner?)'
+    game = gamedir.find_or_dev()
+    gone = [name for name in keep if not os.path.isdir(os.path.join(game, name))]
+    if gone:
+        return f'{", ".join(gone)} not in {game}: the owner plays with it now?'
+    if any(os.path.isfile(os.path.join(game, mods, '.edf6vc_files.json')) for mods in ('Mods-AllForces', 'Mods')):
+        return None
+    return f'the pack is not installed in {game}'
 
 
 def steam_up() -> str | None:
@@ -194,7 +199,7 @@ def exec_job(job: str) -> int:
             while not turn and time.time() < until:
                 time.sleep(1)
                 turn = lock(running)
-            why = None if not turn else (None if spec['anyway'] else in_use()) or wrong_mods() or steam_up()
+            why = None if not turn else (None if spec['anyway'] else in_use()) or wrong_mods(spec.get('keep', [])) or steam_up()
             bad = wrong_files(job, spec['sha256'])
             if not turn:
                 rc = BUSY
