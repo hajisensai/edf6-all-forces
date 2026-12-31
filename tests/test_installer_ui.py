@@ -1298,6 +1298,222 @@ class ApiTests(unittest.TestCase):
         self.assertIn('error', api.feedback_check_screenshots(['x.exe']))
 
 
+class ProfileRecoveryTests(unittest.TestCase):
+    """Run the installer's UI-child entry against two temporary, distinct Mods trees."""
+
+    def setUp(self) -> None:
+        import allforces_launch as af
+        import i18n
+        self.af = af
+        self.ctx = contextlib.ExitStack()
+        self.addCleanup(self.ctx.close)
+        self.game = self.ctx.enter_context(tempfile.TemporaryDirectory())
+        self.root = Path(self.game)
+        self.vanilla = self.root / 'Mods'
+        self.profile = self.root / af.AF_DIR
+        self.backup = self.root / af.BACKUP_DIR
+        self.journal = self.root / af.STATE_FILE
+        self.ini = self.root / af.INI_FILE
+        self.vanilla.mkdir()
+        (self.vanilla / 'personal').write_bytes(b'keep me')
+        self.saved = b'[ModLoader]\r\nLoadPlugins=False\r\n'
+        self.ini.write_bytes(self.saved)
+        self.installed = []
+        self.ctx.enter_context(patch.dict(os.environ, EDF6_ISOLATED_PROFILE='1'))
+        self.ctx.enter_context(patch.object(i18n, '_lang', 'en'))
+        self.ctx.enter_context(patch.object(installer.modfiles, 'game_running', return_value=False))
+        self.ctx.enter_context(patch.object(af, 'edf6_running', return_value=False))
+        self.ctx.enter_context(patch.object(installer.vanilla_launch, 'exclusive', lambda: contextlib.nullcontext(True)))
+        self.ctx.enter_context(patch.object(installer.vanilla_launch, 'restore_all', return_value=[]))
+        self.ctx.enter_context(patch.object(installer, 'pick_game', return_value=self.game))
+        self.ctx.enter_context(patch.object(installer, 'build_name', return_value='test'))
+        self.ctx.enter_context(patch.object(installer, 'child_streams'))
+        self.ctx.enter_context(patch.object(installer, 'lost_bundle', return_value=None))
+        self.ctx.enter_context(patch.object(installer, 'install', self.install))
+        self.reports = self.ctx.enter_context(patch.object(installer, 'offer_error_report'))
+        self.ctx.enter_context(patch.object(sys, 'argv', ['installer.py', '--ui-child', 'install']))
+        self.ctx.enter_context(patch.object(sys, '_MEIPASS', str(ROOT), create=True))
+        self.ctx.enter_context(patch.object(sys, 'frozen', True, create=True))
+
+    def leave_mount(self):
+        (self.profile / 'Plugins').mkdir(parents=True)
+        (self.profile / 'Plugins/EDF6VehicleCrew.dll').write_bytes(b'old')
+        self.af.mount(self.game, for_game=True)
+
+    def install(self, game):
+        self.installed.append(game)
+        self.assertEqual(self.ini.read_bytes(), self.saved)
+        self.assertEqual((self.backup / 'personal').read_bytes(), b'keep me')
+        (Path(game) / 'Mods/Plugins/EDF6VehicleCrew.dll').write_bytes(b'new')
+
+    def execute(self, expected):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            self.assertEqual(installer.run(), expected, output.getvalue())
+        self.assertNotIn('Traceback', output.getvalue())
+        self.reports.assert_not_called()
+        return output.getvalue()
+
+    def check_restored(self):
+        self.assertEqual(self.installed, [self.game])
+        self.assertEqual((self.profile / 'Plugins/EDF6VehicleCrew.dll').read_bytes(), b'new')
+        self.assertEqual((self.vanilla / 'personal').read_bytes(), b'keep me')
+        self.assertEqual(self.ini.read_bytes(), self.saved)
+        self.assertFalse(self.backup.exists() or self.journal.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory sharing')
+    def test_install_with_live_generator_after_game_exit(self):
+        import loadout_generator as generator
+        self.leave_mount()
+        parked = self.ctx.enter_context(contextlib.ExitStack())
+        self.assertTrue(parked.enter_context(generator.generate_lock(self.game)))
+        original = os.rename
+        busy = True
+
+        def move(src, dst):
+            self.assertFalse(busy, 'no rename until the generator releases its lock')
+            return original(src, dst)
+
+        def finish(_seconds):
+            nonlocal busy
+            parked.close()
+            busy = False
+
+        with patch.object(os, 'rename', move), patch.object(time, 'sleep', finish):
+            self.execute(0)
+        self.assertFalse(busy)
+        self.check_restored()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory sharing')
+    def test_locked_profile_keeps_journal_then_recovers(self):
+        self.leave_mount()
+        # The reporting installer left a journal predating the owner,
+        # folder identities and hash of the temporary ModLoader.ini.
+        state = json.loads(self.journal.read_bytes())
+        for field in ('pid', 'vanilla_id', 'profile_id', 'ini_written_sha256'):
+            del state[field]
+        self.journal.write_text(json.dumps(state), encoding='utf-8')
+        journal, mounted_ini = self.journal.read_bytes(), self.ini.read_bytes()
+        dll = self.vanilla / 'Plugins/EDF6VehicleCrew.dll'
+        with dll.open('rb'), patch.object(time, 'sleep'):
+            text = self.execute(1)
+        self.assertIn('Mods-AllForces', text)
+        self.assertRegex(text, r'WinError (5|32|33)\b')
+        self.assertIn(self.af.BACKUP_DIR, text)
+        self.assertFalse(self.installed or self.profile.exists())
+        self.assertEqual(self.journal.read_bytes(), journal)
+        self.assertEqual(self.ini.read_bytes(), mounted_ini)
+        self.assertEqual(dll.read_bytes(), b'old')
+        self.assertEqual((self.backup / 'personal').read_bytes(), b'keep me')
+        self.execute(0)
+        self.check_restored()
+
+    def test_first_stash_failed_never_moves_vanilla_to_profile(self):
+        original = os.rename
+
+        def locked(src, dst):
+            if Path(dst) == self.backup:
+                exc = PermissionError('denied')
+                exc.winerror = 5
+                raise exc
+            return original(src, dst)
+
+        with patch.object(os, 'rename', locked), patch.object(time, 'sleep'):
+            self.assertIn('WinError 5', self.execute(1))
+        self.assertFalse(self.profile.exists() or self.backup.exists() or self.journal.exists())
+        self.assertEqual((self.vanilla / 'personal').read_bytes(), b'keep me')
+        self.assertFalse(self.installed)
+        self.execute(0)
+        self.check_restored()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory sharing')
+    def test_refresh_during_launch_or_busy_generation_does_not_move_live_mods(self):
+        self.leave_mount()
+        api = installer_ui.Api(shipped=lambda: {'EDF6VehicleCrew.dll': b'old'})
+        api._game = self.game
+        with patch.object(installer_ui.testhub, 'recent_crash', return_value=None), \
+                patch.object(installer_ui.compact_cpk, 'status', return_value={}), \
+                patch.object(time, 'sleep', side_effect=AssertionError('a refresh must not wait for generation')):
+            api._launch_state = 'starting'
+            self.assertEqual(api.info()['launch_state'], 'starting')
+            self.assertTrue(self.journal.is_file())
+            api._launch_state = 'idle'
+            with installer.generate_lock(self.game) as held:
+                self.assertTrue(held)
+                self.assertTrue(api.info()['af_installed'])
+                self.assertTrue(self.journal.is_file())
+            self.assertTrue(api.info()['af_installed'])
+            self.assertFalse(self.journal.exists())
+            self.assertEqual(self.ini.read_bytes(), self.saved)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory sharing')
+    def test_changed_folder_during_generation_is_not_modified(self):
+        self.leave_mount()
+        journal = self.journal.read_bytes()
+        parked = self.ctx.enter_context(contextlib.ExitStack())
+        self.assertTrue(parked.enter_context(installer.generate_lock(self.game)))
+
+        def replace(_seconds):
+            parked.close()
+            self.vanilla.rename(self.root / 'previous')
+            self.vanilla.mkdir()
+            (self.vanilla / 'someone-else').write_bytes(b'other')
+
+        with patch.object(time, 'sleep', replace):
+            self.execute(1)
+        # The next installer must not adopt the new folder as All Forces, either.
+        self.execute(1)
+        self.assertEqual(list(self.vanilla.iterdir()), [self.vanilla / 'someone-else'])
+        self.assertEqual(self.journal.read_bytes(), journal)
+        self.assertEqual((self.backup / 'personal').read_bytes(), b'keep me')
+        self.assertFalse(self.installed)
+
+    def test_missing_vanilla_backup_does_not_discard_its_recovery_record(self):
+        self.leave_mount()
+        displaced = self.root / 'displaced'
+        self.backup.rename(displaced)
+        journal = self.journal.read_bytes()
+        self.execute(1)
+        self.assertEqual(self.journal.read_bytes(), journal)
+        self.assertFalse(self.installed)
+        displaced.rename(self.backup)
+        self.execute(0)
+        self.check_restored()
+
+    def test_empty_tree_cannot_discard_inaccessible_content(self):
+        self.leave_mount()
+        journal = self.journal.read_bytes()
+        real = os.scandir
+
+        def denied(path):
+            if Path(path) == self.vanilla / 'Plugins':
+                raise PermissionError('directory unavailable')
+            return real(path)
+
+        with patch.object(os, 'scandir', denied), self.assertRaises(PermissionError):
+            self.af.recover(self.game)
+        self.assertEqual(self.journal.read_bytes(), journal)
+        self.assertEqual((self.vanilla / 'Plugins/EDF6VehicleCrew.dll').read_bytes(), b'old')
+        self.assertEqual((self.backup / 'personal').read_bytes(), b'keep me')
+        self.execute(0)
+        self.check_restored()
+
+    def test_other_live_installers_are_not_crash_recovery(self):
+        self.leave_mount()
+        state = json.loads(self.journal.read_bytes())
+        state['pid'] = os.getpid() + 1
+        self.journal.write_text(json.dumps(state))
+        with patch.object(self.af, 'processes', return_value=[(state['pid'], 0, 'installer.exe')]):
+            self.assertFalse(self.af.recover(self.game))
+            self.assertFalse(self.af.unmount(self.game))
+            self.execute(1)
+        self.assertTrue(self.backup.is_dir() and self.journal.is_file())
+        self.assertFalse(self.installed)
+        with patch.object(self.af, 'processes', return_value=[]):
+            self.execute(0)
+        self.check_restored()
+
+
 class RunTests(unittest.TestCase):
     def run_installer(self, argv: list[str], tty: bool) -> list:
         calls = []

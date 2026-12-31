@@ -301,13 +301,15 @@ class Api:
 
     def info(self) -> dict[str, Any]:
         game = self._game_dir() or ''
-        if game:
-            try:
-                allforces_launch.recover(game)
-            except OSError:
-                pass
         with self._lock:
             lstate = self._launch_state
+            # A refresh while Steam starts, or while the installer child
+            # is working, must not interpret our own mount as abandoned.
+            if game and lstate == 'idle' and not (self._task and self._task.running):
+                try:
+                    allforces_launch.recover(game, wait=False)
+                except OSError:
+                    pass  # The explicit install/launch action reports the conflict.
         # the page's texts and the languages to pick from, in the language in use (installer_page_text.py)
         return {'lang': lang(), 'texts': page_texts(), 'languages': languages(), 'build': self._build, 'channel': self._channel(), 'game': game,
                 'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game),
