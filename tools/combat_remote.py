@@ -119,11 +119,9 @@ def execute(args, run_samples, *, steel=False):
     started = time.monotonic()
     with leased(cfg, name):
         # No forced checkout or cleaning of unrelated worktrees. Refuse overlapping runs on this checkout.
-        current = rc.ssh(vm, f'mkdir -p {q(cfg["worktrees"])} && mkdir {q(wt + ".busy")} && '
-                             f'{{ git -C {q(wt)} rev-parse --verify HEAD 2>/dev/null || echo first; }}',
-                         check=True, capture_output=True, text=True).stdout.strip()
-        try:
-            rc.prune(vm, cfg['worktrees'], name)
+        with rc.prune(vm, cfg['worktrees'], name, repo):
+            current = rc.ssh(vm, f'git -C {q(wt)} rev-parse --verify HEAD 2>/dev/null || echo first',
+                             check=True, capture_output=True, text=True).stdout.strip()
             if current != revision:
                 subprocess.run(['git', '-C', ROOT, 'push', '-q', f'{vm}:{repo}',
                                 f'{revision}:refs/heads/rc/{name}/{revision}'], check=True)
@@ -173,5 +171,3 @@ def execute(args, run_samples, *, steel=False):
                 return result.returncode
 
             return run_samples(assets, analyze, expected)
-        finally:
-            rc.ssh(vm, f'rmdir {q(wt + ".busy")}', check=True)

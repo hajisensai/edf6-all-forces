@@ -45,7 +45,7 @@ import threading
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
-from build_vm import BUSY, CONFIG, RENEW_S, ROOT, SSH_OPTS, _git, prune, ssh
+from build_vm import BUSY, CONFIG, RENEW_S, ROOT, SSH_OPTS, _git, checkout_command, prune, ssh
 
 LABELS = ('tests/test_labels.json', 'cmake/test_labels.cmake')
 
@@ -140,35 +140,33 @@ def main(argv: list[str]) -> int:
         q = shlex.quote
         if ssh(vm, f'test -d {q(repo)} || git init -q --bare {q(repo)}').returncode:
             return 2
-        prune(vm, cfg['worktrees'], name)
-        push = subprocess.run(['git', '-C', ROOT, 'push', '-q', '--force', f'{vm}:{repo}',
-                               f'{snap}:refs/heads/rc/{name}', 'refs/remotes/origin/main:refs/remotes/origin/main'])
-        if push.returncode:
-            return 2
-        prep = (f'if [ -e {q(wt)}/.git ]; then git -C {q(wt)} checkout -q --force --detach {snap} && '
-                f'git -C {q(wt)} clean -fdq; else git -C {q(repo)} worktree prune && '
-                f'git -C {q(repo)} worktree add -q --detach {q(wt)} {snap}; fi')
-        if ssh(vm, prep).returncode:
-            return 2
-        env = ' '.join(f'{k}={q(v)}' for k, v in cfg.get('env', {}).items())
-        if labels:
-            configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
-                         '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
-            run = (f'cd {q(wt)} && export {env} PYTHONIOENCODING=utf-8 && mkdir -p build && {configure} && '
-                   f'python tools/test_domains.py --write && {configure}')
+        with prune(vm, cfg['worktrees'], name, repo):
+            push = subprocess.run(['git', '-C', ROOT, 'push', '-q', '--force', f'{vm}:{repo}',
+                                   f'{snap}:refs/heads/rc/{name}', 'refs/remotes/origin/main:refs/remotes/origin/main'])
+            if push.returncode:
+                return 2
+            prep = checkout_command(repo, wt, name, snap)
+            if ssh(vm, prep).returncode:
+                return 2
+            env = ' '.join(f'{k}={q(v)}' for k, v in cfg.get('env', {}).items())
+            if labels:
+                configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
+                             '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
+                run = (f'cd {q(wt)} && export {env} PYTHONIOENCODING=utf-8 && mkdir -p build && {configure} && '
+                       f'python tools/test_domains.py --write && {configure}')
+                rc = ssh(vm, run).returncode
+                for rel in LABELS if rc == 0 else ():
+                    rc = rc or subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/{rel}',
+                                               os.path.join(ROOT, *rel.split('/'))]).returncode
+                print(f'remote_check: --write-labels exited {rc}', flush=True)
+                return rc
+            run = f'cd {q(wt)} && {env} PYTHONIOENCODING=utf-8 python tools/check.py {" ".join(q(a) for a in args)}'
             rc = ssh(vm, run).returncode
-            for rel in LABELS if rc == 0 else ():
-                rc = rc or subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/{rel}',
-                                           os.path.join(ROOT, *rel.split('/'))]).returncode
-            print(f'remote_check: --write-labels exited {rc}', flush=True)
+            local = os.path.join(ROOT, 'build', 'remote')
+            os.makedirs(local, exist_ok=True)
+            subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/build/check-*.log', local])
+            print(f'remote_check: check.py exited {rc}; logs in {local}', flush=True)
             return rc
-        run = f'cd {q(wt)} && {env} PYTHONIOENCODING=utf-8 python tools/check.py {" ".join(q(a) for a in args)}'
-        rc = ssh(vm, run).returncode
-        local = os.path.join(ROOT, 'build', 'remote')
-        os.makedirs(local, exist_ok=True)
-        subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/build/check-*.log', local])
-        print(f'remote_check: check.py exited {rc}; logs in {local}', flush=True)
-        return rc
     finally:
         stop.set()
         ssh(host, f'{cfg["lease_cmd"]} release {shlex.quote(lease)}')
