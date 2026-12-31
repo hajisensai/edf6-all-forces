@@ -145,10 +145,6 @@ struct ViewParams {
     const rays::Actor* actors=nullptr;
     unsigned actorCount=0;
     rays::ActorSnapshot actorSnapshot;
-    bool nativeAtmosphere=false; // composite HDR directly after packing the current DXR view
-    bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
-    bool nativeScars=false; // piggyback visible terrain marks on that same submission
-    bool nativeRayPack=false; // pack the already prepared DXR slot on that queue too
     float cloud[4]{}; // layer base, depth, coverage, feature size
     float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};
@@ -222,15 +218,6 @@ struct Stats {
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
     bool rayQueued=false,rayComposed=false,rayRebuilt=false;
-    bool cloud12Drawn=false;
-    const char* cloud12Failure=nullptr; // DX11 used for this view when non-null
-    unsigned scars12Drawn=0;
-    const char* scars12Failure=nullptr;
-    bool atmosphereAttempted=false,atmosphere12=false,atmosphereHistory=false;
-    bool ray12Direct=false;
-    const char* atmosphereFailure=nullptr;
-    bool ray12Packed=false;
-    const char* ray12Failure=nullptr;
     unsigned rayAge=0;
     rays::Composition rayStatus=rays::Composition::unavailable;
     float rayLag=0;
@@ -253,13 +240,9 @@ struct Stats {
     const char* simRefused=nullptr;
 };
 
-// Called on scene release. Only publishes an epoch; no graphics calls here.
-void RevokeCloudScene() noexcept;
 class Renderer final {
 public:
     Renderer() noexcept;
-    enum class TimingMode {normal,disabled};
-    explicit Renderer(TimingMode mode) noexcept;
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
@@ -277,7 +260,6 @@ public:
 
     // Retire a mission without stalling either eye or losing the device.
     void RetireRayScene(bool changed) noexcept;
-    void RetireCloudScene(ID3D11DeviceContext* context) noexcept;
     // Release every device resource on a device change.
     void Reset() noexcept;
 
@@ -288,9 +270,6 @@ public:
     bool PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes,
                        const float color[4]) noexcept;
     bool TrailsReady() const noexcept;
-    // Borrow the exact input paired with this eye's completed DXR result.
-    // A probe may copy it externally. The renderer never reads it back.
-    ID3D11ShaderResourceView* RayInput(unsigned eye) const noexcept;
 
     static constexpr int kMaxInstances=65536;   // the taken-over stock cards and the round glows of one view (ours: on the GPU)
     static constexpr int kMaxBatches=1024;
@@ -302,7 +281,6 @@ private:
     struct Impl;
     const char* EnsureContext(ID3D11DeviceContext* context) noexcept;
     std::unique_ptr<Impl> impl_;
-    bool allowQueries_=true;
     // Device-independent, including after a successful upload or a failed device initialization.
     std::vector<std::uint8_t> flipPixels_;
 };

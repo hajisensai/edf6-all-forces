@@ -6,6 +6,9 @@
     bool debug=true;
     int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision and solver tasks
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
+    int worldFlushEvery=8;          // draw batches between two mid-view Flushes while the occlusion queries are read a frame late; 0: the first alone
+    int sceneMeasure=0;             // with debug: 1 samples the scene draws (SCENE lines), 2 keeps the hooks in and samples nothing
+    int perfGpuTime=0;              // with debug: 1 GPU time by pass, recording halves, ring writers (startup); 2 the same hooks idle, 1 <-> 2 live
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
     int d3dCalls=0;                 // developer: record the D3D11 calls to local files (src/d3d_calls): 1 counts, 2 also samples their time. Read once at the device creation
@@ -114,33 +117,6 @@
     bool overloadNoCatchUp=true;    // avoid the 3-tick catch-up spiral under sustained simulation overload: clamp to 1 step/frame while overloaded, keep normal catch-up for isolated spikes (frame_rate_logic.h OverloadPace); live
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
-    bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
-    bool nativeField12=false;       // Optional native D3D12 field depth batches. The regular game draws other batches
-    bool nativeFieldColor12=false;  // Verify all deferred field targets before taking a batch on the selected GPU
-    bool nativeFieldMulti12=false;  // Prefer a dense main-depth block in each view, retaining a single depth transfer
-    bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
-    bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
-    bool nativeMesh12=false;        // Offline native D3D12 model and interleaved field batches with material checks
-    bool nativeInstance12=false;    // Verify ordered instance groups per material, render pass and view before native D3D12 drawing offline
-    bool nativeInterface12=false;   // Offline single-sample masks and validated 8x composites, retaining all samples
-    bool nativeHud12=false;         // Verify native 8x HUD strips independently from the frame compositor in offline missions
-    bool nativeTrails12=false;      // Validate and submit supported trails and particle strips on native D3D12 in confirmed offline sessions
-    bool nativeCompute12=false;     // Offline native D3D12 particle and wind computation with verified GPU handoff
-    bool nativeMarks12=false;       // Verify and submit ordered decal draws offline, using the current decal output
-    bool nativePlant12=false;       // Verify and draw vegetation offline with matching live wind data
-    bool nativeLeaf12=false;        // Validate leaf and billboard vertex generation before using native DX12 offline
-    bool nativeSky12=false;         // Compute the original sky on native D3D12 after validating inputs and outputs offline
-    bool nativeDecal12=false;       // Offline native D3D12 decal preparation with the active view clipping program
-    bool nativeCluster12=false;     // Build light cluster masks on native D3D12 after validating all three output buffers
-    bool nativeLighting12=false;    // Native D3D12 main lighting after verifying each installed shader variant offline
-    bool nativeFXAA12=false;        // Native D3D12 indexed FXAA on verified single-sample HDR targets in offline scenes
-    bool nativeAO12=false;          // Native D3D12 ambient occlusion, verified at initial use during an offline scene
-    bool nativeLayer12=false;       // Verify the original alpha and history shaders on D3D12 before offline-only submission
-    bool nativePostShared12=false;  // Share compatible HDR and history textures only. Working UAVs stay on the native D3D12 device
-    bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
-    bool nativeScars12=false;       // Batch compatible terrain decals and debris on the native volume-cloud queue
-    bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
-    bool nativePresent12=false;     // Native D3D12 presentation queue after the original colour pass, mutually exclusive with D3D11On12
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -758,6 +734,9 @@
     n.debug=ReadBool(L"Debug",n.debug);
     n.perfProbe=ReadInt(L"PerfProbe",static_cast<DWORD>(n.perfProbe));
     n.perfCombat=ReadBool(L"PerfCombat",n.perfCombat);
+    n.worldFlushEvery=ReadInt(L"WorldFlushEvery",static_cast<DWORD>(n.worldFlushEvery));
+    n.sceneMeasure=ReadInt(L"SceneMeasure",static_cast<DWORD>(n.sceneMeasure));
+    n.perfGpuTime=ReadInt(L"PerfGpuTime",static_cast<DWORD>(n.perfGpuTime));
     n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
     n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
     n.d3dCalls=ReadInt(L"D3DCalls",static_cast<DWORD>(n.d3dCalls));
@@ -859,33 +838,6 @@
     n.overloadNoCatchUp=ReadBool(L"OverloadNoCatchUp",n.overloadNoCatchUp);
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
-    n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
-    n.nativeField12=ReadBool(L"NativeField12",n.nativeField12);
-    n.nativeFieldColor12=ReadBool(L"NativeFieldColor12",n.nativeFieldColor12);
-    n.nativeFieldMulti12=ReadBool(L"NativeFieldMulti12",n.nativeFieldMulti12);
-    n.nativeFieldShadow12=ReadBool(L"NativeFieldShadow12",n.nativeFieldShadow12);
-    n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
-    n.nativeMesh12=ReadBool(L"NativeMesh12",n.nativeMesh12);
-    n.nativeInstance12=ReadBool(L"NativeInstance12",n.nativeInstance12);
-    n.nativeInterface12=ReadBool(L"NativeInterface12",n.nativeInterface12);
-    n.nativeHud12=ReadBool(L"NativeHud12",n.nativeHud12);
-    n.nativeTrails12=ReadBool(L"NativeTrails12",n.nativeTrails12);
-    n.nativeCompute12=ReadBool(L"NativeCompute12",n.nativeCompute12);
-    n.nativeMarks12=ReadBool(L"NativeMarks12",n.nativeMarks12);
-    n.nativePlant12=ReadBool(L"NativePlant12",n.nativePlant12);
-    n.nativeLeaf12=ReadBool(L"NativeLeaf12",n.nativeLeaf12);
-    n.nativeSky12=ReadBool(L"NativeSky12",n.nativeSky12);
-    n.nativeDecal12=ReadBool(L"NativeDecal12",n.nativeDecal12);
-    n.nativeCluster12=ReadBool(L"NativeCluster12",n.nativeCluster12);
-    n.nativeLighting12=ReadBool(L"NativeLighting12",n.nativeLighting12);
-    n.nativeFXAA12=ReadBool(L"NativeFXAA12",n.nativeFXAA12);
-    n.nativeAO12=ReadBool(L"NativeAO12",n.nativeAO12);
-    n.nativeLayer12=ReadBool(L"NativeLayer12",n.nativeLayer12);
-    n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
-    n.nativeRayPack12=ReadBool(L"NativeRayPack12",n.nativeRayPack12);
-    n.nativeScars12=ReadBool(L"NativeScars12",n.nativeScars12);
-    n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
-    n.nativePresent12=ReadBool(L"NativePresent12",n.nativePresent12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -1410,6 +1362,9 @@
 #elif defined(EDF6_CONFIG_VALIDATE)
 #undef EDF6_CONFIG_VALIDATE
     n.perfProbe=static_cast<int>(FixInt("PerfProbe",n.perfProbe,0,2));
+    n.worldFlushEvery=static_cast<int>(FixInt("WorldFlushEvery",n.worldFlushEvery,0,256));
+    n.sceneMeasure=static_cast<int>(FixInt("SceneMeasure",n.sceneMeasure,0,2));
+    n.perfGpuTime=static_cast<int>(FixInt("PerfGpuTime",n.perfGpuTime,0,2));
     n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
     n.d3dCalls=static_cast<int>(FixInt("D3DCalls",n.d3dCalls,0,2));
     n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
@@ -1808,6 +1763,33 @@
     n.npcSquadMax=static_cast<int>(FixInt("NpcSquadMax",n.npcSquadMax,n.npcSquadMin,32));
 #elif defined(EDF6_CONFIG_RETIRED)
 #undef EDF6_CONFIG_RETIRED
+    {L"FrameD3D12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePresent12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeCompute12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeCloud12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeRayPack12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeScars12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeField12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeFieldColor12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeFieldMulti12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeFieldShadow12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeMesh12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeInstance12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeMarks12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePlant12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeInterface12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeHud12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeTrails12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeFXAA12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePost12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeLeaf12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeSky12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeDecal12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeCluster12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeLighting12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeAO12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeLayer12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePostShared12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"HeliMoveGain","the flight controller's gains are fixed"},
     {L"HeliBrakeGain","the flight controller's gains are fixed"},
     {L"HeliClimbGain","the flight controller's gains are fixed"},

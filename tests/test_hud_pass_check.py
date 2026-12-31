@@ -6,7 +6,6 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
 sys.path.insert(0,str(Path(__file__).resolve().parent/'autopilot'))
 from hud_pass_check import review
-from streamworld_fringe_analyze import lifecycle
 
 SETUP = ('UI12 hud installed=1 verified=1 mode=native offlineOnly=1\n'
          'UI12 radar installed=1 verified=1 calls=8 mode=native offlineOnly=1\n'
@@ -131,20 +130,6 @@ class HudCheck(unittest.TestCase):
         self.invalid(BASE.replace('offlineOnly=1','offlineOnly=0'))
         self.invalid(BASE+'UI12 hud rejected generation=3 reason=bad hr=80004005 completedBands=2 stock=4')
         self.invalid(BASE+'UI12 hud unavailable n=2 extent=3840x2160 reason=allocation hr=8007000E radar=0 part=0')
-
-    def test_lifecycle_hud_and_trail_switches(self):
-        target = dict(map='NW_DANTI01')
-        def check(text, ini):
-            result = dict(targets=[target],entries=[dict(target=target,problems=[])],
-                          ini=ini,rc=0,unrestored=False,game_running=False,placed_files_remaining=False)
-            lifecycle(result,text)
-            return result
-        text = 'UI12 terminal=1 verified=1 hud=1 trails=0\n'+FULL
-        self.assertTrue(check(text,['NativeHud12=1'])['ok'])
-        self.assertFalse(check(FULL,['NativeHud12=1'])['ok'])
-        self.assertFalse(check(MAP,['NativeHud12=1'])['ui12_hud']['verified'])
-        self.assertFalse(check(MAP,['NativeTrails12=1'])['ui12_trails']['verified'])
-        self.assertFalse(check(text,['NativeTrails12=1','NativeHud12=1'])['ok'])
 
 
 if __name__=='__main__':

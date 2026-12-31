@@ -673,37 +673,6 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
-    for option,name in (('EDF6_UI12','ui12_mode'),('EDF6_MESH_COLOR12','mesh_colour_mode')):
-        mode = os.environ.get(option,'')
-        if mode and mode!='0':
-            extra=('survey',) if name=='ui12_mode' else ('joint','jointproof')
-            if mode not in ('inspect','proof','native')+extra:
-                ap.error(f'unsupported {option} mode')
-            result[name] = mode
-    if result.get('ui12_mode') in ('native','proof'):
-        for route in ('hud','trails'):
-            if os.environ.get('EDF6_UI12_'+route.upper())=='1':
-                result['ui12_'+route+'_requested']=True
-    compute=os.environ.get('EDF6_GPUFX_COMPUTE12','')
-    if compute and compute!='0':
-        if compute not in ('proof','native'):
-            ap.error('unsupported GPUFX compute mode')
-        result['compute12_mode']=compute
-    if os.environ.get('EDF6_UI12_MS')=='1':
-        if result.get('ui12_mode') not in ('native','proof'):
-            ap.error('EDF6_UI12_MS requires EDF6_UI12=proof or native')
-        result['ui12_ms']=True
-    if mesh := os.environ.get('EDF6_MESH12',''):
-        result['mesh12_mode'] = mesh
-        if clip := os.environ.get('EDF6_MESH12_CLIP',''):
-            result['mesh12_clip'] = clip
-    comparison = os.environ.get('EDF6_FIELD_COLOR12_COMPARE','')
-    if comparison and comparison!='0':
-        if comparison not in ('auto','find614','sweep') and not re.fullmatch(r'[1-9][0-9]{0,8}',comparison):
-            ap.error('EDF6_FIELD_COLOR12_COMPARE must be auto, find614, sweep or a positive draw number')
-        result['field_compare'] = comparison
-        result['field_share'] = os.environ.get('EDF6_FIELD_COLOR12_SHARE')=='1'
-        result['field_legacy_span'] = os.environ.get('EDF6_FIELD_LEGACY_SPAN')=='1'
     with gamelease.lease(game, 'Streaming map verification'):
         if drive.game_pids():
             raise RuntimeError('another game is running')

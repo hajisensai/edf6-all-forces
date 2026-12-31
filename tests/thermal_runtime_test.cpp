@@ -26,28 +26,20 @@ struct OpaqueCall {
     const void* commander=nullptr;
     const void* model=nullptr;
     int stage=0;
-    unsigned boundaries=0,submits=0;
-    bool target=false,ordered=false;
+    unsigned submits=0;
+    const void* context=nullptr;
+    const void* view=nullptr;
+    bool target=false,capture=false;
 } opaqueCall;
 void __fastcall RecordSubmit(void* commander,void* model,int pass) {
     ++opaqueCall.submits;
-    opaqueCall.ordered=opaqueCall.ordered && opaqueCall.boundaries==1 && !opaqueCall.target &&
-        opaqueCall.commander==commander && opaqueCall.model==model && opaqueCall.stage==pass &&
-        !crew::thermal::WantsCapture();
+    opaqueCall.commander=commander;opaqueCall.model=model;opaqueCall.stage=pass;
+    opaqueCall.capture=crew::thermal::WantsCapture();
 }
 void __fastcall RecordThermalDraw(void* model,void* ctx,int pass,void* view) {
     ++opaqueCall.submits;
-    const auto* base=static_cast<const unsigned char*>(opaqueCall.commander);
-    opaqueCall.ordered=opaqueCall.ordered && opaqueCall.boundaries==1 && opaqueCall.target && base &&
-        opaqueCall.model==model && opaqueCall.stage==pass && view==base+0xE0 &&
-        ctx==edf::At<void*>(base,0x10) && crew::thermal::WantsCapture();
-}
-}
-namespace crew::mesh12 {
-void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOverride) noexcept {
-    ++opaqueCall.boundaries;
-    opaqueCall.commander=system;opaqueCall.model=object;opaqueCall.stage=pass;opaqueCall.target=thermalOverride;
-    opaqueCall.ordered=!opaqueCall.submits && !thermal::WantsCapture();
+    opaqueCall.target=true;opaqueCall.model=model;opaqueCall.stage=pass;
+    opaqueCall.context=ctx;opaqueCall.view=view;opaqueCall.capture=crew::thermal::WantsCapture();
 }
 }
 namespace crew {
@@ -123,17 +115,18 @@ int main() {
         image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&RecordSubmit)-kSubmit);
         frame.view=drawSystem+0xE0;frame.active=true;frame.shot.Add(heated,2);
         SubmitHook(drawSystem,ordinary,1);
-        check(opaqueCall.ordered && opaqueCall.submits==1 && opaqueCall.boundaries==1 && !opaqueCall.target &&
+        check(opaqueCall.submits==1 && !opaqueCall.target && !opaqueCall.capture &&
               opaqueCall.commander==drawSystem && opaqueCall.model==ordinary && opaqueCall.stage==1,
-              "ordinary opaque dispatch announces the exact model before its original submit");
+              "ordinary opaque dispatch submits the exact model once");
         opaqueCall={};
         SubmitHook(drawSystem,heated,1);
-        check(opaqueCall.ordered && opaqueCall.submits==1 && opaqueCall.boundaries==1 && opaqueCall.target &&
-              opaqueCall.commander==drawSystem && opaqueCall.model==heated && opaqueCall.stage==1 &&
-              !WantsCapture(),"a heat target terminates the colour group before entering its scoped draw");
+        check(opaqueCall.submits==1 && opaqueCall.target && opaqueCall.capture &&
+              opaqueCall.context==drawContext && opaqueCall.view==drawSystem+0xE0 &&
+              opaqueCall.model==heated && opaqueCall.stage==1 &&
+              !WantsCapture(),"only the heat target draws in the capture scope");
         opaqueCall={};
         SubmitHook(drawSystem,heated,3);
-        check(opaqueCall.ordered && opaqueCall.submits==1 && opaqueCall.boundaries==1 && !opaqueCall.target &&
+        check(opaqueCall.submits==1 && !opaqueCall.target && !opaqueCall.capture &&
               opaqueCall.commander==drawSystem && opaqueCall.model==heated && opaqueCall.stage==3,
               "the same heat target in a different pass keeps its original submit");
         frame.active=false;frame.view=nullptr;frame.shot={};image=savedImage;

@@ -1,4 +1,5 @@
 #include "native_bone_update.h"
+#include "scene_draw/measure.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "close_combat.h"
 #include "boarding_rig.h"
@@ -93,6 +94,7 @@ std::atomic<std::uint64_t> paletteInterference{0};
 void __fastcall ObserveWrite(void* ctx,void* resource,unsigned sub,const void* box,const void* src,
                              unsigned pitch,unsigned slice) noexcept {
     const auto submit=reinterpret_cast<UpdateBuffer>(image+kUpdateBuffer);
+    scenedraw::NoteBuffer(resource);
     auto* const cache=viewHistory;
     if(!cache) {
         if(paletteViewOwned.load(std::memory_order_acquire))paletteInterference.fetch_add(1,std::memory_order_release);
@@ -132,6 +134,7 @@ enum class Upload {Skin,Rigid,Constant};
 template<Upload Kind>
 void __fastcall WriteExact(unsigned char* wrapper,void* ctx,const float* src) noexcept {
     const auto upload=reinterpret_cast<UploadFn>(image+kUpload);
+    if(auto* const h=edf::At<const unsigned char*>(wrapper,8))scenedraw::NoteWrite(static_cast<unsigned>(Kind),edf::At<unsigned>(h,0x18));
     auto* const cache=viewHistory;
     if(!cache || cache->updating || cache->generation!=paletteInterference.load(std::memory_order_acquire))
         return upload(wrapper,ctx,src);
@@ -153,7 +156,7 @@ void __fastcall WriteExact(unsigned char* wrapper,void* ctx,const float* src) no
         if(!bytes || !count || count>kPaletteLimit || bytes>count*48u)return upload(wrapper,ctx,src);
     }
     ++stats.eligible;
-    if(cache->Same(resource,holder,wrapper,src,bytes,stats))return;
+    if(cache->Same(resource,holder,wrapper,src,bytes,stats)){scenedraw::NoteSame(static_cast<unsigned>(Kind));return;}
     unsigned offset=cache->used;
     if constexpr(Kind==Upload::Constant) {
         // The material's CPU staging array is mutable. Snapshot before

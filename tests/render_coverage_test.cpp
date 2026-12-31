@@ -63,32 +63,6 @@ static bool Intervals() {
     f.Add(9,Op(255),Path(255));
     REQUIRE(f.rows[1].op==Op::Unknown && f.rows[1].path==Path::Unknown);
 
-    Frame<2> replacements;
-    const auto hud=kSites[Find(0x113EE08)].rva;
-    const auto cmd=Op::ExecuteIndirect;
-    replacements.Credit(hud,cmd,20,1);  // no issued command
-    replacements.Add(hud,cmd,Path::Proof12,2);
-    replacements.Credit(hud,cmd,20,2);  // proof never qualifies
-    replacements.Add(hud,cmd,Path::Native12,2);
-    replacements.Credit(hud,cmd,20,2);  // two commands for twenty inputs
-    replacements.Credit(hud,cmd,20,2);  // duplicate receipt
-    replacements.Add(hud,cmd,Path::Native12,9);
-    replacements.Credit(hud,cmd,1,9);   // a nine-tile split is one input
-    replacements.Credit(0,cmd,1,1);
-    replacements.Credit(hud,cmd,1,0);
-    replacements.Credit(hud,cmd,0,1);
-    replacements.Credit(hud,Op::DrawInstanced,1,1);
-    REQUIRE(replacements.badCredit==7 && replacements.calls==13);
-    REQUIRE(replacements.rows[1].inputs==21 && replacements.rows[1].issued==11);
-    REQUIRE(!replacements.rows[0].inputs && !replacements.rows[0].issued);
-    replacements.Clear();
-    replacements.Add(hud,cmd,Path::Native12,1);
-    REQUIRE(!replacements.badCredit && !replacements.rows[0].inputs && !replacements.rows[0].issued);
-    replacements.Credit(hud,cmd,500,1);
-    replacements.Add(kSites[0].rva,Op::Draw,Path::Native12);
-    replacements.Add(kSites[1].rva,Op::Draw,Path::Native12);
-    replacements.Credit(kSites[1].rva,Op::Draw,3,1); // attribution spilled
-    REQUIRE(replacements.badCredit==1 && replacements.overflow==1 && replacements.calls==3);
     Interval block;
     int a=1,b=2,ctx=3,ctx2=4;
     unsigned emitted=0;
@@ -112,8 +86,8 @@ static bool Intervals() {
     block.Raw(kSites[1],&ctx2);
     block.Resolved(Bit(1),kSites[1].rva,kSites[1].op,Path::Game11,1);
     block.Raw(kSites[1],&ctx);
-    block.Resolved(Bit(1),kSites[1].rva,Op::DrawIndexedInstanced,Path::Native12,10);
-    block.Resolved(Bit(1),kSites[1].rva,Op::DrawIndexedInstanced,Path::Native12,10);
+    block.Resolved(Bit(1),kSites[1].rva,Op::DrawIndexedInstanced,Path::Extra11,10);
+    block.Resolved(Bit(1),kSites[1].rva,Op::DrawIndexedInstanced,Path::Extra11,10);
     REQUIRE(block.End(&b,true,send)==Boundary::Complete && emitted==1 && calls==22);
     REQUIRE(uncertain==1 && overlap==1 && block.losses==3 && block.menu==1);
     block.Mark(&ctx2);
@@ -258,27 +232,25 @@ static bool Session(bool abort) {
     REQUIRE(Enabled() && lines.size()==1);
     Count(0,Op::Draw,Path::Unknown,198);
     HostMock inactive{};
-    Host11(HostStage::hud,&inactive).Flush();
+    Host11(HostStage::rays,&inactive).Flush();
     REQUIRE(inactive.called==1 && !current.frame.transfers && !current.frame.otherHost);
     Present(&chain,true);
     REQUIRE(reported==0);
     World(&c,true);
     Count(kSites[0].rva,Op::DrawIndexed,Path::Game11,2);
-    Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Native12,3);
-    Published(kSites[0].rva,Op::DrawIndexedInstanced,12,3);
-    Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Proof12,11);
+    Count(Channel::ray_dispatch,Op::Dispatch,Path::Extra12,3);
     Count(kSites[0].rva,Op::Dispatch,Path::Bridge11,1);
     Count(Channel::particle_indirect,Op::DrawIndexedInstancedIndirect,Path::Extra11,3);
     Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11);
-    REQUIRE(!Tag(Channel(255)) && !Tag(Channel::unknown) && Tag(Channel::particle_indirect)==0xFF000018u);
-    auto commands=Host11(HostStage::hud,&c);
+    REQUIRE(!Tag(Channel(255)) && !Tag(Channel::unknown) && Tag(Channel::particle_indirect)==0xFF000014u);
+    auto commands=Host11(HostStage::rays,&c);
     unsigned value=0;
     commands.CopyResource(&value,64u);
     commands.UpdateSubresource(value,nullptr);
     REQUIRE(commands.Signal(&value,0x100000007ull)==E_ABORT && value==64);
     REQUIRE(commands.Wait(&value,19)==S_FALSE);
     struct Handle { HostMock* value;HostMock* Get() const {return value;} };
-    Host11(HostStage::model,Handle{&c}).Flush();
+    Host11(HostStage::effects,Handle{&c}).Flush();
     REQUIRE(c.preserved && c.called==5 && value==64 && current.frame.transfers==5);
     Host11(HostStage::flip,&inactive).Flush();
     std::thread worker([](){
@@ -288,12 +260,13 @@ static bool Session(bool abort) {
     worker.join();
     Present(&chain,true);
     REQUIRE(reported==1);
-    REQUIRE(lines.size()==5 && lines[2]=="RCOV published frame=1 part=1 data=10F8CE.3.12.3,");
-    REQUIRE(lines[3]=="RCOV host11 frame=1 part=1 data=7.8.1,11.0.1,11.5.1,11.6.1,11.7.1,");
-    REQUIRE(lines[4].find("credits=1 creditParts=1 badCredit=0 transfers=5 hostRows=5 hostParts=1 "
+    REQUIRE(lines.size()==4 && lines[0].find("RCOV begin version=6 ")==0);
+    REQUIRE(lines[1].find("FF00000D.2.7.3,")!=std::string::npos);
+    REQUIRE(lines[2]=="RCOV host11 frame=1 part=1 data=0.8.1,1.0.1,1.5.1,1.6.1,1.7.1,");
+    REQUIRE(lines[3].find("conflict=0 transfers=5 hostRows=5 hostParts=1 "
                           "failedSync=1 otherHost=2")!=std::string::npos);
     REQUIRE(!current.frame.transfers && !current.frame.failedSync && !current.frame.otherHost);
-    REQUIRE(!current.frame.host[unsigned(HostStage::model)][unsigned(HostOp::Flush)]);
+    REQUIRE(!current.frame.host[unsigned(HostStage::effects)][unsigned(HostOp::Flush)]);
     World(&c,true);
     if(abort) {
         Tick(false);

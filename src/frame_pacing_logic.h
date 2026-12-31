@@ -40,8 +40,8 @@ constexpr bool WideSurface(TrialExtent raw,TrialExtent client,TrialExtent visibl
            ((visible==content && offset==TrialExtent{512,0}) || (visible==raw && offset==TrialExtent{}));
 }
 constexpr bool MeasurementSurface(bool explicitRequest,bool enabled,bool debug,bool measuring,
-                                  bool native,bool translated,bool samples,bool driver,bool vr) noexcept {
-    return explicitRequest && enabled && debug && measuring && native && !translated && !samples && driver && !vr;
+                                  bool flip,bool samples,bool driver,bool vr) noexcept {
+    return explicitRequest && enabled && debug && measuring && flip && !samples && driver && !vr;
 }
 constexpr bool MeasurementWindow(TrialExtent raw,TrialExtent viewport,TrialExtent content,unsigned mode,
                                  unsigned samples,unsigned quality,bool hidden,bool offline,
@@ -57,8 +57,8 @@ constexpr bool MeasurementResult(TrialExtent internal,TrialExtent colour,unsigne
     return internal==kMeasureExtent && colour==internal && sourceSamples==8 &&
            chain==internal && back==internal && outputSamples==1 && windowed && unchanged;
 }
-constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip,bool translated) noexcept {
-    return (requested==4 || requested==8) && debug && measuring && !flip && !translated;
+constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip) noexcept {
+    return (requested==4 || requested==8) && debug && measuring && !flip;
 }
 inline bool SampleCopy(const void* native,int requested,DeviceParams& copy) noexcept {
     if(!native || (requested!=4 && requested!=8))return false;
@@ -107,8 +107,14 @@ constexpr std::uint64_t SleepCounts(std::uint64_t remaining,std::uint64_t freque
 struct WorldFlushPolicy {
     unsigned batches=0;
     bool latent=false;
+    unsigned every=8;   // draw batches between two submissions; 0: the view's first alone
     bool Submit(unsigned command) noexcept {
-        if(command==4)return (batches++ & 7u)==0; // first and every eighth draw batch in this view
+        if(command==4) {
+            const auto n=batches++;
+            // Same-frame queries are waited on inside the view: they keep the short interval.
+            const auto step=latent ? every : 8u;
+            return step ? n%step==0 : n==0;
+        }
         if(command==5 && latent)return false;
         return command!=0 && command!=1;
     }

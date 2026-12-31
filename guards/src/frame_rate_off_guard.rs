@@ -46,13 +46,9 @@ pub fn run(r: &Repo) -> Res {
     // creation's hook goes in only when it is asked for (the review of #386, 1 and 2).
     r.need(!re!(r"(?im)^\s*;?\s*FrameRateFlip\s*=").is_match(&ini), "the shipped ini has no FrameRateFlip key")?;
     r.need(re!(r"\bbool frameRateFlip=false;").is_match(&config), "Config::frameRateFlip defaults to off")?;
-    // The independent native presenter also needs a single-sampled flip
-    // chain. It cannot run on the translated whole-frame backend.
-    r.need(re!(r"\bbool nativePresent12=false;").is_match(&config), "native presentation is opt-in")?;
-    r.need(re!(r"(?m)^NativePresent12=0$").is_match(&ini), "the shipped ini leaves native presentation off")?;
-    let flip = re!(r"const bool wantFlip=c\.frameRateFlip \|\| \(c\.nativePresent12 && !c\.frameD3D12\);\s*const bool present=InstallSwapFlip\(wantFlip\);");
+    let flip = re!(r"const bool wantFlip=c\.frameRateFlip;\s*const bool present=InstallSwapFlip\(wantFlip\);");
     r.need(flip.is_match(body) && body.matches("InstallSwapFlip(").count()==1,
-           "only the flip switch or an independent native presenter selects the flip chain")?;
+           "only the flip switch selects the flip chain")?;
     let sf = r.expanded_code("src/swap_flip.cpp")?;
     let install = sf.split_once("bool InstallSwapFlip(bool flipModel)").map_or("", |s| s.1);
     let at = ["if(!InstallPresent())return false;", "if(!flipModel)return true;", "callTo(kColourCall", "callTo(kCreateCall"].map(|w| find(install, w));

@@ -31,10 +31,7 @@
 #include "render_transfer11.h"
 #include "swap_flip.h"
 #include "swap_flip_hud.h"
-#include "gpufx/gpufx_ui12_game.h"
 #include "render_coverage.h"
-#include "config.h"
-#include "dx12_present.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "memory.h"
@@ -106,15 +103,14 @@ void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
 }
 
 // 0x1120EE0 acquires the colour texture and makes its RTV. Redirect
-// only that call. Capture, overlays and DXGI still see the presented
-// buffer. The swap chain owns its private target through COM, so no old
+// only that call. The swap chain owns its private target through COM, so no old
 // target survives a device rebuild through a plugin cache.
 using Microsoft::WRL::ComPtr;
 constexpr unsigned kColourCall=0x1120F17;
 constexpr unsigned char kColourSig[]={0x48,0x8B,0xCB,0xFF,0x50,0x48};
 constexpr unsigned char kColourArgs[]={0x4C,0x8D,0x05,0x9B,0xA5,0x91,0x00,0x33,0xD2};
 constexpr GUID kMultisampleTarget={0x56732baf,0xb652,0x4bee,{0x90,0x2e,0x8c,0xb3,0xa7,0xe9,0xad,0x6a}};
-bool colourHook=false,nativeRequested=false;
+bool colourHook=false;
 ComPtr<ID3D11Texture2D> ColourOf(IDXGISwapChain* chain) noexcept {
     ComPtr<ID3D11Texture2D> target;
     UINT size=sizeof(ID3D11Texture2D*);
@@ -202,7 +198,7 @@ HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid
     return chain->GetBuffer(index,iid,out);
 }
 bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Texture2D** out) noexcept {
-    if(!colourHook || (desc.SampleDesc.Count>1 && !hudHooks) || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
+    if(!colourHook || !hudHooks || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
        !(desc.BufferUsage&DXGI_USAGE_RENDER_TARGET_OUTPUT) ||
        (desc.BufferUsage&DXGI_USAGE_UNORDERED_ACCESS))return false;
     const auto format=desc.BufferDesc.Format;
@@ -217,12 +213,6 @@ bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Text
     d.MipLevels=1;d.ArraySize=1;d.SampleDesc=desc.SampleDesc;d.Format=format;
     d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
     if(desc.BufferUsage&DXGI_USAGE_SHADER_INPUT)d.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
-    if(ui12::NeedsHudSource() && d.SampleDesc.Count==8 && d.SampleDesc.Quality==UINT_MAX &&
-       d.Format==DXGI_FORMAT_R8G8B8A8_UNORM && !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
-        auto trial=d;trial.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
-        if(SUCCEEDED(dev->CreateTexture2D(&trial,nullptr,out)))return true;
-        Log("FLIP HUD optional SRV unavailable, keeping the original render target");
-    }
     return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,out));
 }
 
@@ -246,8 +236,7 @@ void ResolveColour(IDXGISwapChain* chain) noexcept {
 // In place of the chain's Present at 0x1118B45 (`call [rax+40h]`: the leaf stub at 0x1118B36 loads rax with
 // presentTable, whose slot 8 is this), render thread. The chain's own Present, then the counts.
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
-    auto presenter=nativeRequested ? present12::Presenter::Of(chain) : ComPtr<present12::Presenter>{};
-    if(colourHook && !presenter)ResolveColour(chain);
+    if(colourHook)ResolveColour(chain);
     if(flags&DXGI_PRESENT_ALLOW_TEARING) {
         BOOL exclusive=FALSE;
         if(sync || FAILED(chain->GetFullscreenState(&exclusive,nullptr)) || exclusive)flags&=~DXGI_PRESENT_ALLOW_TEARING;
@@ -255,16 +244,6 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
     if(const SwapFlipPresentFn calls=callsPresent.load(std::memory_order_acquire))calls(chain);
-    if(presenter) {
-        const auto submitted=presenter->Submit(chain);
-        if(FAILED(submitted)) {
-            if(!failedCalls++)Log("PRESENT12 submission failed hr=%08lX",submitted);
-            coverage::Present(chain,false);
-            return submitted;
-        }
-        if(presenter->Frames()==1 || !(presenter->Frames()%600))
-            Log("PRESENT12 direct frames=%llu ring_waits=%u",presenter->Frames(),presenter->Waits());
-    }
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
     coverage::Present(chain,hr==S_OK && !(flags&DXGI_PRESENT_TEST));
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
@@ -293,7 +272,7 @@ HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHA
     tearingFlags=0;
     waitable.store(nullptr);
     ComPtr<ID3D11Texture2D> colour;
-    if((desc->SampleDesc.Count>1 || nativeRequested) && !PrepareColour(device,*desc,colour.GetAddressOf())) {
+    if(desc->SampleDesc.Count>1 && !PrepareColour(device,*desc,colour.GetAddressOf())) {
         Log("FLIP kept blt: %ux%u format=%u samples=%u usage=%x windowed=%d",
             desc->BufferDesc.Width,desc->BufferDesc.Height,static_cast<unsigned>(desc->BufferDesc.Format),
             desc->SampleDesc.Count,desc->BufferUsage,desc->Windowed);
@@ -306,19 +285,7 @@ HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHA
     const bool tearing=flip.Windowed && TearingSupported(factory);
     if(tearing)flip.Flags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     if(waitableLatency)flip.Flags|=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    HRESULT hr=E_NOINTERFACE;
-    if(nativeRequested && colour && out && flip.Windowed) {
-        hr=present12::Presenter::Create(factory,colour.Get(),flip,out);
-        D3D11_TEXTURE2D_DESC actual{};
-        colour->GetDesc(&actual);
-        Log("PRESENT12 direct %ux%u source_samples=%u format=%u status=%08lX %s",
-            actual.Width,actual.Height,actual.SampleDesc.Count,static_cast<unsigned>(actual.Format),
-            hr,SUCCEEDED(hr) ? "active" : "unavailable");
-    }
-    if(FAILED(hr)) {
-        if(desc->SampleDesc.Count==1)colour.Reset();
-        hr=create(factory,device,&flip,out);
-    }
+    const HRESULT hr=create(factory,device,&flip,out);
     if(SUCCEEDED(hr)) {
         if(colour && FAILED((*out)->SetPrivateDataInterface(kMultisampleTarget,colour.Get()))) {
             (*out)->Release();*out=nullptr;
@@ -383,11 +350,8 @@ bool InstallPresent() noexcept {
 
 long CaptureBackBuffer(IDXGISwapChain* chain,ID3D11Texture2D** out) noexcept {
     if(!chain || !out)return E_POINTER;
-    *out=nullptr;
-    if(nativeRequested) {
-        UINT n=sizeof(*out);
-        if(SUCCEEDED(chain->GetPrivateData(present12::kColour,&n,out)) && *out)return S_OK;
-    }
+    *out=ColourOf(chain).Detach();
+    if(*out)return S_OK;
     return chain->GetBuffer(0,IID_PPV_ARGS(out));
 }
 
@@ -424,7 +388,6 @@ void SwapFlipWait() noexcept {
 }
 
 bool InstallSwapFlip(bool flipModel) noexcept {
-    nativeRequested=Cfg().nativePresent12 && !Cfg().frameD3D12;
     if(!edf::Matches(image,kCreateCall,kCreateSig,sizeof(kCreateSig)) ||
        (!presentInstalled && !edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig)))) {
         Log("FLIP the swap chain's creation or Present is not where docs/re/frame-pacing-re.md has them: blt model kept");

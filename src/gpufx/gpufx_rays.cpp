@@ -48,7 +48,6 @@ struct Slot {
     ComPtr<ID3D12Resource> source;
     unsigned char* mapped=nullptr;
     Surface input,output;
-    ComPtr<ID3D12Fence> nativeProducer;
     ComPtr<ID3D11RenderTargetView> pack;
     D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{},bankTable{};
     D3D12_CPU_DESCRIPTOR_HANDLE bankStart{};
@@ -492,8 +491,8 @@ struct Bridge::Impl {
         const HRESULT imported=graphics->OpenSharedFence(share,IID_PPV_ARGS(&produced));CloseHandle(share);
         return Ok(imported,"DX11 producer import");
     }
-    // D3D11On12 imports can cost a millisecond per pair. Spread them over
-    // frames and leave the first actual pack + producer signal its own slot.
+    // Spread shared texture imports over frames so the first actual pack
+    // and producer signal have their own slot.
     void AttachNext() noexcept {
         reason=S_FALSE;
         if(!attached && !AttachFences())return;
@@ -827,7 +826,7 @@ struct Bridge::Impl {
         return Ok(list->Close(),"DXR close");
     }
     bool Dispatch(const Camera& camera,const Triangle* triangles,bool asynchronous,const Actor* actors,unsigned count,const Snapshot& snapshot,
-                  const ActorSnapshot& actorSnapshot,const scene12::Packed* native) noexcept {
+                  const ActorSnapshot& actorSnapshot) noexcept {
         if(!packed || failure)return false;
         packed=false;valid=false;
         if(camera.width!=kWidth || camera.height!=kHeight || camera.additional>kMaxExtra ||
@@ -838,20 +837,9 @@ struct Bridge::Impl {
            !(std::abs(camera.projection[1])>1.e-6f))return false;
         Slot& s=slots[serial%kFrames];
         if(!Record(s,camera,triangles,nullptr,nullptr,actors,count,snapshot))return false;
-        // For a native pack, wait for the exact direct-queue write to
-        // this slot. The DX11 immediate context is not the producer.
-        // A host pack keeps its own monotonic timeline across mode changes.
-        if(native) {
-            if(!native->Describes(s.input.texture.Get()) ||
-               native->written->GetCompletedValue()==UINT64_MAX)return false;
-            s.nativeProducer=native->written;
-            if(!Ok(queue->Wait(s.nativeProducer.Get(),native->value),"DXR native pack wait"))return false;
-        } else {
-            s.nativeProducer.Reset();
-            if(!Ok(crew::coverage::Host11(crew::coverage::HostStage::rays,context).Signal(produced.Get(),serial+1),"DX11 signal"))return false;
-            if(!asynchronous)crew::coverage::Host11(crew::coverage::HostStage::rays,context).Flush();
-            if(!Ok(queue->Wait(producer.Get(),serial+1),"DXR wait"))return false;
-        }
+        if(!Ok(crew::coverage::Host11(crew::coverage::HostStage::rays,context).Signal(produced.Get(),serial+1),"DX11 signal"))return false;
+        if(!asynchronous)crew::coverage::Host11(crew::coverage::HostStage::rays,context).Flush();
+        if(!Ok(queue->Wait(producer.Get(),serial+1),"DXR wait"))return false;
         ID3D12CommandList* commands[]{list.Get()};queue->ExecuteCommandLists(1,commands);
         // Mesh reconstruction and inline ray queries. BLAS builds and
         // the private pipeline warmup are not workload dispatches.
@@ -1051,21 +1039,12 @@ ID3D12Resource* Bridge::PreparedTarget() const noexcept {
     return nullptr;
 }
 bool Bridge::Trace(const Camera& camera,const Triangle* extra,bool asynchronous,const Actor* actors,unsigned count,const Snapshot& snapshot,
-                   const ActorSnapshot& actorSnapshot,const scene12::Packed* native) noexcept {
+                   const ActorSnapshot& actorSnapshot) noexcept {
 #ifdef EDF6_DXR
-    return state_ && state_->Dispatch(camera,extra,asynchronous,actors,count,snapshot,actorSnapshot,native);
+    return state_ && state_->Dispatch(camera,extra,asynchronous,actors,count,snapshot,actorSnapshot);
 #else
-    (void)camera;(void)extra;(void)asynchronous;(void)actors;(void)count;(void)snapshot;(void)actorSnapshot;(void)native;return false;
+    (void)camera;(void)extra;(void)asynchronous;(void)actors;(void)count;(void)snapshot;(void)actorSnapshot;return false;
 #endif
-}
-scene12::History Bridge::NativeHistory() const noexcept {
-#ifdef EDF6_DXR
-    if(state_ && state_->valid && state_->shown) {
-        const auto& shown=*state_->shown;
-        return {shown.input.texture.Get(),shown.output.texture.Get(),state_->fence.Get(),shown.complete};
-    }
-#endif
-    return {};
 }
 ID3D11ShaderResourceView* Bridge::Result() const noexcept {
 #ifdef EDF6_DXR
