@@ -4,4 +4,6 @@
 namespace crew {
 // Before the application's init, after InstallFramePacing (the gate waits through its TickWait).
 void InstallFrameRate() noexcept;
+// The system update and frame gate were installed on the stock timing path.
+bool RecordDriverReady() noexcept;
 }  // namespace crew

@@ -30,6 +30,7 @@
 // that caught up (n > 1). With the gate on that count is in frames, not ticks; the plugin passes its own: 0 when the
 // cap is above the display's refresh rate or there is none, else 1 but for 8 ticks after a catch-up.
 #include "frame_rate.h"
+#include "picture_modes.h"
 #include "scene_draw/view_events.h"
 #include "frame_rate_view.h"
 #include "frame_rate_objects.h"
@@ -343,6 +344,7 @@ void ClearForUi(unsigned char* table) noexcept {
 }
 
 void SystemUpdateHook(void* system,float dt,int n) {
+    if(n>0)picture::Latch();
     void* const input=*reinterpret_cast<void**>(image+kInputManager);
     if(gateOn) {
         const std::uint64_t seed=*reinterpret_cast<const volatile std::uint64_t*>(image+kRandomSeed);
@@ -369,6 +371,7 @@ void SystemUpdateHook(void* system,float dt,int n) {
     framerateview::BeginFrame(n>0 ? static_cast<std::uint32_t>(n) : 0u,gateOn && n==0 ? frameAlpha : 1.0f);
     const std::uint64_t workStart=gateOn && n>0 ? Now() : 0;
     reinterpret_cast<SystemUpdateFn>(image+kSystemUpdate)(system,dt,n);
+    if(n>0)picture::NoteSteps(static_cast<std::uint32_t>(n));
     if(workStart)overloadPace.NoteWork(Now()-workStart,static_cast<std::uint32_t>(n),tickPeriod);
 }
 
@@ -574,6 +577,11 @@ bool InstallSync() noexcept {
     return true;
 }
 }  // namespace
+
+bool RecordDriverReady() noexcept {
+    // InstallFramePacing rejects both a loaded and a pending EDF6VR.
+    return gateOn && viewOn && FramePacingTickWaitInstalled();
+}
 
 void InstallFrameRate() noexcept {
     const Config& c=Cfg();

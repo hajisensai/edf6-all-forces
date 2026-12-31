@@ -141,6 +141,56 @@ struct World {
     }
 };
 
+void Window() {
+    World w;
+    w.listed.push_back(Make(kInside));w.listed.push_back(Make(kInside));
+    w.tick=18;w.Lay();w.Record(nullptr);
+    Captured c;
+    Expect(Capture(2000,c) && c.models==2,"two owners in a new capture");
+    const auto view=Main().AcquireLast(w.tick,.3f);
+    RecordedPose rows[2]{};
+    auto* const owner=w.listed[0]->memory.get();
+    auto& model=*w.listed[0]->models[0];
+    auto* const inst=model.at+0xA0;
+    auto read=[&]() {
+        return view && RecordedPoses(*view.cur,rows,std::size(rows));
+    };
+    BeginRecord();
+    Expect(read() && !rows[0].output && !rows[1].output,"previous recording never authorizes a pose");
+    w.Record(nullptr);
+    Expect(read() && rows[0].output==model.pose.data() && rows[0].owner==owner && rows[0].instance==inst &&
+           rows[1].output && rows[0].id!=rows[1].id,"heard by the live recording");
+    Put(owner,kSelfCtrl,w.listed[1]->control.get());
+    Expect(read() && !rows[0].output && rows[1].output,"stale weak identity excluded");
+    Put(owner,kSelfCtrl,w.listed[0]->control.get());
+    w.table[0]=nullptr;
+    Expect(read() && !rows[0].output,"unlisted owner excluded");
+    w.table[0]=owner;
+    owner[scene::kObjFlags]|=scene::kObjDeleted;
+    Expect(read() && !rows[0].output,"deleted owner excluded");
+    owner[scene::kObjFlags]=0;
+    Put(inst,0x30,w.listed[1]->models[0]->pose.data());
+    Expect(read() && !rows[0].output,"reallocated pose excluded");
+    Put(inst,0x30,model.pose.data());
+    Put(inst,0x10,w.listed[1]->models[0]->records.data());
+    Expect(read() && !rows[0].output,"swapped bone records excluded");
+    Put(inst,0x10,model.records.data());
+    const auto n=At<std::uint64_t>(inst,0x20);
+    Put<std::uint64_t>(inst,0x20,n-1);
+    Expect(read() && !rows[0].output,"resized skeleton excluded");
+    Put<std::uint64_t>(inst,0x20,n);
+    Put<unsigned>(w.system.get(),0xCE0,19);
+    Expect(!read(),"window rejects a stale tick");
+    Put<unsigned>(w.system.get(),0xCE0,w.tick);
+    Expect(read() && rows[0].output==model.pose.data(),"revalidated the intended owner");
+    const float off[3]={64.f,0.f,0.f};
+    TellOriginShifted(off);
+    Expect(!read(),"move between capture and recording needs a new capture");
+    Forget();
+    Expect(!read(),"scene reset invalidates a retained view for writes");
+    Main().Release();
+}
+
 void Run() {
     World w;
     for(int i=0;i<300;++i)w.listed.push_back(Make(static_cast<Kind>(i%kKinds)));
@@ -244,6 +294,7 @@ int main() {
            "disabled capture has no observer or origin hook");
     Expect(Listen(false) && !native_bones::record::heard && !OriginShiftHook::first,"probing availability registers nothing");
     Run();
+    Window();
     const auto* installed=OriginShiftHook::first;
     Expect(installed && Listen(false) && !native_bones::record::heard,"capture stopped");
     Expect(Listen(true) && OriginShiftHook::first==installed,"recapture never double-registers the origin hook");

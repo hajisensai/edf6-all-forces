@@ -73,7 +73,15 @@ struct Found {
 };
 std::vector<Bytes> objects;
 std::vector<Found> found;
-std::vector<Bytes> skeletons;                    // by row, for Compare alone
+struct Source {
+    Bytes object,control,instance,records;
+    float* pose;
+    ObjId id;
+    std::uint32_t part;
+};
+// Owner-only side table. Its identities die at the next capture.
+std::vector<Source> skeletons;
+edf::HashIndex<const void*> listedOwners,recordedInstances;
 struct Last { float pos[3],up[3],ahead[3]; std::uint32_t generation=0; };
 std::vector<Last> lasts;                         // by slot: the first model's root a step ago
 void Hold(void* control) noexcept { objref::Retain(control); }
@@ -292,7 +300,7 @@ void Copy(void* ctx,std::uint32_t begin,std::uint32_t end) noexcept {
             const auto* again=f.cls->rerooted;
             odd+=again && skeleton==f.object+again->skeleton ? WriteRerooted(*again,f.object,records,count,to.bones+bone,r)
                                                              : WriteBones(records,count,to.bones+bone,r);
-            skeletons[row]=skeleton;
+            skeletons[row]={f.object,f.control,skeleton,records,At<float*>(skeleton,kPose),f.id,part};
             ++row;bone+=count;
         });
         // The object jumped: its first model's root, against a step ago.
@@ -437,7 +445,7 @@ void CompareStep(Compared& out) {
     Checking c{v.cur->Data<RootRow>(Section::Roots),v.cur->Data<BoneRow>(Section::Poses)};
     if(!c.rows || !c.bones)return;
     rowOf.Clear();
-    for(std::size_t i=0;i<skeletons.size();++i)rowOf.Set(skeletons[i],static_cast<int>(i));
+    for(std::size_t i=0;i<skeletons.size();++i)rowOf.Set(skeletons[i].instance,static_cast<int>(i));
     checks.resize(synced.size());
     if(workers::ParallelFor(workers::Lane::Sim,static_cast<std::uint32_t>(synced.size()),16,&CheckRows,&c))return;
     out.ran=true;
@@ -470,6 +478,56 @@ void NameOf(const void* vtable,char (&out)[64]) noexcept {
         out[i]=0;
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
+bool Eligible(const Source& s,const RootRow& row) noexcept {
+    if(s.id!=row.id || s.part!=row.part || !row.poseCount || row.poseCount>kMostBones ||
+       !s.object || !s.control || !s.instance || !s.records || !s.pose || listedOwners.Find(s.object)<0)return false;
+    const auto seen=recordedInstances.Find(s.instance);
+    if(seen<0 || synced[static_cast<std::size_t>(seen)].owner!=s.object)return false;
+    // Only now may we touch the current recording's owner and instance.
+    // A reused address with a different control block is a different actor.
+    if((s.object[scene::kObjFlags]&scene::kObjDeleted) || At<Bytes>(s.object,kSelf)!=s.object ||
+       At<Bytes>(s.object,kSelfCtrl)!=s.control || At<std::int32_t>(s.control,edf::kCtrlUses)<=0 ||
+       At<std::uint64_t>(s.instance,kBoneCount)!=row.poseCount || At<Bytes>(s.instance,kRecords)!=s.records ||
+       At<float*>(s.instance,kPose)!=s.pose)return false;
+    const auto dst=reinterpret_cast<std::uintptr_t>(s.pose);
+    const auto rec=reinterpret_cast<std::uintptr_t>(s.records);
+    const auto inst=reinterpret_cast<std::uintptr_t>(s.instance);
+    const auto bytes=std::size_t(row.poseCount)*64;
+    if((dst<rec ? rec-dst<bytes : dst-rec<std::size_t(row.poseCount)*kBoneStride) ||
+       (dst<inst ? inst-dst<bytes : dst-inst<0xB1))return false;
+    return Readable(s.pose,bytes,true);
+}
+
+bool CheckRecording(const Snapshot& cur,RecordedPose* out,std::size_t n) {
+    const auto system=static_cast<Bytes>(scene::ObjectManager());
+    const auto* rows=cur.Data<RootRow>(Section::Roots);
+    if(!system || !rows || !out || n!=cur.Rows(Section::Roots) || n!=skeletons.size() ||
+       capturedTick!=cur.Header().tick || At<std::uint32_t>(system,kTick)!=capturedTick ||
+       capturedMoves!=originMoves)return false;
+    const auto size=At<std::uint64_t>(system,kListCount);
+    const auto* list=At<Bytes const*>(system,kList);
+    if(size>kMostObjects || (size && !list))return false;
+    listedOwners.Clear();
+    for(std::size_t i=0;i<size;++i)if(list[i])listedOwners.Set(list[i],static_cast<int>(i));
+    recordedInstances.Clear();
+    for(std::size_t i=0;i<synced.size();++i) {
+        const auto& entry=synced[i];
+        const auto existing=recordedInstances.Find(entry.skeleton);
+        if(existing==-1)recordedInstances.Set(entry.skeleton,static_cast<int>(i));
+        else if(existing>=0 && synced[static_cast<std::size_t>(existing)].owner!=entry.owner)
+            recordedInstances.Set(entry.skeleton,-2);  // ambiguous owner
+    }
+    for(std::size_t i=0;i<n;++i) {
+        const auto& s=skeletons[i];
+        out[i]={};
+        if(Eligible(s,rows[i]))out[i]={s.object,s.control,s.instance,s.pose,s.id,s.part,rows[i].poseCount};
+    }
+    return true;
+}
+bool RecordingCaught(const Snapshot& cur,RecordedPose* out,std::size_t n) noexcept {
+    try { return CheckRecording(cur,out,n); }
+    catch(const std::bad_alloc&) { return false; }
+}
 void ForgetIds() { Ids().Clear(); }
 }  // namespace
 
@@ -482,6 +540,13 @@ bool Listen(bool on) noexcept {
     }
     native_bones::record::heard=on ? &Heard : nullptr;
     return true;
+}
+const unsigned char* CaptureSystem() noexcept {
+    return static_cast<Bytes>(scene::ObjectManager());
+}
+bool RecordedPoses(const Snapshot& cur,RecordedPose* rows,std::size_t n) noexcept {
+    __try { return RecordingCaught(cur,rows,n); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void BeginRecord() noexcept { synced.clear(); }
 
@@ -502,7 +567,8 @@ void Forget() noexcept {
     ForgetIds();
     Main().Clear();
     capturedTick=~std::uint64_t{0};
-    synced.clear();
+    synced.clear();skeletons.clear();objects.clear();found.clear();
+    rowOf.Clear();listedOwners.Clear();recordedInstances.Clear();
 }
 void LogFindings(const char* stage) noexcept {
     for(const auto& o:odds) {

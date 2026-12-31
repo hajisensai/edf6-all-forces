@@ -36,6 +36,16 @@ void NoteRootRefusal(framerate::Refusal) noexcept { ++refusals; }
 }  // namespace frameobjects
 // R1's deferred hit poses (frame_rate_tick_pose.cpp, patched code: not run here): installed with the view, flushed at
 // each fence after the blends go.
+namespace picture {
+Modes active;
+bool owned=false;
+int draws=0,restored=0;
+float fraction=0;
+const Modes& Now() noexcept {return active;}
+bool OwnsPoses() noexcept {return owned;}
+void DrawPoses(float alpha) noexcept {++draws;owned=true;fraction=alpha;}
+void RestorePoses() noexcept {++restored;owned=false;}
+}
 namespace tickpose {
 int installs=0,flushes=0;
 bool Install() noexcept { ++installs; return true; }
@@ -640,6 +650,29 @@ void RootIdentity() {
 // 4b. Where the poses are written: not at BeginFrame (System::Update deletes objects after it), not at the render
 // recording's call (0x1198FA4: the recording copies the poses again before it draws), at its first projection, once; the
 // end fence puts them back.
+void SnapshotWindow() {
+    Reset();
+    picture::active.poses=true;
+    const auto samples=frameobjects::samples,legacy=frameobjects::poses,flushed=tickpose::flushes;
+    recordProjections=2;
+    Frame0(.25f);
+    Check(picture::draws==1 && picture::fraction==.25f && picture::owned,"one snapshot draw at the first projection");
+    Check(frameobjects::samples==samples && frameobjects::poses==legacy,"no live object sampling beside a snapshot");
+    picture::active.poses=false;
+    Fence();
+    Check(!picture::owned && picture::restored==1 && tickpose::flushes==flushed+1,
+          "restore at the fence follows the owner even after a switch");
+    picture::active.poses=true;
+    BeginTick(1);
+    Check(picture::draws==1 && frameobjects::samples==samples,"a stepped frame keeps the recorded matrices");
+    Fence();
+    picture::active.poses=false;
+    recordProjections=1;
+    Frame0(.25f);
+    Check(frameobjects::samples==samples+1 && frameobjects::poses==legacy+1,"legacy path resumes after disable");
+    Fence();
+}
+
 void RecordPoint() {
     Reset();
     stepImage=ImageFor(reinterpret_cast<std::uintptr_t>(&StandInStep),kCameraStep);
@@ -863,6 +896,7 @@ int main() {
     CameraCuts();
     PrevCur();
     Roots();
+    SnapshotWindow();
     RecordPoint();
     Riding();
     RootSampling();
