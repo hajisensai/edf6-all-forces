@@ -1,4 +1,4 @@
-// scene_draw/material_key.h on made-up materials: no game file is read.
+// Synthetic materials, using verified native handler addresses when EDF.dll is supplied.
 #include "scene_draw/material_key.h"
 #include <cstdio>
 #include <cstring>
@@ -16,7 +16,7 @@ struct Memory {
     Byte* Block(std::size_t bytes) {blocks.emplace_back(bytes/8+1);return reinterpret_cast<Byte*>(blocks.back().data());}
 };
 template<class T> void Put(Byte* p,std::size_t at,T v) {std::memcpy(p+at,&v,sizeof(v));}
-const Byte* const kBase=reinterpret_cast<const Byte*>(0x10000);
+const Byte* base=reinterpret_cast<const Byte*>(0x10000);
 struct Material {
     Memory memory;
     Byte* holder=memory.Block(0x120);
@@ -30,7 +30,7 @@ struct Material {
     Byte* constantBuffer=nullptr;
     Byte* Command(unsigned handler,unsigned stage,std::uint64_t index,std::uint64_t first,std::uint64_t count) {
         Byte* cmd=memory.Block(48);Byte* table=memory.Block(16);
-        Put(table,8,kBase+handler);Put(cmd,0,table);Put(cmd,8,stage);Put(cmd,16,index);Put(cmd,24,first);Put(cmd,32,count);
+        Put(table,8,base+handler);Put(cmd,0,table);Put(cmd,8,stage);Put(cmd,16,index);Put(cmd,24,first);Put(cmd,32,count);
         Put(list,used++*16,cmd);Put(pass,24,used);
         return cmd;
     }
@@ -68,13 +68,13 @@ struct Material {
         Put(holder,0x78,sampGroups);Put(sampGroups,0,samplers);Put(samplers,8,states);Put(states,8,state);Put(state,0,std::uint64_t{0x3000});
         Command(mat::kSampler,4,0,0,1);
     }
-    KeyResult Key(MaterialKey& k) const {return KeyOf(kBase,holder,1,k);}
+    KeyResult Key(MaterialKey& k) const {return KeyOf(base,holder,1,k);}
 };
 void Shadows() {
     Material m(0xAAA0);
     MeshDraw draw;
     Bindings bound;
-    CHECK(KeyOf(kBase,m.holder,1,draw.material,&bound)==KeyResult::ok && bound.count==4);
+    CHECK(KeyOf(base,m.holder,1,draw.material,&bound)==KeyResult::ok && bound.count==4);
     Byte* ctx=m.memory.Block(0x2800);
     Put(ctx,0x990,draw.material.vertex);Put(ctx,0x9B0,draw.material.pixel);
     Put(ctx,0x1F68,0x2000ull);Put(ctx,0x1F70,0x2001ull);
@@ -92,10 +92,19 @@ void Shadows() {
         Put(ctx,at,1ull);CHECK(hash()!=original);Put(ctx,at,0ull);
     }
     m.Command(mat::kSampler,4,0,15,2);
-    CHECK(KeyOf(kBase,m.holder,1,draw.material,&bound)==KeyResult::range);
+    CHECK(KeyOf(base,m.holder,1,draw.material,&bound)==KeyResult::range);
 }
 }  // namespace
-int main() {
+int wmain(int argc,wchar_t** argv) {
+    if(argc>1 && *argv[1]) {
+        base=reinterpret_cast<const Byte*>(LoadLibraryExW(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
+        CHECK(base!=nullptr);
+        if(!base)return 1;
+        const auto* pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+edf::At<unsigned>(base,0x3C));
+        CHECK(pe->FileHeader.TimeDateStamp==0x678CCB46 && pe->OptionalHeader.SizeOfImage==0x22CE000);
+        if(failures)return 1;
+        CHECK(mat::Matches(base));
+    }
     Shadows();
     MaterialKey a,b;
     Material one(0xAAA0),two(0xBBB0);
@@ -133,24 +142,24 @@ int main() {
     };
     Byte* const left=mesh(five);Byte* const right=mesh(six);
     MeshDraw x,y;KeyResult why{};
-    CHECK(ReadMesh(kBase,left,1,false,x,why)==MeshResult::ok);CHECK(ReadMesh(kBase,right,1,false,y,why)==MeshResult::ok);
+    CHECK(ReadMesh(base,left,1,false,x,why)==MeshResult::ok);CHECK(ReadMesh(base,right,1,false,y,why)==MeshResult::ok);
     CHECK(x.exact==y.exact && x.loose==y.loose && x.skinned && x.count==300 && x.topology==4);
     CHECK(x.holder==five.holder && x.layout==reinterpret_cast<const void*>(0x4000));
-    CHECK(ReadMesh(kBase,left,0,false,y,why)==MeshResult::ok);
-    CHECK(ReadMesh(kBase,left,2,false,y,why)==MeshResult::absent);CHECK(ReadMesh(kBase,left,1,true,y,why)==MeshResult::absent);
+    CHECK(ReadMesh(base,left,0,false,y,why)==MeshResult::ok);
+    CHECK(ReadMesh(base,left,2,false,y,why)==MeshResult::absent);CHECK(ReadMesh(base,left,1,true,y,why)==MeshResult::absent);
     Put(shape,0x40,std::int64_t{1});Put(streams,0xB0,layout);
     Bindings bindings;
     MeshDraw firstLate,secondLate;
-    CHECK(ReadMesh(kBase,left,1,true,firstLate,why,&bindings)==MeshResult::ok && bindings.count==4);
-    CHECK(ReadMesh(kBase,right,2,true,secondLate,why)==MeshResult::ok && firstLate.exact==secondLate.exact &&
+    CHECK(ReadMesh(base,left,1,true,firstLate,why,&bindings)==MeshResult::ok && bindings.count==4);
+    CHECK(ReadMesh(base,right,2,true,secondLate,why)==MeshResult::ok && firstLate.exact==secondLate.exact &&
           firstLate.noPointers==secondLate.noPointers);
     Put(shape,0x40,std::int64_t{-1});
-    CHECK(ReadMesh(kBase,left,3,false,y,why)==MeshResult::absent);Put(flags,0x21,std::uint8_t{1});
-    CHECK(ReadMesh(kBase,left,3,false,y,why)==MeshResult::ok);
+    CHECK(ReadMesh(base,left,3,false,y,why)==MeshResult::absent);Put(flags,0x21,std::uint8_t{1});
+    CHECK(ReadMesh(base,left,3,false,y,why)==MeshResult::ok);
     Put(streams,0x48,std::uint64_t{0x6001});
-    CHECK(ReadMesh(kBase,right,1,false,y,why)==MeshResult::ok && x.exact!=y.exact);
+    CHECK(ReadMesh(base,right,1,false,y,why)==MeshResult::ok && x.exact!=y.exact);
     six.Command(0x1234,4,0,0,1);
-    CHECK(ReadMesh(kBase,right,1,false,y,why)==MeshResult::material && why==KeyResult::handler);
+    CHECK(ReadMesh(base,right,1,false,y,why)==MeshResult::material && why==KeyResult::handler);
     std::printf("checks=%d failures=%d\n",checks,failures);
     return failures ? 1 : 0;
 }
