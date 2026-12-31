@@ -20,7 +20,7 @@ bool RedirectCall(unsigned char*,void*,void*,bool& changed,Claim,const char*) no
 
 namespace crew {
 unsigned char* image=nullptr;
-Config settings{};
+Config settings=[]{Config c{};c.crowdPose=c.objectCommitFold=c.bulletBlocks=c.unitDecideMT=true;c.soundAsync=1;return c;}();   // the items under test; shipped off
 std::vector<std::string> lines;
 const Config& Cfg() noexcept {return settings;}
 void Log(const char* format,...) noexcept {
