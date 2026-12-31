@@ -200,6 +200,7 @@ struct Walker {
     Aim aim{};
     Sequence seq{};
     bool held=false,have=false,seenHit=false,live=false;
+    bool swung=false;                           // a swing began in this input pass: WalkerFrame tells the room once
     V wrist{},tip{},barrel{};
     WeakRef victims[6]{};
     int count=0;
@@ -525,6 +526,7 @@ WalkerInput::WalkerInput(unsigned char* v) noexcept {
         if(!body){ResetWalkers();return;}
         const V origin=AtWorld(body);
         if(w.seq.Advance(press,w.dt)) {
+            w.swung=true;
             w.diagnostic=false;w.have=false;w.count=0;for(auto& x:w.victims)x.Reset();
             w.yaw=yaw;w.pitch=-0.48f;for(auto& layer:w.layer)layer.sampled=false;
             w.aim=Pick(v,origin,yaw,10,7,1.15f);
@@ -576,7 +578,7 @@ void WalkerFrame(unsigned char* v) noexcept {
     if(!kind)return;
     Replay(v,kind);
     if(!w.ref.Is(v) || !w.rider.Is(PlayerHuman()) || !Active(v,kind))return;
-    if(kind==nix && w.seq.stage>=0 && w.seq.elapsed==0)SendPose(v,static_cast<unsigned>(w.seq.stage),false);
+    if(w.swung){w.swung=false;if(kind==nix && w.seq.stage>=0)SendPose(v,static_cast<unsigned>(w.seq.stage),false);}
     if(Kind(v)==barga)BargaFrame(v);else NixFrame(v);
 }
 } // namespace closecombat

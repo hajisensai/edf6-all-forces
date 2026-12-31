@@ -78,6 +78,8 @@ const NATIVE_SENDERS: &[&str] = &[
                               // most, only while this machine's hits added something
     "ammo_ballistics.cpp",    // SendVehicleFuze, only from payload.cpp PayloadFrame (vehicle stage kFrame): one AMFZ a fuze key
                               // press (AmmoCycleWeapon*Fuze), else paced by ammo_net::Due (kRefreshMs)
+    "close_combat.cpp",       // SendPose, from WalkerInput / WalkerFrame (vehicle stages): one BRWL cue a swing begun (Walker::swung)
+                              // and one a swing that lands (Sequence::Impact, Walker::seenHit)
 ];
 
 pub fn run(r: &Repo) -> Res {
