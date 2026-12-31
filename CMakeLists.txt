@@ -116,7 +116,8 @@ add_executable(snapshot_picture_test EXCLUDE_FROM_ALL tests/snapshot_picture_tes
 target_include_directories(snapshot_picture_test PRIVATE src common)
 target_compile_options(snapshot_picture_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME snapshot_picture COMMAND snapshot_picture_test)
-add_executable(snapshot_capture_test EXCLUDE_FROM_ALL tests/snapshot_capture_test.cpp src/snapshot_capture.cpp src/snapshot.cpp src/worker_pool.cpp src/native_bone_update_avx.cpp)
+add_executable(snapshot_capture_test EXCLUDE_FROM_ALL tests/snapshot_capture_test.cpp src/snapshot_capture.cpp
+    src/snapshot.cpp src/snapshot_probe.cpp src/snapshot_picture.cpp src/worker_pool.cpp src/native_bone_update_avx.cpp)
 target_include_directories(snapshot_capture_test PRIVATE src common)
 target_link_libraries(snapshot_capture_test PRIVATE edf6common)
 target_compile_options(snapshot_capture_test PRIVATE /W4 /WX /utf-8 /permissive-)
