@@ -2391,6 +2391,12 @@ add_executable(edf41net_native_test EXCLUDE_FROM_ALL tests/edf41net_native_test.
 target_link_libraries(edf41net_native_test PRIVATE edf6common user32)
 target_include_directories(edf41net_native_test PRIVATE src common)
 target_compile_options(edf41net_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+# The sound command queue, the playback tokens and the sound thread (src/sound_async_core.h), against a recording CRI.
+add_executable(sound_async_core_test tests/sound_async_core_test.cpp)
+target_include_directories(sound_async_core_test PRIVATE src)
+target_compile_options(sound_async_core_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+add_test(NAME sound_async_core COMMAND sound_async_core_test)
+set_tests_properties(sound_async_core PROPERTIES TIMEOUT 170)
 add_executable(drill_net_native_test EXCLUDE_FROM_ALL tests/drill_net_native_test.cpp)
 target_link_libraries(drill_net_native_test PRIVATE edf6common user32)
 target_include_directories(drill_net_native_test PRIVATE src common)
