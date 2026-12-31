@@ -403,8 +403,23 @@ void Fault(const void* o) noexcept {
     if(auto* e=Lookup(o))Forget(*e);
     ++stats.faults;++adoption.faults;
 }
-Entry* Decide(void* o,const StepArg& arg) noexcept {
-    __try {return Select(static_cast<unsigned char*>(o),arg);}
+// Native modes can start ignoring remaining between a scaled write and
+// its deadline. Check at slot 5, before Adjust temporarily changes mode 0.
+bool WritesDespiteRemaining(const Entry& e,const void* o) noexcept {
+    if(e.kind==Kind::soldier)return !At<unsigned char>(o,0x12D4);
+    const int mode=At<int>(o,0x9CC);
+    return mode!=2 && (mode!=0 || e.choice.act!=Act::skip);
+}
+template<bool slot5>
+Entry* Decide(void* o,const StepArg& arg,bool& nativeWrite) noexcept {
+    __try {
+        auto* e=Select(static_cast<unsigned char*>(o),arg);
+        if constexpr(slot5){
+            if(e && e->owesWrite && (arg.remaining || e->choice.act==Act::skip))
+                nativeWrite=WritesDespiteRemaining(*e,o);
+        }
+        return e;
+    }
     __except(EXCEPTION_EXECUTE_HANDLER){Fault(o);return nullptr;}
 }
 bool Adjust(void* o,bool& restore) noexcept {
@@ -432,7 +447,8 @@ auto Dispatch(void* o,void* arg,Fn update) {
     const auto& step=*static_cast<const StepArg*>(arg);
     if constexpr(!slot5)census::Sample(step.step);
     if(!state.enabled && !retiring && state.valid && state.step==step.step)return update(o,arg);
-    auto* e=Decide(o,step);
+    bool nativeWrite=false;
+    auto* e=Decide<slot5>(o,step,nativeWrite);
     if(!e || e->kind==Kind::air || (slot5 && e->kind==Kind::ground))return update(o,arg);
     const auto choice=e->choice;
     ScopedUpdate scope{o};
@@ -451,7 +467,7 @@ auto Dispatch(void* o,void* arg,Fn update) {
             SetObjectUpdateSpan(choice.span);
             scope.scaled=true;
         }
-        const bool writes=!static_cast<const StepArg*>(arg)->remaining;
+        const bool writes=nativeWrite || !static_cast<const StepArg*>(arg)->remaining;
         const auto result=update(o,arg);
         if(e->retiring)FinishEntry(*e,step.step);
         else if(writes)e->owesWrite=choice.span>1;

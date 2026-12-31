@@ -616,6 +616,21 @@ void Interrupted(){
         CHECK(Stock(Both(a)) && !Used() && !retiring && a.ctrl[3]==1 && a.other[3]==1);
         config.simLod=true;
     }
+    for(unsigned type:{soldier,human}){
+        Actor a(type,350);
+        if(type==human)Put<int>(a.o,0x9CC,2);
+        Warm(a,2);
+        Start();CHECK(Both(a).post.steps==2);
+        // The native mode now writes even on a non-final step.
+        if(type==soldier)a.o[0x12D4]=0;
+        else Put<int>(a.o,0x9CC,0);
+        Start();arg.count=3;arg.remaining=2;
+        CHECK(Stock(Both(a)) && !Lookup(a.o)->owesWrite);
+        config.simLod=false;
+        Start();arg.count=3;arg.remaining=1;
+        CHECK(Stock(Both(a)) && !Used());
+        config.simLod=true;
+    }
     Actor h(human,350),other;
     Put<int>(h.o,0x9CC,2);
     Warm(h,2);
