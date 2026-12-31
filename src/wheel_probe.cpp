@@ -20,7 +20,8 @@ struct Vehicles {
 Vehicles seen{},before{};
 unsigned step=0,size=0;
 Prepared* current=nullptr;
-std::unique_ptr<Prepared[]> rows;
+using Row=unitstep::Output<Prepared>;
+std::unique_ptr<Row[]> rows;
 Native native{};
 OriginShiftHook shift([](const float*) noexcept { ResetWheelProbe(); });
 void Rotate() noexcept {
@@ -43,14 +44,24 @@ unsigned BeginWheels(const unitstep::StepArg& arg) noexcept {
         const auto& ref=before.car[i];
         const auto* v=static_cast<const Byte*>(ref.obj);
         if(!objref::Exists(ref) || !ref.Is(v) || !Eligible(v,arg.remaining,HasPlayer(v)))continue;
-        auto& p=rows[size++];
+        auto& p=rows[size++].value;
         p.vehicle=v;p.ctrl=ref.ctrl;p.ok=false;
     }
     if(size<3)size=0;
     return size;
 }
-void PrepareItem(unsigned i) noexcept { Prepare(native,rows[i]); }
-void DiscardWheel(unsigned i) noexcept { rows[i].ok=false; }
+void PrepareItem(unsigned i) noexcept { Prepare(native,rows[i].value); }
+void WheelInputs(unitstep::AddInput add) noexcept {
+    for(unsigned i=0;i<size;++i) {
+        const auto* v=rows[i].value.vehicle;
+        add(v,0x1B00);
+        const auto count=Load<std::uint64_t>(v,0x1730);
+        const auto* wheels=Load<const Byte*>(v,0x1720);
+        if(wheels && count<=kMaxWheels)add(wheels,count*0xE0);
+    }
+}
+bool GuardWheel(unsigned i,bool arm) noexcept { return rows[i].Guard(arm); }
+void DiscardWheel(unsigned i) noexcept { rows[i].value.ok=false; }
 
 void __fastcall Box(void* collector,void* world,const float* a,const float* b,const float* half) {
     current=nullptr;
@@ -61,7 +72,7 @@ void __fastcall Box(void* collector,void* world,const float* a,const float* b,co
     Remember(seen.car,seen.count,ref);
     if(!unitstep::Split() || !native.physics || native.physics+16!=world)return;
     for(unsigned i=0;i<size;++i) {
-        auto& p=rows[i];
+        auto& p=rows[i].value;
         if(p.vehicle==v && ref.ctrl==p.ctrl) {
             if(p.ok && !HasPlayer(v))current=&p;
             break;
@@ -95,7 +106,7 @@ unsigned Redirect() noexcept {
         if(!ok || !changed){failed=call.site;break;}
         failed=0;
     }
-    if(!failed && unitstep::Add({"wheels",BeginWheels,PrepareItem,DiscardWheel}))return 0;
+    if(!failed && unitstep::Add({"wheels",BeginWheels,PrepareItem,DiscardWheel,WheelInputs,GuardWheel}))return 0;
     while(done) {
         --done;
         if(!edf::PatchCode(image+calls[done].site,patched[done],original[done],5))
@@ -107,7 +118,7 @@ unsigned Redirect() noexcept {
 
 bool InstallWheelProbe() noexcept {
     if(!image)return false;
-    rows.reset(new(std::nothrow) Prepared[kMaxVehicles]);
+    rows.reset(new(std::nothrow) Row[kMaxVehicles]);
     if(!rows)return false;
     native={image,reinterpret_cast<BoxFn>(image+calls[0].target),reinterpret_cast<CastFn>(image+calls[1].target),
             reinterpret_cast<CastFn>(image+calls[2].target),nullptr};

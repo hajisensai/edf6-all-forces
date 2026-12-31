@@ -95,6 +95,7 @@
 #include "texture_pool.h"
 #include "object_update_mt.h"
 #include "unit_step.h"
+#include "unit_stats.h"
 #include "wheel_probe.h"
 #include "scene_pool.h"
 #include "floatgun.h"
@@ -254,6 +255,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
     M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
+    M(kUnitStats,"unit stats",nullptr) \
     M(kUnitStep,"unit step",nullptr) \
     M(kWheelProbe,"wheel probe",nullptr) \
     M(kNanWriter,"nan writer",kLoadOnly) \
@@ -675,6 +677,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kGround,&Call<&ResetGround>},
     {RP::kMissionState,Id::kNpcGunners,&Call<&ResetNpcAi>},
     {RP::kMissionState,Id::kNpcParallel,&Call<&ResetNpcParallel>},   // the soldiers' parallel Decide: guesses, intents, counts (npcai.cpp mt)
+    {RP::kMissionState,Id::kUnitStats,&Call<&unitstats::Reset>},
     {RP::kMissionState,Id::kUnitStep,&Call<&unitstep::Reset>},
     {RP::kMissionState,Id::kWheelProbe,&Call<&ResetWheelProbe>},
     {RP::kMissionState,Id::kQMarks,&Call<&ResetQMarks>},   // the Q marks, ours and the teammates' (qmark.cpp)

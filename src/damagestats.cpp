@@ -22,6 +22,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "unit_stats.h"
 #include "mech_worm.h"
 #include "ammo_ballistics.h"
 #include "jet.h"
@@ -498,6 +499,8 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
     After a;
     if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a)) {
         const float change=b.hp-a.hp;
+        if(cfg.unitStats && !b.dead && std::isfinite(change) && change>0.0f)
+            unitstats::Hit(obj,a.attacker,change,a.hp,a.dead);
         const bool bookHit=on && std::isfinite(change) && change!=0.0f;
         const bool credit=!b.dead && a.dead && VehiclerLogisticsWanted();
         if(bookHit || credit) {

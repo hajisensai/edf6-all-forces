@@ -3,6 +3,7 @@
 
 namespace crew::unitstep {
 bool Install() noexcept;
+inline thread_local bool onItem=false;
 bool Add(const Batch&) noexcept;
 bool Split() noexcept;
 bool Wanted() noexcept;

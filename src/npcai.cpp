@@ -6205,7 +6205,7 @@ float SeatReach(const unsigned char* seat,GunnerStep* step=nullptr) noexcept {
 struct SeatRow { ObjRef vehicle; unsigned seat; };
 std::vector<SeatRow> seatsSeen,seatsBefore;
 std::vector<seatpick::Query> seatQueries;
-std::vector<seatpick::Reply> seatReplies;
+std::vector<unitstep::Output<seatpick::Reply>> seatReplies;
 const enemypoints::StepPoints* seatPoints=nullptr;
 ULONGLONG seatStep=~0ull;
 
@@ -6257,11 +6257,25 @@ void PrepareItem(unsigned i) noexcept {
         },
         [&](const seatpick::Gun& g,const float* p) noexcept {
             return g.hurts && tactic::BlastAmongFriends(g.blast,g.hurts,FriendNearNow(q.vehicle,p,tactic::BlastCheckRadius(g.blast)));
-        },seatReplies[i]);
+        },seatReplies[i].value);
 }
-void DiscardSeat(unsigned i) noexcept { seatReplies[i].known=false; }
+void DiscardSeat(unsigned i) noexcept { seatReplies[i].value.known=false; }
+void SeatInputs(unitstep::AddInput add) noexcept {
+    add(seatQueries.data(),seatQueries.size()*sizeof(seatQueries[0]));
+    add(world.enemy.data(),world.enemies*sizeof(world.enemy[0]));
+    add(world.fr.data(),world.friends*sizeof(world.fr[0]));
+    add(world.frObject.data(),world.friends*sizeof(world.frObject[0]));
+    add(seatPoints->points.data(),seatPoints->points.size()*sizeof(seatPoints->points[0]));
+    add(seatPoints->blocks.data(),seatPoints->blocks.size()*sizeof(seatPoints->blocks[0]));
+    stepobj::Batch snapshot;
+    if(stepobj::BeginBatch(snapshot)) {
+        add(snapshot.table,(snapshot.mask+1)*sizeof(*snapshot.table));
+        stepobj::EndBatch(snapshot);
+    }
+}
+bool GuardSeat(unsigned i,bool arm) noexcept { return seatReplies[i].Guard(arm); }
 void InstallSeats() noexcept {
-    if(!unitstep::Add({"seats",BeginSeats,PrepareItem,DiscardSeat}))Log("UNITSTEP seats off");
+    if(!unitstep::Add({"seats",BeginSeats,PrepareItem,DiscardSeat,SeatInputs,GuardSeat}))Log("UNITSTEP seats off");
 }
 bool LivePick(const void* obj) noexcept {
     return stepobj::Trusted(obj) && !static_cast<const unsigned char*>(obj)[kDead];
@@ -6271,7 +6285,7 @@ bool TakeSeatPick(unsigned char* v,unsigned seat,GunnerPick& p) noexcept {
     for(std::size_t i=0;i<seatQueries.size();++i) {
         const auto& q=seatQueries[i];
         if(q.vehicle!=v || q.seat!=seat || q.ctrl!=ObjRef::Of(v).ctrl)continue;
-        const auto& reply=seatReplies[i];
+        const auto& reply=seatReplies[i].value;
         if(!reply.known || (reply.best && !LivePick(reply.best)))return false;
         for(int j=0;j<reply.asked;++j) {
             const auto& a=reply.list[j];

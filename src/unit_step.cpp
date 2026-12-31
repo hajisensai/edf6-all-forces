@@ -1,4 +1,5 @@
 #include "unit_step.h"
+#include "unit_stats.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "edf/memory.h"
@@ -14,11 +15,11 @@
 namespace crew::unitstep {
 namespace {
 Batch groups[kMaxBatches]{};
-unsigned registered=0,faultLogs=0;
+unsigned registered=0,faultLogs=0,tornLogs=0;
 bool installed=false,disabled=false,split=false,wanted=false,noPoolLogged=false,bound=false;
 std::uint32_t base=0;
 Segment seg{};
-struct Counts { unsigned seats,used,cars,casts,castused,rows,faults; };
+struct Counts { unsigned seats,used,cars,casts,castused,rows,faults; AuditCounts audit; };
 Counts counts{};
 long long started=0;
 double tickMs=0;
@@ -31,26 +32,43 @@ long long Tick() noexcept {
     return t.QuadPart;
 }
 void Print() noexcept {
-    if(!rotation && !seg.steps && !counts.faults)return;
+    if(!rotation && !seg.steps && !counts.faults && !counts.audit.torn && !counts.audit.overrun)return;
     const double n=seg.steps ? seg.steps : 1;
     const unsigned size=(std::min)(seg.steps,4096u);
     const unsigned p=size ? (size*95-1)/100 : 0;
     if(size)std::nth_element(seg.each,seg.each+p,seg.each+size);
     Log("PERF UNITSTEP seg=%u side=%s steps=%u slot4=%.4f p95=%.4f begin=%.4f wait=%.4f guns=%.4f wheels=%.4f "
-        "seats=%u used=%u stock=%u cars=%u casts=%u castused=%u caststock=%u rows=%.1f faults=%u",
+        "seats=%u used=%u stock=%u cars=%u casts=%u castused=%u caststock=%u rows=%.1f faults=%u torn=%u overrun=%u",
         seg.index,seg.split ? "split" : "stock",seg.steps,seg.slot4/n,seg.each[p],seg.begin/n,seg.wait/n,
         seg.guns/n,seg.wheels/n,counts.seats,counts.used,counts.seats-counts.used,counts.cars,counts.casts,
-        counts.castused,counts.casts-counts.castused,counts.rows/n,counts.faults);
+        counts.castused,counts.casts-counts.castused,counts.rows/n,counts.faults,counts.audit.torn,counts.audit.overrun);
 }
 void Clear(unsigned index,bool on) noexcept {
     seg={};seg.index=index;seg.split=on;counts={};
+}
+template<bool audit> void Execute(Work& ctx,unsigned rows) noexcept {
+    Audit check;
+    const auto inspect=[&](bool arm) noexcept {
+        for(unsigned b=0;b<ctx.size;++b) {
+            const unsigned n=ctx.span.first[b+1]-ctx.span.first[b];
+            if(check.Inspect(ctx.batches[b],b,n,arm,counts.audit) && tornLogs<8) {
+                ++tornLogs;
+                Log("UNITSTEP TORN %s",ctx.batches[b].name);
+            }
+        }
+    };
+    if constexpr(audit)inspect(true);
+    constexpr auto row=audit ? Work::AuditRow : Work::Row;
+    if(!RunHavokRows(row,&ctx,rows))row(&ctx,0);
+    if constexpr(audit)inspect(false);
 }
 bool Dispatch(const Batch* batches,unsigned size,const Span& span,unsigned workers) noexcept {
     const unsigned rows=RowsFor(span.first[size],workers);
     if(!rows)return false;
     Work ctx{batches,size,span};
     const auto start=started ? Tick() : 0;
-    if(!RunHavokRows(&Work::Row,&ctx,rows))Work::Row(&ctx,0);
+    if(Cfg().unitStepAudit)Execute<true>(ctx,rows);
+    else Execute<false>(ctx,rows);
     if(started){seg.wait+=(Tick()-start)*tickMs;counts.rows+=rows;}
     const unsigned errors=ctx.Finish(disabled);
     if(errors) {
@@ -91,6 +109,8 @@ __declspec(noinline) void __fastcall StepLists(void* system) noexcept {
         if(start)Print();
         Clear(side.segment,on);
     }
+    if(Cfg().unitStats)unitstats::Step(now,side.segment,on,seconds ? (now-base)%(seconds*60) : now-base,seconds*60);
+    else if(unitstats::active)unitstats::Reset();
     if(side.counted)started=start;
     if(!on || disabled)return;
     wanted=true;

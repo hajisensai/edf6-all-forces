@@ -1,0 +1,54 @@
+"""Synthetic paired segments exercise the same command line as a captured log."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "unit_stats_compare.py"
+
+
+def log(ratios, event="", empty=False):
+    for seg in range(len(ratios)*2):
+        new = seg % 2
+        ratio = ratios[seg//2] if new else 1
+        for phase in (300, 600, 1200):
+            tag = "UNITWARM" if phase == 300 else "UNITSTATS"
+            # A large asymmetric warm-up would hide a regression if left in.
+            warm = 50000*new
+            n = 0 if empty else (phase-300)//3
+            extra = 3 if seg == 1 and phase == 1200 else 0
+            yield (f"PERF {tag} t={20*seg+phase//60} seg={seg} side={'split' if new else 'stock'} "
+                   f"phase={phase} length=1200 steps={phase} unitsF={n*60} unitsE={n*30} "
+                   f"dmgF={warm+round(n*ratio)} dmgE={n} hitsF={n} hitsE={n} killsF={n} killsE={n} "
+                   f"below={warm+(extra if event=='below' else 0)} stuck={extra if event=='stuck' else 0}")
+
+
+def main():
+    checks = 0
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "run.log"
+        cases = [
+            (log([1]*4), 0, "90% 区间 [1.0000, 1.0000]"),
+            (log([1.4]*4), 1, "有明显变化"),
+            (log([0.6]*4), 1, "有明显变化"),
+            (log([1]*3, "below"), 1, "below 旧 0 新 3"),
+            (log([1]*3, "stuck"), 1, "stuck 旧 0 新 3"),
+            (log([1]*2, empty=True), 0, "无样本"),
+            ([], 0, "无样本"),
+            (log([0.4, 1.6]*3), 0, "只能排除大变化"),
+            (log([0.8]*3), 0, "0.8000"),
+            (log([1.25]*3), 0, "1.2500"),
+            ([s for s in log([1.4]*2) if "seg=1 " not in s and "seg=2 " not in s], 0, "无样本"),
+        ]
+        for lines, code, expected in cases:
+            path.write_text("\n".join(lines), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SCRIPT), str(path)],
+                                    capture_output=True, encoding="utf-8", check=False)
+            assert result.returncode == code, (result.stdout, result.stderr)
+            assert expected in result.stdout, result.stdout
+            checks += 2
+    print(f"unit_stats_compare {checks} checks")
+
+
+if __name__ == "__main__":
+    main()
