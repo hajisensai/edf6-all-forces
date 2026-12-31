@@ -15,6 +15,8 @@ unsigned char* image=nullptr;
 void Log(const char*,...) noexcept {}
 Config testConfig{};
 const Config& Cfg() noexcept {return testConfig;}
+bool testViewsInstalled=true;
+bool scenedraw::ViewsInstalled() noexcept {return testViewsInstalled;}
 }
 
 namespace {
@@ -944,7 +946,10 @@ bool PrepassCases() {
                 auto expected=commander;
                 const bool skip=type==0 && command==4 && mode>=2;
                 if(skip)std::memset(expected.data()+0x70,0,8);
-                if(!SceneCheck(scenedraw::SkipCommand(commander.data(),command)==skip) ||
+                scenedraw::NoteViewEdge(nullptr,commander.data(),true);
+                const bool skipped=scenedraw::SkipCommand(commander.data(),command);
+                scenedraw::NoteViewEdge(nullptr,commander.data(),false);
+                if(!SceneCheck(skipped==skip) ||
                    !SceneCheck(commander==expected))return false;
             }
         }
@@ -1082,7 +1087,11 @@ bool BillboardCases() {
             if(!SceneCheck(calls.groups.empty() && calls.passes.empty()))return false;
         }
         testConfig.sceneOcclusion=mode;
+        unsigned char commander[0x100]{};
+        scenedraw::NoteViewEdge(nullptr,commander,true);
+        if(!prepass)scenedraw::SkipCommand(commander,4);
         draw(self,&calls,1,nullptr);
+        scenedraw::NoteViewEdge(nullptr,commander,false);
         return SceneCheck(calls.passes==std::vector<unsigned>{1}) &&
                SceneCheck(expectCompute ? calls.groups==nonempty : calls.groups.empty());
     };

@@ -16,6 +16,7 @@
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene_draw/view_events.h"
+#include "scene_draw/measure.h"
 #include <d3d11.h>
 #include <intrin.h>
 #include <algorithm>
@@ -693,6 +694,65 @@ bool InstallLockConeFastPath() noexcept {
 constexpr unsigned kOcclQueryFn=0x1631790,kOcclQueryEnd=0x16318E4,kOcclQueryCall=0x11E4244;
 using StockOcclQueryFn=bool(__fastcall*)(unsigned char*,void* const*,unsigned char*,std::uint64_t*,std::uint8_t);
 std::atomic<bool> umbraLatentInstalled{false};
+std::atomic<bool> sceneReady{false};
+
+struct SceneView {
+    unsigned char* commander;
+    int mode;
+    bool replacePrepass=false;
+    bool opaqueStarted=false;
+};
+thread_local std::vector<SceneView> sceneViews;
+thread_local int recordingMode=-1;
+thread_local int queuedMode=-1;
+
+int EffectiveSceneOcclusion(bool beginView=false) noexcept {
+    if(!sceneReady.load(std::memory_order_acquire))return 0;
+    if(!beginView) {
+        if(recordingMode>=0)return recordingMode;
+        if(!sceneViews.empty())return sceneViews.back().mode;
+    }
+    const auto& cfg=Cfg();
+    return cfg.enabled && cfg.frameRateCap ? cfg.sceneOcclusion : 0;
+}
+
+// 11B6B14 resolves visibility on the producer. 11B5AF9 processes it later on the
+// render thread. Keep the snapshot with this command, even for two queued views
+// of the same camera. Both copy routines skip padding +18..+1F between the three
+// pointers and the aligned view block. Only the type-0 producer writes this byte.
+using RecordViewFn=void(__fastcall*)(void*,void*,void*);
+using CopyViewFn=void*(__fastcall*)(unsigned char*,const unsigned char*);
+void __fastcall RecordMainView(void* world,void* queue,void* view) {
+    const int saved=recordingMode;
+    recordingMode=EffectiveSceneOcclusion(true);
+    __try {
+        reinterpret_cast<RecordViewFn>(image+0x11B6AA0)(world,queue,view);
+    } __finally {
+        recordingMode=saved;
+    }
+}
+void* __fastcall QueueMainView(unsigned char* dst,const unsigned char* src) {
+    auto* const result=reinterpret_cast<CopyViewFn>(image+0x11B41F0)(dst,src);
+    dst[0x18]=static_cast<unsigned char>(EffectiveSceneOcclusion());
+    return result;
+}
+void* __fastcall ReadQueuedView(unsigned char* dst,const unsigned char* src) {
+    auto* const result=reinterpret_cast<CopyViewFn>(image+0x11B51F0)(dst,src);
+    queuedMode=edf::At<int>(dst,0x24)==0 && sceneReady.load(std::memory_order_acquire) ? src[0x18] : -1;
+    return result;
+}
+void SceneViewEdge(void*,unsigned char* commander,bool begin) noexcept {
+    if(!begin) {
+        sceneViews.pop_back();
+        return;
+    }
+    const int mode=queuedMode>=0 ? queuedMode : EffectiveSceneOcclusion(true);
+    queuedMode=-1;
+    sceneViews.push_back({commander,mode});
+}
+bool ReplacePrepass(unsigned pass) noexcept {
+    return pass==1 && !sceneViews.empty() && sceneViews.back().replacePrepass;
+}
 
 bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* queryWrap,unsigned char* renderCtx,
                                        std::uint64_t* outPixels,std::uint8_t wait) noexcept {
@@ -720,8 +780,7 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
     if(hr==S_OK)return true;
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     if(!wait)return false;
-    const int occlusion=Cfg().sceneOcclusion;
-    if(occlusion==1){*outPixels=100;return true;}
+    if(EffectiveSceneOcclusion()==1){*outPixels=100;return true;}
 
     const ULONGLONG waitBudgetMs=umbraLatentInstalled.load(std::memory_order_relaxed) ? 2ull : 1000ull;
     const ULONGLONG deadline=GetTickCount64()+waitBudgetMs;
@@ -769,15 +828,22 @@ void __fastcall SetUmbraCameraPropertiesFast(void* camera,unsigned props) noexce
 }
 
 void __fastcall SetMainCameraPropertiesFast(void* camera,unsigned props) noexcept {
-    const int occlusion=Cfg().sceneOcclusion;
-    if(occlusion>=2)props&=~0x86u;
+    if(EffectiveSceneOcclusion()>=2)props&=~0x86u;
     SetUmbraCameraPropertiesFast(camera,props);
 }
 
 bool SkipMainPrepass(unsigned char* commander,unsigned command) noexcept {
-    if(command!=4)return false;
-    const int occlusion=Cfg().sceneOcclusion;
-    if(occlusion<2 || edf::At<int>(commander,0xE4)!=0)return false;
+    if((command!=4 && command!=1) || sceneViews.empty())return false;
+    auto& view=sceneViews.back();
+    if(view.commander!=commander || EffectiveSceneOcclusion()<2 || edf::At<int>(commander,0xE4)!=0)return false;
+    // Several command-4 batches still lead to just one opaque traversal. With
+    // occlusion disabled Umbra may omit command 4 entirely; command 1 is the
+    // last opportunity to arm the same work. Never append on a second traversal.
+    view.replacePrepass=!view.opaqueStarted;
+    if(command==1) {
+        view.opaqueStarted=true;
+        return false;
+    }
     // The skipped draw normally empties this list before the next collection.
     edf::Put(commander,0x70,std::uint64_t{0});
     return true;
@@ -801,7 +867,6 @@ bool InstallUmbraLatentQueries() noexcept {
             ++patched;
     }
     if(patched!=sizeof(kUmbraSetPropsCalls)/sizeof(kUmbraSetPropsCalls[0]))return false;
-    scenedraw::onSkip.store(&SkipMainPrepass,std::memory_order_release);
     umbraLatentInstalled.store(true,std::memory_order_release);
     return true;
 }
@@ -843,8 +908,7 @@ void __fastcall BillboardDrawSlot02Fast(unsigned char* self,void* renderCtx,unsi
     } else if(pass==1u) {
         // Without pass 0 there is no deferred entry to refresh the camera-facing vertices.
         const bool deferred=deferredBillboards.Take(self);
-        const int occlusion=Cfg().sceneOcclusion;
-        if(deferred || occlusion>=2) {
+        if(deferred || ReplacePrepass(pass)) {
             auto* const begin=edf::At<unsigned char*>(self,0x18);
             const auto count=edf::At<std::uint64_t>(self,0x28);
             const auto cs=reinterpret_cast<BillboardCsFn>(image+kBillboardCsFn);
@@ -867,6 +931,38 @@ bool InstallBillboardPass0Dedup() noexcept {
     auto** const slot=reinterpret_cast<void**>(image+kBillboardDrawSlot);
     if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBillboardDrawFn)return false;
     return edf::PatchVtableSlot(slot,image+kBillboardDrawFn,reinterpret_cast<void*>(&BillboardDrawSlot02Fast));
+}
+
+bool InstallSceneCall(unsigned site,unsigned stock,void* hook) noexcept {
+    bool changed=false;
+    return edf::Readable(image+site,5) && image[site]==0xE8 &&
+           edf::RedirectCall(image+site,image+stock,hook,changed) && changed;
+}
+
+const char* InstallSceneViews() noexcept {
+    if(!scenedraw::ViewsInstalled())return "ProcessView/WorldCommand";
+    if(!NativeCodeMatches(0x11B41F0,0x11B43CC,0xDBD1115950D74CD6ull) ||
+       !NativeCodeMatches(0x11B51F0,0x11B5409,0xCBC0BD0EC566A7B3ull))return "view command layout";
+    if(!InstallSceneCall(0x1198656,0x11B6AA0,reinterpret_cast<void*>(&RecordMainView)))return "record view";
+    if(!InstallSceneCall(0x11B6DDA,0x11B41F0,reinterpret_cast<void*>(&QueueMainView)))return "queue view";
+    if(!InstallSceneCall(0x11B5ABD,0x11B51F0,reinterpret_cast<void*>(&ReadQueuedView)))return "read view";
+    if(!scenedraw::AddViewEdge(&SceneViewEdge))return "view edges";
+    scenedraw::SkipFn empty=nullptr;
+    if(!scenedraw::onSkip.compare_exchange_strong(empty,&SkipMainPrepass))return "command callback";
+    return nullptr;
+}
+
+// The latent-query optimization has its own lifetime. Even a redirect which
+// wrote successfully but failed to restore protection must leave mode 0 active.
+unsigned InstallSceneOcclusion() noexcept {
+    const bool query=InstallOcclusionQueryFastPath();
+    const bool cameras=InstallUmbraLatentQueries();
+    const bool billboard=InstallBillboardPass0Dedup();
+    const char* const failure=!query ? "query" : !cameras ? "camera properties" :
+                              !billboard ? "billboard draw" : InstallSceneViews();
+    if(failure)Log("SceneOcclusion disabled: %s",failure);
+    else sceneReady.store(true,std::memory_order_release);
+    return query+cameras+billboard;
 }
 
 // ---- Shared stock hknpWorld reader + body property map inline reader (0xDAC200, 0xDAC070, 0xDAB360, 0xE3E770) ----
@@ -1249,11 +1345,9 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallEmptyBodySignalGate();
     installed+=InstallEarlyProxyBodyPrefetch();
     installed+=InstallLockConeFastPath();
-    installed+=InstallOcclusionQueryFastPath();
+    installed+=InstallSceneOcclusion();
     installed+=InstallBulletCollectorFastPath();
     installed+=InstallClingContactFastPath();
-    installed+=InstallUmbraLatentQueries();
-    installed+=InstallBillboardPass0Dedup();
     return installed;
 }
 }
