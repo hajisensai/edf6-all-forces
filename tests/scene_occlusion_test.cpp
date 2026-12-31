@@ -632,6 +632,60 @@ void HistoryLifetime(Warp& w) {
     rendererDevice=w.device.Get();
 }
 
+void TargetChanges(Warp& w) {
+    ResetOcclusion();
+    Commander a,b;
+    auto bind=[&](unsigned width,unsigned samples) {
+        w.Target(width,256,samples,nullptr,DXGI_FORMAT_D32_FLOAT);
+        const D3D11_VIEWPORT vp{0,0,static_cast<float>(width),256,0,1};
+        w.context->RSSetViewports(1,&vp);
+        w.context->ClearDepthStencilView(w.dsv.Get(),D3D11_CLEAR_DEPTH,Depth(MakeCamera(),50),0);
+    };
+    auto prime=[&](Commander& owner) {
+        owner.begin(&owner);
+        auto* h=Current(owner.view());
+        CHECK(h);
+        NoteOpaque(w.context.Get(),owner.view());
+        Seed(*h);
+        CHECK(h->pyramid.valid && h->built && std::any_of(std::begin(h->slots),std::end(h->slots),
+            [&](const Slot& slot){return slot.pending==h->frame;}));
+        owner.end(&owner);
+        return h;
+    };
+    auto cleared=[](const History& h) {
+        CHECK(!h.pyramid.valid && !h.built);
+        for(const auto& slot:h.slots)CHECK(!slot.pending);
+    };
+    EndFrame();
+    bind(256,1);
+    auto* first=prime(a);
+    auto* second=prime(b);
+    CHECK(first!=second);
+    a.begin(&a);
+    bind(320,1);
+    NoteOpaque(w.context.Get(),a.view());  // same frame: even a duplicate capture must notice a resize
+    CHECK(!first->pyramid.valid && !first->built);
+    CHECK(first->slots[2].pending==first->frame && first->slots[2].grid.width==320);
+    cleared(*second);
+    a.end(&a);
+    EndFrame();
+    prime(a);
+    prime(b);
+    a.begin(&a);
+    bind(320,4);
+    NoteOpaque(w.context.Get(),a.view());
+    cleared(*first);
+    cleared(*second);
+    a.end(&a);
+    EndFrame();
+    bind(320,1);
+    a.begin(&a);
+    cleared(*first);
+    NoteOpaque(w.context.Get(),a.view());
+    CHECK(first->slots[2].pending==first->frame);
+    a.end(&a);
+}
+
 void MovingOccluder(unsigned hz,unsigned lag,float distance) {
     // A wall at 10 m covers everything to the right of its moving left edge.
     // The stationary sphere projects to a circle centred on the optical axis.
@@ -788,6 +842,7 @@ void Devices() {
         owner.end(&owner);
     }
     CHECK(msaaLogs==1 && logs==before+1);
+    TargetChanges(w);
     Warp second;
     Verify(second,97,85,0,0,97,85,DXGI_FORMAT_D32_FLOAT,false);
     CHECK(gpu.device.Get()==second.device.Get());
