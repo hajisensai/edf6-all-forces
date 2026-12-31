@@ -4,6 +4,7 @@
 [模块表](../../src/module_table.h)在编译时按顺序逐项核对 `kTicks` 和 `kVehicleSteps`。
 增删、改名或调序时，同步修改对应的归类表和下表。名称取自 `PROFILE_WRAPPED` 或
 `PROFILE_DIRECT` 的 `#fn`，保留命名空间。两表分别核对，例如 `JetSoundTick` 在两处各有一行。
+编译报错里 `TicksClassified<21>`、`VehicleStepsClassified<21>` 的数字就是第一处对不上的行，从 1 数起。
 
 ## 成本与取舍
 
@@ -18,6 +19,8 @@
 
 其余几十项空闲时各自不超过 0.04 ms，移到工作线程只会增加同步点。没有发现无人使用的入口。
 只在测试时工作的几项空闲成本低于 0.004 ms，保留这些入口。
+名字里带 Probe、Debug 的不一定是测试专用：`BigWorldProbe` 每局放宽活动范围、抬高天空，
+`DebugSpawnTick` 还负责地图「摆放」的按需载入和 4.1 母舰地下特效的释放，都不能停。
 
 | 类别 | 判断依据 |
 |---|---|
@@ -25,7 +28,7 @@
 | `kChange` | 输入改变时才重算。下表给出谁标记变化、怎样检测漏标。 |
 | `kWorker` | 主体可移到工作线程，读取活对象或写回结果仍由模拟线程负责。 |
 | `kMain` | 影响玩法、联机、输入或引擎句柄，入口留在模拟线程。 |
-| `kDevIdle` | 仅在测试探针请求时工作。 |
+| `kDevIdle` | 仅在 `Debug=1` 或测试探针请求时工作。 |
 
 ### 两处保留原位的工作
 
@@ -44,13 +47,13 @@
 | ThermalTick | kMain | 热成像开关与名单 0.030 | 无 | — |
 | TickContinuousLaser | kMain | 伤害 | 无 | — |
 | TickFortressAA | kMain | 开火 | 无 | — |
-| TickAntBurrow | kChange | 地表采样叠加弹坑 0.246 | 弹坑表版本；已由提交 405f54978 按子格缓存，写坑者置位 | 该提交自带的逐格对照用例 |
-| GpuFxTick | kWorker | 单位遍历与光追骨骼收集约 90% | 见 offload-06、07 | 两卡的逐位对照 |
+| TickAntBurrow | kChange | 地表采样叠加弹坑 0.246 | 没有脏标记：每个弹坑落下时写进子格采样（提交 405f54978），之后只读采样 | `tests/streamworld_fringe_test.cpp` 与逐坑重算对照 |
+| GpuFxTick | kWorker | 单位遍历与光追骨骼收集约 90% | 尚未拆分；可并行读字段，折叠留在模拟线程 | 拆分时与旧实现逐位对照 |
 | PvpFrame | kMain | 联机状态 0.018 | 无 | — |
 | EnemyControlFrame | kMain | 输入 | 无 | — |
 | EnemyControlNetworkFrame | kMain | 联机 0.011 | 无 | — |
 | HudPublish | kMain | 0.014，以后写 Ui 段 | 无 | — |
-| BigWorldProbe | kDevIdle | 探针 | 无 | — |
+| BigWorldProbe | kMain | 每局放宽活动范围、抬高天空，之后只剩地面采样日志 | 无 | — |
 | PlayAreaTick | kMain | 边界墙 | 无 | — |
 | SupportDispatchTick | kMain | 生成单位 0.016 | 无 | — |
 | ZwVehicleGearTick | kMain | 生成单位 | 无 | — |
@@ -58,7 +61,7 @@
 | PlayerEjectTick | kMain | 玩家 | 无 | — |
 | ViewDiagTick | kMain | 自带墙钟间隔，诊断 | 无 | — |
 | BoardingTick | kMain | 登乘 | 无 | — |
-| DebugSpawnTick | kDevIdle | 测试生成 | 无 | — |
+| DebugSpawnTick | kMain | 生成菜单、按需载入、地下特效释放 | 无 | — |
 | UltimateTick | kMain | 伤害与演出混在一起 | 无 | — |
 | BlackholeTick | kMain | 同上 | 无 | — |
 | BarrageTick | kMain | 发射子弹 | 无 | — |
@@ -67,11 +70,11 @@
 | SupportWarningTick | kMain | 地面警示 | 无 | — |
 | insects::Tick | kMain | 虫类效果 | 无 | — |
 | GravityTick | kMain | 抛掷、伤害 | 无 | — |
-| JetSoundTick | kMain | 听者与声音，由 sound 卡处理 | 无 | — |
+| JetSoundTick | kMain | 听者与声音 | 无 | — |
 | WindTick | kMain | 声音 0.021 | 无 | — |
 | BlastSoundTick | kMain | 声音 0.014～0.041 | 无 | — |
 | MapCommandQueueTick | kMain | 命令 | 无 | — |
-| StreamWorldTick | kWorker | 队伍名单遍历为主 0.436 | 见 offload-06 | 逐字段对照 |
+| StreamWorldTick | kWorker | 队伍名单遍历为主 0.436 | 尚未拆分；可并行读字段，折叠留在模拟线程 | 拆分时与旧实现逐字段对照 |
 | TerrainDestructTick | kMain | 挖坑与联机；求值已有后台 0.028～0.052 | 无 | — |
 | BlastPresentTick | kMain | 0.103，消费爆炸事件 | 无 | — |
 | BlastWaveTick | kMain | 传播射线与结算 0.249，见下 | 无 | — |
@@ -99,15 +102,15 @@
 | NpcGunnersInput | kMain | 0.464 | 找目标；归载具决策方 |
 | DreadnoughtInput | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | SeatTurretsInput | kMain | ≤0.022 | 读写活载具、输入或联机 |
-| GunPunchBenchInput | kDevIdle | ≤0.022 | 读写活载具、输入或联机 |
+| GunPunchBenchInput | kDevIdle | ≤0.022 | 测试台 |
 | EmplacementInput | kMain | ≤0.022 | 读写活载具、输入或联机 |
-| JetSoundTick | kMain | 0.111 | 声音；归 sound 卡 |
+| JetSoundTick | kMain | 0.111 | 声音 |
 | TurretCamFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | MechJumpFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | ProteusFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | HighCamFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
-| TraceSoundStep | kMain | ≤0.022 | 声音；归 sound 卡 |
-| SoundStep | kMain | 0.222 | 声音命令；归 sound 卡 |
+| TraceSoundStep | kMain | ≤0.022 | 声音 |
+| SoundStep | kMain | 0.222 | 声音命令 |
 | EmcFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | EmcTick | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | SazabiSoundTick | kMain | ≤0.022 | 读写活载具、输入或联机 |
@@ -140,12 +143,12 @@
 | HeliSightFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | StockHudFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
 | BargaAimFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
-| JetSound | kMain | 0.046 | 声音；归 sound 卡 |
+| JetSound | kMain | 0.046 | 声音 |
 | JetLeverFrame | kMain | ≤0.022 | 读写活载具、输入或联机 |
-| LockSound | kMain | 0.091 | 声音；归 sound 卡 |
+| LockSound | kMain | 0.091 | 声音 |
 | frame::UnderVehicleStep | kMain | 0.053 | 读写活载具、输入或联机 |
 | ShieldVehicle | kMain | 0.032 | 读写活载具、输入或联机 |
-| NetProbe | kDevIdle | ≤0.022 | 读写活载具、输入或联机 |
+| NetProbe | kDevIdle | ≤0.022 | 只读联机诊断，`Debug=1` 才工作 |
 
 ## 表外入口
 
@@ -153,7 +156,7 @@
 
 | 入口或计时项 | 成本（ms/步） | 处理方式 |
 |---|---:|---|
-| `PerfTick` | — | 仅调试时工作 |
+| `PerfTick` | — | 每步计时并采样，每 5 秒汇总；日志只在调试时写 |
 | `nanwatch::Tick` | — | 仅调试时工作 |
 | `KeyConfigTick` | 0.005 | 按变化处理，自带比较，按键配置改变才重新发布 |
 | 伤害观察（`DamageObservers`） | 0.107 | 归伤害方，计划改为消费扣血阶段事件 |

@@ -8,7 +8,7 @@ enum class Class : unsigned char {
     kChange,      // 输入变了才重算
     kWorker,      // 主体可移到工作线程，读或写回仍在模拟线程
     kMain,        // 影响玩法、联机、输入或引擎句柄，留在模拟线程
-    kDevIdle,     // 只有测试探针请求时才工作
+    kDevIdle,     // 只有 Debug=1 或测试探针请求时才工作，平时立刻返回
 };
 struct Row { std::string_view name; Class type; };
 
@@ -28,7 +28,7 @@ inline constexpr Row kTickRows[]={
     {"EnemyControlFrame",Class::kMain},
     {"EnemyControlNetworkFrame",Class::kMain},
     {"HudPublish",Class::kMain},
-    {"BigWorldProbe",Class::kDevIdle},
+    {"BigWorldProbe",Class::kMain},
     {"PlayAreaTick",Class::kMain},
     {"SupportDispatchTick",Class::kMain},
     {"ZwVehicleGearTick",Class::kMain},
@@ -36,7 +36,7 @@ inline constexpr Row kTickRows[]={
     {"PlayerEjectTick",Class::kMain},
     {"ViewDiagTick",Class::kMain},
     {"BoardingTick",Class::kMain},
-    {"DebugSpawnTick",Class::kDevIdle},
+    {"DebugSpawnTick",Class::kMain},
     {"UltimateTick",Class::kMain},
     {"BlackholeTick",Class::kMain},
     {"BarrageTick",Class::kMain},
@@ -122,14 +122,22 @@ inline constexpr Row kVehicleRows[]={
     {"NetProbe",Class::kDevIdle},
 };
 
+// 0: every entry has its row. Else the first row (counted from 1) whose name differs, or that only one side has.
 template<class Entry,std::size_t N,std::size_t M>
-constexpr bool Match(const Row (&rows)[N],const Entry (&entries)[M]) noexcept {
-    if constexpr(N!=M) {
-        return false;
-    } else {
-        for(std::size_t i=0;i<N;++i)
-            if(rows[i].name!=std::string_view(entries[i].function))return false;
-        return true;
-    }
+constexpr std::size_t FirstBadRow(const Row (&rows)[N],const Entry (&entries)[M]) noexcept {
+    for(std::size_t i=0;i<N && i<M;++i)
+        if(rows[i].name!=std::string_view(entries[i].function))return i+1;
+    return N==M ? 0 : (N<M ? N : M)+1;
 }
+// The number the compiler prints with the error (TicksClassified<21>) is that row's.
+template<std::size_t BadRow> struct TicksClassified {
+    static_assert(BadRow==0,"kTicks (module_table.h) and kTickRows (tick_class.h) differ at row BadRow, counted from 1: "
+                  "add, remove, rename or move the row in tick_class.h, then the same row in docs/notes/tick-classes.md");
+    static constexpr bool value=true;
+};
+template<std::size_t BadRow> struct VehicleStepsClassified {
+    static_assert(BadRow==0,"kVehicleSteps (module_table.h) and kVehicleRows (tick_class.h) differ at row BadRow, counted from 1: "
+                  "add, remove, rename or move the row in tick_class.h, then the same row in docs/notes/tick-classes.md");
+    static constexpr bool value=true;
+};
 }  // namespace crew::tickclass
