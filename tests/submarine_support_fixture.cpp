@@ -149,14 +149,20 @@ unsigned char* BoneRecord506(const unsigned char*,const wchar_t* name) noexcept 
     if(!submarine_fixture::modelBones)return nullptr;
     return submarine_fixture::boneRecords[std::wcscmp(name,kSystems[0].bone)==0 ? 0 : 1];
 }
-void KeepPlayerViewProj(const void*,const float*) noexcept {}
+bool GunShakeWorldView(const void* camera,const float* aim,float* out) noexcept {
+    if(!camera)return false;
+    std::memcpy(out,aim,64);out[12]+=8.f;return true;
+}
+void KeepPlayerViewProj(const void*,const float* aim) noexcept {CHECK(aim && aim[12]==0.f);}
 bool FriendInLine(const float*,const float*,const void*) noexcept {return false;}
 namespace gauge {
 int hudStep=0;
 bool hidden=false;
+bool shaking=false;
 const void* expectedContext=nullptr;
 }
-void HudDraw(const float*,void* context,const void*,const CarrierPanel*,int) noexcept {
+void HudDraw(const float* aim,void* context,const void*,const CarrierPanel*,int,const float* marks) noexcept {
+    CHECK(aim && aim[12]==0.f && (gauge::shaking ? marks && marks[12]==8.f : !marks));
     CHECK(gauge::hudStep==(gauge::hidden ? 0 : 1) && gauge::expectedContext==context);
     gauge::hudStep=2;
 }
@@ -413,7 +419,8 @@ void TestPrepareFailuresAndIdentity() {
 }
 }
 namespace submarine_fixture {
-void __fastcall OriginalGauge(void*,void*,void*,void* context,void*) {
+void __fastcall OriginalGauge(void*,void* vp,void*,void* context,void*) {
+    CHECK(vp && static_cast<float*>(vp)[12]==(crew::gauge::shaking ? 8.f : 0.f));
     CHECK(!crew::gauge::hidden && crew::gauge::expectedContext==context && crew::gauge::hudStep==0);
     crew::gauge::hudStep=1;
 }
@@ -423,10 +430,12 @@ void TestGaugeInterval() {
     float projection[16]{};
     unsigned context=0;
     crew::gauge::expectedContext=&context;
-    for(bool hidden : {false,true,false}) {
+    for(bool shaking : {false,true})for(bool hidden : {false,true,false}) {
+        crew::gauge::shaking=shaking;
+        edf::Put<void*>(hud,0x18,shaking?&context:nullptr);
         crew::gauge::hidden=hidden;crew::gauge::hudStep=0;
         crew::GaugeHook(hud,projection,nullptr,&context,nullptr);
-        CHECK(crew::gauge::hudStep==2);
+        CHECK(crew::gauge::hudStep==2 && projection[12]==0.f);
     }
     crew::gauge::expectedContext=nullptr;
 }
