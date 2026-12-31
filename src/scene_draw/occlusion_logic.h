@@ -11,7 +11,7 @@ struct Camera { float view[16],proj[16]; };
 struct Pyramid {
     Camera camera{};
     unsigned wide=0,high=0;
-    float tileX=0,tileY=0;
+    float tileX=0,tileY=0,nearLimit=1;
     bool valid=false;
     std::vector<float> level[kLevels];
 };
@@ -38,6 +38,8 @@ inline void Build(Pyramid& p,const float* depths,unsigned rowPitchBytes) noexcep
     p.level[0].resize(w*h);
     // Even a finite far plane leaves its clear pixels without an occluder.
     const float clear=p.camera.proj[14]<0 ? 1.f : 0.f;
+    // D3D near depth is the endpoint opposite the clear value, including reversed Z.
+    p.nearLimit=(std::max)(1.f,Distance(1.f-clear,p.camera));
     for(unsigned y=0;y<h;++y) {
         const auto* row=depths+y*(rowPitchBytes/sizeof(float));
         for(unsigned x=0;x<w;++x) {
@@ -102,7 +104,7 @@ inline bool Hidden(const Pyramid& p,const float centre[3],float radius) noexcept
     const float* proj=p.camera.proj;
     const float r=radius*1.10f+1,sign=proj[11],w=sign*Transform(v+2,centre);
     const float front=w-r,back=w+r;
-    if(!(front>1 && std::isfinite(back)))return false;
+    if(!(front>p.nearLimit && std::isfinite(back)))return false;
     const auto x=Project(Transform(v,centre),r,proj[0],sign*proj[8],front,back);
     const auto y=Project(Transform(v+1,centre),r,proj[5],sign*proj[9],front,back);
     if(!(x.lo>=-1 && x.hi<=1 && y.lo>=-1 && y.hi<=1))return false;

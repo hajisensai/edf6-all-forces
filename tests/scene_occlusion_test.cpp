@@ -126,6 +126,30 @@ void Logic(float sign,bool reversed) {
     p.valid=false;CHECK(!Usable(p,c,1));
 }
 
+void NearPlane(float sign,bool reversed) {
+    for(float zMin:{0.125f,8.f}) {
+        auto c=MakeCamera(sign,reversed);
+        constexpr float zMax=4096.f;
+        c.proj[0]=c.proj[5]=0.25f;
+        c.proj[10]=sign*(reversed ? -zMin : zMax)/(zMax-zMin);
+        c.proj[14]=(reversed ? zMax : -zMax)*zMin/(zMax-zMin);
+        auto p=MakeGrid(c,1,1);
+        const float z=Depth(c,12);
+        Build(p,&z,sizeof(z));
+        const float limit=std::max(1.f,zMin);
+        CHECK(p.valid && std::abs(p.nearLimit-limit)<0.0001f);
+        // A real wall beyond the near plane would mask a broken clipping guard.
+        // Force the one tile's comparison to pass on both sides of the boundary.
+        p.level[0][0]=0.125f;
+        auto hidden=[&](float front) {
+            const float centre[]{0,0,sign*(front+3.2f)};
+            return Hidden(p,centre,2);
+        };
+        CHECK(!hidden(limit-0.1f));
+        CHECK(hidden(limit+0.1f));
+    }
+}
+
 bool Brute(const Pyramid& p,const float* centre,float radius) {
     const auto& c=p.camera;
     const float r=radius*1.10f+1,w=centre[2]*c.proj[11];
@@ -646,6 +670,7 @@ int main(int argc,char** argv) {
     CHECK(FreeLibrary(module));
     for(float sign:{1.f,-1.f})for(bool reverse:{false,true}) {
         Logic(sign,reverse);
+        NearPlane(sign,reverse);
         Random(sign,reverse);
     }
     Install();
