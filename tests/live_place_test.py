@@ -82,31 +82,31 @@ class Localize(unittest.TestCase):
 
 
 class WhichLaptop(unittest.TestCase):
-    def go(self, state, answers, open_=()):
-        """(exit code, [(laptop, queued)]) of a run with those probes and those answers."""
-        sent = []
+    def go(self, probes, answers):
+        """(exit code, laptops it was sent to) of a run: each laptop's probe answers in turn, each upload's outcome."""
+        sent, states = [], {name: iter(p) for name, p in probes.items()}
 
-        def upload(cfg, args, anyway, queue=False):
-            sent.append((cfg['name'], queue))
+        def upload(cfg, args, anyway):
+            sent.append(cfg)
             if answers[len(sent) - 1] is None:
                 raise ConnectionError('cut')
             return 'job'
-        with tempfile.TemporaryDirectory() as out, patch.object(remote_live, 'OUT', out), \
-                patch.object(remote_live, 'laptop', lambda n: {'name': n, 'open': n in open_}), \
-                patch.object(remote_live, 'probe', lambda c: state[c['name']]), patch.object(remote_live, 'upload', upload), \
-                patch.object(remote_live.os, 'makedirs'), patch('builtins.open'), \
+        with patch.object(remote_live, 'OUT', 'none'), patch.object(remote_live, 'laptop', lambda n: n), \
+                patch.object(remote_live, 'probe', lambda c: next(states[c])), patch.object(remote_live, 'upload', upload), \
+                patch.object(remote_live.os, 'makedirs'), patch('builtins.open'), patch.object(remote_live.time, 'sleep'), \
                 patch.object(remote_live, 'fetch', lambda c, j: answers[len(sent) - 1]):
-            return remote_live.run(list(state), ['s.py'], False), sent
+            return remote_live.run(list(probes), ['s.py'], False), sent
 
     def test_order(self):
-        no = remote_live.REFUSED
-        for state, answers, open_, want in (
-                ({'a': 1, 'b': 0}, [0], 'a', (0, [('b', False)])),                          # the free one first
-                ({'a': 1, 'b': 0}, [no, 0], 'a', (0, [('b', False), ('a', True)])),         # its owner is there: a's queue
-                ({'a': 0, 'b': 0}, [None, 1], '', (1, [('a', False), ('b', False)])),       # a failed test is the answer
-                ({'a': 1, 'b': 255}, [], '', (no, [])), ({'a': 0}, [no], '', (no, [('a', False)]))):
-            with self.subTest(state=state, answers=answers):
-                self.assertEqual(self.go(state, answers, open_), want)
+        no, busy = remote_live.REFUSED, remote_live.BUSY
+        for probes, answers, want in (
+                ({'a': [1], 'b': [0]}, [0], (0, ['b'])),                      # the free one
+                ({'a': [1, 1, 0], 'b': [1, 1]}, [0], (0, ['a'])),             # both run tests: the first to be free
+                ({'a': [0, 0]}, [busy, 0], (0, ['a', 'a'])),                  # another session was faster: again
+                ({'a': [0], 'b': [0]}, [None, 1], (1, ['a', 'b'])),           # a failed test is the answer
+                ({'a': [0], 'b': [255]}, [no], (no, ['a']))):                 # its owner is there, the other is off
+            with self.subTest(probes=probes, answers=answers):
+                self.assertEqual(self.go(probes, answers), want)
 
 
 if __name__ == '__main__':

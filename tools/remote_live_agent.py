@@ -25,9 +25,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EDF6_APP = 2291060
 IDLE_MIN_S = 300        # the owner touched the mouse or keyboard less than this ago: the laptop is in use
 START_WAIT_S = 60
-QUEUE_MAX_S = 6 * 3600   # waiting for the test before; the task's limit (launch_task) leaves 12 h for the test itself
 STEAM_WAIT_S = 120
 KEEP_JOBS = 5
+BUSY = 77               # another test took the laptop first: remote_live.py waits
 REFUSED = 76            # not one of ours elsewhere (gamelease's WAIT_EXPIRED is 75)
 JOB_NAME = re.compile(r'\d{8}-\d{6}-[0-9a-f]{4}')
 
@@ -121,26 +121,31 @@ def steam_up() -> str | None:
                                creationflags=subprocess.CREATE_NO_WINDOW).stdout
         return 'steam.exe' in found.lower()
 
-    if running():
+    def signed_in() -> bool:
+        return running() and bool(value(r'Software\Valve\Steam\ActiveProcess', 'ActiveUser'))
+
+    if signed_in():
         return None
     exe = value(r'Software\Valve\Steam', 'SteamExe')
     if not exe or not os.path.isfile(exe):
         return 'Steam is not installed for this user'
-    subprocess.Popen([exe, '-silent'], cwd=os.path.dirname(exe))
+    if not running():    # normal priority: this task is below it, and the owner's games would inherit that from this Steam
+        subprocess.Popen([exe, '-silent'], cwd=os.path.dirname(exe), creationflags=subprocess.NORMAL_PRIORITY_CLASS)
     deadline = time.time() + STEAM_WAIT_S
     while time.time() < deadline:
         time.sleep(2)
-        if running() and value(r'Software\Valve\Steam\ActiveProcess', 'ActiveUser'):
+        if signed_in():
             time.sleep(10)    # signed in; its own windows and updates settle
             return None
-    return f'Steam did not sign in within {STEAM_WAIT_S} s'
+    return f'Steam is not signed in ({STEAM_WAIT_S} s waited)'
 
 
 def make_folders(job: str, args: list[str]) -> None:
     """The folders of the outputs ARGS name: they exist where the command was typed."""
     for arg in args[1:]:
-        rel = os.path.normpath(arg)
-        if re.fullmatch(r'[\w.\\/-]+', arg) and os.path.dirname(rel) and not os.path.isabs(rel) and not rel.startswith('..'):
+        word = arg.partition('=')[2] if arg.startswith('--') else arg
+        rel = os.path.normpath(word)
+        if re.fullmatch(r'[^=:*?"<>|]+', word) and os.path.dirname(rel) and not os.path.isabs(rel) and not rel.startswith('..'):
             os.makedirs(os.path.join(job, os.path.dirname(rel)), exist_ok=True)
 
 
@@ -185,15 +190,15 @@ def exec_job(job: str) -> int:
             # One at a time: a second one would wait for the game and start whenever that is free, the owner back or not.
             running = os.path.join(os.path.dirname(job), 'running')
             turn = lock(running)
-            if spec.get('queue') and not turn:
-                log.write('remote_live: queued: another test runs there\n')
-            until = time.time() + (QUEUE_MAX_S if spec.get('queue') else 4)    # 4: remote_live.py's probe holds it for a moment
-            while not turn and time.time() < until and not os.path.exists(os.path.join(job, 'cancel')):
+            until = time.time() + 4    # remote_live.py's probe holds it for a moment
+            while not turn and time.time() < until:
                 time.sleep(1)
                 turn = lock(running)
-            why = 'another test runs there' if not turn else (None if spec['anyway'] else in_use()) or wrong_mods() or steam_up()
+            why = None if not turn else (None if spec['anyway'] else in_use()) or wrong_mods() or steam_up()
             bad = wrong_files(job, spec['sha256'])
-            if why:
+            if not turn:
+                rc = BUSY
+            elif why:
                 rc = REFUSED
                 log.write(f'remote_live: not started: {why} (--anyway: although the owner uses it; ask them first)\n')
             elif bad:
@@ -231,7 +236,7 @@ def clean_up_cut_off(job: str) -> bool:
     runs, say): the job stays open, so the next fetch tries again."""
     back = True
     with open(os.path.join(job, 'job.log'), 'a', encoding='utf-8') as log:
-        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 18 h limit); putting the game back\n')
+        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 12 h limit); putting the game back\n')
         log.flush()
         drive = os.path.join(job, 'tests', 'autopilot', 'drive.py')
         if os.path.isfile(drive):
@@ -272,7 +277,7 @@ def launch_task(job: str) -> None:
     script = f'''$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $a = New-ScheduledTaskAction -Execute {q(pythonw)} -Argument {q(f'"{os.path.abspath(__file__)}" exec "{job}"')}
 $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 18)
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 12)
 Register-ScheduledTask -TaskName {q(name)} -Action $a -Principal $p -Settings $s -Force | Out-Null
 Start-ScheduledTask -TaskName {q(name)}'''
     subprocess.run(['powershell', '-NoProfile', '-Command', script], check=True)
@@ -288,7 +293,11 @@ def start(job: str) -> int:
     started, rc, log = (os.path.join(job, n) for n in ('started', 'rc', 'job.log'))
     if not os.path.exists(started):
         prune(os.path.dirname(job))
-        launch_task(job)
+        try:
+            launch_task(job)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(f'remote_live: the task could not be made: {e}', flush=True)
+            return REFUSED
         deadline = time.time() + START_WAIT_S
         while not os.path.exists(started):
             if time.time() > deadline:

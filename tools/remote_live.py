@@ -21,8 +21,8 @@ holds a reverse tunnel there (2026-12-31: 「你直接让他连我公网啊」).
 The entry scripts themselves (drive.py run, perfrun.py, the *_run.py ...) come here on their own while a laptop is
 connected (pylib/live_place.py), so `run` is rarely typed.
 
-run: a laptop no test runs on goes first, then in the order they were connected (--on: that one alone); one whose
-owner does not use it (`open`) queues the test after the one it is running. Exit code 76: none could take it. This worktree's
+run: on the first laptop, in the order they were connected (--on: that one alone), that no test runs on; while tests
+run on all of them it waits, up to 6 h. Exit code 76: none could take it, the test did not run. This worktree's
 Python folders and built DLLs (build them first) go into a new folder there, and the script runs in the logged-in
 desktop through tools/remote_live_agent.py. A local file or folder named in ARGS goes along; an output path outside the
 worktree becomes out/<name> in the results. For
@@ -66,6 +66,9 @@ TUNNEL_KEY = os.path.join(os.path.dirname(KEY), 'edf6_remote_tunnel')
 OUT = os.path.join(ROOT, 'build', 'remote-live')
 LAPTOP = '127.0.0.1'         # at the entry
 REFUSED = live_place.NOT_RUN    # remote_live_agent.py's too: the laptop is in use
+BUSY = 77                       # its too: another test took it first
+WAIT_MAX_S = 6 * 3600
+WAIT_STEP_S = 20
 INPUT_LIMIT = 300e6         # more than this named in ARGS is not a test's input
 BASE = 'EDF6RemoteTest'     # the folder in the owner's profile everything of ours is in
 OPENSSH = ('https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi',
@@ -303,7 +306,7 @@ def with_plugins(args: list[str]) -> list[str]:
     return [*args, '--place', f'{crew}=Plugins/EDF6VehicleCrew.dll', '--place', f'{turret}=Plugins/EDF6AutoTurret.dll']
 
 
-def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True, queue: bool = False) -> str:
+def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     job = time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(2)
     os.makedirs(OUT, exist_ok=True)
     archive, spec = (os.path.join(OUT, job + ext) for ext in ('.tar.gz', '.json'))
@@ -318,7 +321,6 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True, queue: 
     try:
         with open(spec, 'w', encoding='utf-8') as f:
             json.dump({'args': args, 'anyway': anyway or cfg.get('open', False), 'visible': cfg.get('open', False),
-                       'queue': queue,
                        'sha256': {f: digest(at) for f, at in files.items() if f.startswith(('build/', 'inputs/'))}}, f)
         with tarfile.open(archive, 'w:gz', compresslevel=6) as tar:
             for f, at in files.items():
@@ -339,12 +341,7 @@ def agent(cfg: dict, job: str, *args: str) -> int:
 
 
 def fetch(cfg: dict, job: str) -> int:
-    try:
-        rc = agent(cfg, job, 'start', f'.\\{BASE}\\jobs\\{job}')
-    except KeyboardInterrupt:
-        ssh(cfg, f'cmd /c "type nul > {BASE}\\jobs\\{job}\\cancel"')
-        print(f'remote_live: a test still queued is called off; one already running goes on: python tools/remote_live.py fetch {job}')
-        raise
+    rc = agent(cfg, job, 'start', f'.\\{BASE}\\jobs\\{job}')
     if rc == 255:
         print(f'remote_live: connection lost, the test goes on there: python tools/remote_live.py fetch {job}')
         return rc
@@ -365,27 +362,38 @@ def fetch(cfg: dict, job: str) -> int:
 def run(names: list[str], args: list[str], anyway: bool) -> int:
     if not names:
         raise SystemExit('remote_live: no laptop yet: `kit`, then `connect NAME USER@NUMBER`')
-    state = {name: probe(laptop(name)) for name in names}
-    for name in names:
-        if state[name] not in (0, 1):
-            print(f'remote_live: {name} cannot be reached', flush=True)
-    # The free ones first, no queueing: another session may have taken one since, and the next may be free. Then the queues.
-    turns = [(n, False) for n in names if state[n] == 0]
-    turns += [(n, True) for n in names if state[n] in (0, 1) and (anyway or laptop(n).get('open'))]
-    for name, queue in turns:
-        cfg = laptop(name)
-        print(f'remote_live: on {name}', flush=True)
-        try:
-            job = upload(cfg, args, anyway, queue=queue)
-        except (ConnectionError, subprocess.CalledProcessError) as e:
-            print(f'remote_live: could not send the test to {name}: {e}', flush=True)
-            continue
-        os.makedirs(os.path.join(OUT, job))
-        with open(os.path.join(OUT, job, 'laptop.txt'), 'w', encoding='utf-8') as f:
-            f.write(name)
-        rc = fetch(cfg, job)
-        if rc != REFUSED:
-            return rc
+    # Waiting is done here, not there: whichever is free first takes it, and nothing starts there once this command is gone.
+    left, until, said = list(names), time.time() + WAIT_MAX_S, False
+    while left and time.time() < until:
+        for name in list(left):
+            cfg = laptop(name)
+            state = probe(cfg)
+            if state == 1:
+                continue
+            if state:
+                print(f'remote_live: {name} cannot be reached', flush=True)
+                left.remove(name)
+                continue
+            print(f'remote_live: on {name}', flush=True)
+            try:
+                job = upload(cfg, args, anyway)
+            except (ConnectionError, subprocess.CalledProcessError) as e:
+                print(f'remote_live: could not send the test to {name}: {e}', flush=True)
+                left.remove(name)
+                continue
+            os.makedirs(os.path.join(OUT, job))
+            with open(os.path.join(OUT, job, 'laptop.txt'), 'w', encoding='utf-8') as f:
+                f.write(name)
+            rc = fetch(cfg, job)
+            if rc not in (REFUSED, BUSY):
+                return rc
+            if rc == REFUSED:
+                left.remove(name)
+        if left:
+            if not said:
+                print(f'remote_live: waiting: another test runs on {", ".join(left)}', flush=True)
+                said = True
+            time.sleep(WAIT_STEP_S)
     print('remote_live: NOT RUN: no laptop could take the test. Leave it for later; it does not run on this machine instead',
           flush=True)
     return REFUSED
@@ -411,6 +419,8 @@ def connect(name: str, target: str, folder: str = '') -> int:
         if not re.fullmatch(r'[A-Za-z]:[\\/][\w\\/-]+', folder):
             raise SystemExit(f'remote_live: {folder!r}: a plain full path, like D:/EDF6RemoteTest')
         win = folder.replace('/', '\\')
+        if not ssh(cfg, f'cmd /c "if not exist {BASE} exit 1"') and ssh(cfg, f'cmd /c "dir /al /b | findstr /x {BASE} >nul"'):
+            raise SystemExit(f'remote_live: {BASE} is already a folder in the profile there: move it to {folder} first')
         if ssh(cfg, f'cmd /c "if not exist {BASE} (if not exist {win} mkdir {win}) & (if not exist {BASE} mklink /J {BASE} {win})"'):
             raise SystemExit(f'remote_live: cannot put {BASE} at {folder} there')
     if ssh(cfg, f'cmd /c "if not exist {BASE}\\{python}\\python.exe exit 1"'):
