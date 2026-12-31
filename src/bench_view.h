@@ -6,12 +6,20 @@
 //  - "on eye=x,y,z look=x,y,z stand=x,z": the player put on the ground at `stand`, his armour kept full every step, put
 //    back when something throws him off; the camera held from eye to look (camcorder.h CamcorderScript).
 //  - "off": both let go.
-// He is not made invincible: the friends' and enemies' choice of targets leaves such objects out (wastedfire.cpp).
+// No hit reaches him while it is on, so nothing hurts him or throws him off (BenchViewHolds). He is not made invincible:
+// the friends' and enemies' choice of targets leaves such objects out (wastedfire.cpp).
 // A line a second, "BENCHVIEW t= alive= hp= drift= pulls= off= shown= eyeoff= turn= running= enemies=": what the picture's
 // camera and the mission really were. The bench throws a step away whose lines are missing or wrong.
 #pragma once
+#include <atomic>
 
 namespace crew {
+inline std::atomic<const void*> benchHeld{nullptr};   // the player the view holds in his place; null in an installed game
+// Whether damage (damagestats.cpp: 0x547C30, which ends in the class's own knock-back) and the blast model's push
+// (blast_wave.cpp) leave `human` alone.
+inline bool BenchViewHolds(const void* human) noexcept {
+    return human && human==benchHeld.load(std::memory_order_relaxed);
+}
 bool BenchView(const char* args) noexcept;   // the game thread
 void BenchViewTick() noexcept;               // once a game frame
 void ResetBenchView() noexcept;              // the mission over

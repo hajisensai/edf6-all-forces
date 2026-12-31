@@ -53,6 +53,7 @@ bool Stand(unsigned char* human) noexcept {
 
 void Stop(const char* why) noexcept {
     if(!live.exchange(false))return;
+    benchHeld=nullptr;
     CamcorderScriptOff();
     Log("BENCHVIEW off: %s",why);
 }
@@ -77,6 +78,7 @@ bool Start(const Command& c) noexcept {
     bench=next;
     if(!Stand(human)){Log("BENCHVIEW refused: the player could not be placed");return false;}
     if(!CamcorderScript(c.eye,c.look)){Log("BENCHVIEW refused: the camera's line has no heading");return false;}
+    benchHeld=human;
     live=true;
     Log("BENCHVIEW on stand=%.1f,%.1f,%.1f eye=%.1f,%.1f,%.1f look=%.1f,%.1f,%.1f over ground %.1f",bench.post[0],bench.post[1],
         bench.post[2],c.eye[0],c.eye[1],c.eye[2],c.look[0],c.look[1],c.look[2],c.eye[1]-under);
@@ -85,6 +87,7 @@ bool Start(const Command& c) noexcept {
 
 void Tick() noexcept {
     unsigned char* const human=PlayerHuman();
+    benchHeld=human;
     const bool alive=human && Readable(human,kHp+4) && !human[kDead] && At<float>(human,kHp)>0.0f;
     if(alive) {
         const float most=At<float>(human,kHpMax);

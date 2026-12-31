@@ -14,6 +14,7 @@
 //    attack): the attacker itself names the source (an enemy's kind is its weapon).
 // 0x54A586 itself is left alone: subcarrier.cpp checks that its call still reaches 0x547C30 (DamageCallReaches).
 #include "edf_layout.h"
+#include "bench_view.h"
 #include "close_combat.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -495,6 +496,7 @@ bool KeyTarget(const void* o) noexcept {
 }
 namespace {
 std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
+    if(BenchViewHolds(obj))return 0;
     const auto& cfg=Cfg();
     const bool on=cfg.enabled && cfg.damageStats;
     const bool timed=cfg.debug && cfg.perfProbe && perfprobe::work::gameThread;
