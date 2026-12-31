@@ -33,4 +33,5 @@ using SwapFlipPresentFn=void(*)(void* chain) noexcept;
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept;
 // A development probe's (smokecap.cpp, SmokeProbeCapture): called the same way, after the camcorder's.
 bool SwapFlipProbePresent(SwapFlipPresentFn fn) noexcept;
+bool SwapFlipCallsPresent(SwapFlipPresentFn fn) noexcept;
 }  // namespace crew

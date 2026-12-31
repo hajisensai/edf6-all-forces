@@ -67,6 +67,11 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            installed one, or an SGO the build needs); the original bytes are kept and put back
                            byte for byte afterwards (repeatable)
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
+          --calls 0|1|2    D3D11 calls: off, counts or sampled timing (default EDF6_D3D_CALLS or 1).
+                           --ini D3DCalls=N takes precedence. Recording affects frame times. 0 is written to the
+                           run's ini as well, so an installed ini with recording on cannot slow the run.
+          --calls-out DIR  collect new records under DIR/<session> after exit (default: repo tmp/d3d-calls)
+          --no-calls-upload  keep records local (also EDF6_D3D_CALLS_UPLOAD=0; only developer accounts upload)
           --audible        the run plays its sound (default: silent, checked at the end); ask the user first
           --normal-priority  the game at normal priority, no higher (default: below normal)
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
@@ -121,6 +126,7 @@ from collections.abc import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
@@ -595,11 +601,20 @@ def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
 def ini_with(game: str, settings: tuple[str, ...]) -> bytes:
     """EDF6VehicleCrew.ini with `KEY=VALUE` settings set in [VehicleCrew] (tools/support_config.put), its encoding kept."""
     with open(os.path.join(plugins(game), 'EDF6VehicleCrew.ini'), 'rb') as f:
-        return ini_text_with(f.read(), settings)
+        return edit_ini(f.read(), settings)
 
 
 def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
-    """ini_with on an ini's bytes `raw`."""
+    """Preview an overlay on raw bytes, including the default mode for live and coverage runs."""
+    # These drivers compare the predicted launch bytes with the file on disk before accepting a sample or edit.
+    coverage = os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0')
+    if 'LivePerf=1' in settings or (coverage and 'StreamWorldProps=1' in settings):
+        settings = records.with_mode(settings, records.mode_of(None, settings))
+    return edit_ini(raw, settings)
+
+
+def edit_ini(raw: bytes, settings: tuple[str, ...]) -> bytes:
+    """Apply only the given settings to an ini's bytes."""
     import support_config
     bom = raw.startswith(b'\xef\xbb\xbf')
     text = raw[3 if bom else 0:].decode('utf-8')
@@ -901,9 +916,26 @@ def commit_of(row: str) -> float:
     return float(row.split('commit ')[1].split(' MB')[0])
 
 
+def _collect_calls(directory: str, before: set[str], out: str) -> list[str]:
+    try:
+        if game_pids():
+            print('D3D11 calls: game still running, records left in the game directory')
+            return []
+        files = records.collect(directory, before, out)
+        if files:
+            print(records.summary(files, out))
+            return files
+        else:
+            print('D3D11 calls: no record (the DLL under test has no D3DCalls, or the attach failed: see the log)')
+    except Exception as e:
+        print(f'D3D11 calls: collection failed: {e!r}')
+    return []
+
+
 def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None, *,
         extra: tuple[str, ...] = (), loadout: str | None = None, shots: str | None = None,
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
+        calls: int | None = None, calls_out: str | None = None, calls_upload: bool | None = None,
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
         probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
@@ -926,9 +958,37 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         print(f'Invalid negative mission row: {mission}')
         return 1
     put_back, silent = [False], [False]
-    rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
-                  keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
+    mode = records.mode_of(calls, ini)
+    directory = plugins(game)
+    # A run that places its own ini decides everything in it: a second placement of the same file is refused.
+    own_ini = any(item.partition('=')[2].replace('\\', '/').lower() == 'plugins/edf6vehiclecrew.ini' for item in place)
+    if own_ini or not os.path.isfile(os.path.join(directory, 'EDF6VehicleCrew.ini')):
+        if mode:
+            print(f'D3D11 calls: {"the run places its own" if own_ini else "no"} EDF6VehicleCrew.ini, not recorded')
+            mode = 0
+            ini = tuple(s for s in ini if records.ini_value((s,)) is None)
+    else:
+        if mode:
+            try:
+                before = records.existing(directory)
+            except OSError as e:
+                # Without the pre-launch snapshot we cannot safely identify this run's files.
+                print(f'D3D11 calls: snapshot failed: {e!r}')
+                mode = 0
+                ini = tuple(s for s in ini if records.ini_value((s,)) is None)
+        ini = records.with_mode(ini, mode)
+    try:
+        rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
+                      keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
+                      gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
+    finally:
+        if mode:
+            files = _collect_calls(directory, before, calls_out or os.path.join(ROOT, 'tmp', 'd3d-calls'))
+            if calls_upload is None:
+                calls_upload = os.environ.get('EDF6_D3D_CALLS_UPLOAD') != '0'
+            if files and put_back[0] and calls_upload:
+                import testhub
+                testhub.submit_calls(files)
     return rc if put_back[0] and silent[0] else rc or 1
 
 
@@ -1273,6 +1333,10 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
+        if argv[i] == '--no-calls-upload':
+            options['calls_upload'] = False
+            i += 1
+            continue
         if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot'):
             if argv[i] != '--cycle-reboot':
                 options[argv[i][2:].replace('-', '_')] = True
@@ -1281,11 +1345,15 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
             i += 1
             continue
         if argv[i] in ('--cmd', '--loadout', '--shots', '--key', '--place', '--ini', '--every', '--cycle',
-                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts'):
+                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts', '--calls', '--calls-out'):
             if i + 1 >= len(argv):
                 raise SystemExit(argv[i] + ' needs a value')
             if argv[i] == '--cmd':
                 extra.append(argv[i + 1])
+            elif argv[i] == '--calls':
+                options['calls'] = records.parse_mode(argv[i + 1])
+            elif argv[i] == '--calls-out':
+                options['calls_out'] = argv[i + 1]
             elif argv[i] == '--key':
                 keys.append(key_option(argv[i + 1]))
             elif argv[i] == '--place':

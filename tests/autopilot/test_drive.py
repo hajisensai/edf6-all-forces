@@ -3,6 +3,8 @@ import ast
 import ctypes
 import io
 import builtins
+import json
+import os
 import sys
 import importlib.util
 from pathlib import Path
@@ -178,7 +180,7 @@ class DriverTest(unittest.TestCase):
         self.assertFalse(installed.exists())
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(prefix=f'drive-{os.getpid()}-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.game = str(self.root / 'game')
@@ -194,6 +196,11 @@ class DriverTest(unittest.TestCase):
         queue = patch.dict('os.environ', {'EDF6_QUEUE_DIR': str(self.root / 'queues')})
         queue.start()
         self.addCleanup(queue.stop)
+        os.environ.pop('EDF6_D3D_CALLS', None)
+        os.environ.pop('EDF6_D3D_CALLS_UPLOAD', None)
+        upload = patch('testhub.submit_calls', side_effect=AssertionError('unexpected calls submission'))
+        self.submit = upload.start()
+        self.addCleanup(upload.stop)
         self.pid_patch = patch.object(drive, 'game_pids', return_value=[])
         self.pids = self.pid_patch.start()
         self.addCleanup(self.pid_patch.stop)
@@ -665,6 +672,151 @@ class DriverTest(unittest.TestCase):
         self.assertEqual((self.plugins / drive.LOADOUT).read_bytes(), b'the test range')
         self.assertEqual([p.name for p in self.plugins.iterdir()], [drive.LOADOUT])
 
+    def test_calls_default_collects_after_restore(self):
+        ini = self.plugins / 'EDF6VehicleCrew.ini'
+        original = b'\xef\xbb\xbf[VehicleCrew]\r\nEnabled=1\r\n'
+        ini.write_bytes(original)
+        session = 'abcdef0123456789'
+        record = self.plugins / drive.records.FOLDER / f'calls-{session}-00.json'
+        payload = json.dumps(dict(session=session, segment=0, health=dict(vptrLost=1, lost=[], droppedCalls=3)))
+
+        def launch(game):
+            self.assertEqual(ini.read_bytes(), original + b'D3DCalls=1\r\n')
+            record.parent.mkdir()
+            record.write_text(payload, encoding='utf-8')
+            self.path('.log').write_text(SILENT)
+            self.pids.return_value = [7]
+
+        def command(game, text, gate=None):
+            if text == 'quit':
+                self.pids.return_value = []
+
+        output = io.StringIO()
+        out = self.root / 'tmp' / 'd3d-calls'
+
+        def submit(files):
+            self.assertEqual(self.pids.return_value, [])
+            self.assertEqual(ini.read_bytes(), original)
+            self.assertFalse(self.path('.dll').exists())
+            self.assertEqual(files, [str(out / session / record.name)])
+            return False
+
+        self.submit.side_effect = submit
+        with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'command', command), redirect_stdout(output):
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None), 0)
+        self.submit.assert_called_once()
+        self.assertEqual(ini.read_bytes(), original)
+        self.assertEqual(list(self.plugins.iterdir()), [ini])
+        self.assertEqual((out / session / record.name).read_text(encoding='utf-8'), payload)
+        self.assertIn(f'1 files, 1 segments, {out}, vptrLost=1, overflow=3', output.getvalue())
+
+    def test_calls_upload_switch_is_independent(self):
+        (self.plugins / 'EDF6VehicleCrew.ini').write_bytes(b'[VehicleCrew]\n')
+        self.assertIs(drive.run_options(['--no-calls-upload'])[1]['calls_upload'], False)
+
+        def session(*args, **kwargs):
+            args[5][0] = args[6][0] = True
+            return 7
+
+        files = ['calls-abcdef0123456789-00.json']
+        with patch.object(drive, '_session', side_effect=session), \
+             patch.object(drive.records, 'collect', return_value=files) as collect, \
+             patch.object(drive.records, 'summary', return_value='collected'), redirect_stdout(io.StringIO()):
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, calls_upload=False), 7)
+            os.environ['EDF6_D3D_CALLS_UPLOAD'] = '0'
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None), 7)
+            self.assertEqual(collect.call_count, 2)
+            self.submit.assert_not_called()
+            self.submit.side_effect = None
+            self.submit.return_value = False
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, calls_upload=True), 7)
+            self.submit.assert_called_once_with(files)
+
+    def test_calls_off_or_missing_ini(self):
+        out = str(self.root / 'out')
+        self.assertEqual(drive.run_options(['--calls', '2', '--calls-out', out])[1]['calls'], 2)
+        self.assertEqual(drive.run_options(['--calls-out', out])[1]['calls_out'], out)
+        with self.assertRaises(SystemExit):
+            drive.run_options(['--calls', '3'])
+        for options in ({'calls': 0}, {}, {'ini': ('d3DCalls=2',)}):
+            output = io.StringIO()
+            with patch.object(drive, 'launch', return_value=None), patch.object(drive, 'wait_for', return_value=False), \
+                 patch.object(drive, 'place_file') as place, patch.object(drive.records, 'collect') as collect, \
+                 redirect_stdout(output):
+                self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, calls_out=out, **options), 1)
+            place.assert_not_called()
+            collect.assert_not_called()
+            self.assertEqual('D3D11 calls: no EDF6VehicleCrew.ini, not recorded' in output.getvalue(),
+                             options.get('calls') != 0)
+
+    def test_calls_off_overrides_the_installed_ini(self):
+        ini = self.plugins / 'EDF6VehicleCrew.ini'
+        raw = b'[VehicleCrew]\nD3DCalls=2\n'
+        ini.write_bytes(raw)
+        for failure, options in ((None, {'calls': 0}), (OSError('locked'), {'ini': ('D3DCalls=1',)})):
+            with patch.object(drive.records, 'existing', side_effect=failure), patch.object(drive.records, 'collect') as collect, \
+                 patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(
+                     ini.read_bytes(), b'[VehicleCrew]\nD3DCalls=0\n')) as launch, \
+                 patch.object(drive, 'wait_for', return_value=False), redirect_stdout(io.StringIO()):
+                drive.run(self.game, 'RM015', 1, 0, None, **options)
+            launch.assert_called_once()
+            collect.assert_not_called()
+            self.assertEqual(ini.read_bytes(), raw)
+
+    def test_calls_leave_a_placed_ini_alone(self):
+        ini = self.plugins / 'EDF6VehicleCrew.ini'
+        ini.write_bytes(b'installed')
+        own = self.root / 'own.ini'
+        own.write_bytes(b'[VehicleCrew]\nOwn=1\n')
+        for calls in (None, 0):
+            with patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(ini.read_bytes(), own.read_bytes())) as launch, \
+                 patch.object(drive, 'wait_for', return_value=False), redirect_stdout(io.StringIO()):
+                drive.run(self.game, 'RM015', 1, 0, None, place=(f'{own}=Plugins/EDF6VehicleCrew.ini',), calls=calls)
+            launch.assert_called_once()
+            self.assertEqual(ini.read_bytes(), b'installed')
+
+    def test_calls_preview_matches_launch(self):
+        with use_test_drive():
+            import live
+        ini = self.plugins / 'EDF6VehicleCrew.ini'
+        raw = b'[VehicleCrew]\nEnabled=1\n'
+        ini.write_bytes(raw)
+        with patch.dict(os.environ, EDF6_RENDER_COVERAGE='120', EDF6_D3D_CALLS='2'):
+            for settings in (live.settings({'ini': {}}), ('Debug=1', 'StreamWorldProps=1')):
+                expected = drive.ini_text_with(raw, settings)
+                self.assertIn(b'D3DCalls=2\n', expected)
+                with patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(ini.read_bytes(), expected)), \
+                     patch.object(drive, 'wait_for', return_value=False):
+                    drive.run(self.game, 'RM015', 1, 0, None, ini=settings, calls_out=str(self.root / 'records'))
+            self.assertNotIn(b'D3DCalls', drive.ini_with(self.game, live.settings({'ini': {}})))
+            self.assertEqual(ini.read_bytes(), raw)
+
+    def test_calls_leave_session_result_intact(self):
+        (self.plugins / 'EDF6VehicleCrew.ini').write_bytes(b'[VehicleCrew]\n')
+        out = str(self.root / 'out')
+
+        def session(*args, **kwargs):
+            args[5][0] = args[6][0] = True
+            return 0
+
+        output = io.StringIO()
+        with patch.object(drive, '_session', side_effect=session) as run, \
+             patch.object(drive.records, 'collect', side_effect=OSError('full')) as collect, redirect_stdout(output):
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, calls_out=out), 0)
+            collect.assert_called_once_with(str(self.plugins), set(), out)
+            self.assertIn('full', output.getvalue())
+            run.side_effect = RuntimeError('session error')
+            with self.assertRaisesRegex(RuntimeError, 'session error'):
+                drive.run(self.game, 'RM015', 1, 0, None, calls_out=out)
+            self.assertEqual(collect.call_count, 2)
+            collect.reset_mock()
+            self.pids.return_value = [7]
+            run.side_effect = session
+            drive.run(self.game, 'RM015', 1, 0, None, calls_out=out)
+            collect.assert_not_called()
+            self.assertIn('records left in the game directory', output.getvalue())
+
     def test_placed_files_are_put_back_byte_for_byte(self):
         dll = self.plugins / 'EDF6VehicleCrew.dll'
         dll.write_bytes(b'installed plugin')
@@ -679,9 +831,9 @@ class DriverTest(unittest.TestCase):
             seen.append((dll.read_bytes(), ini.read_bytes(), (self.plugins.parent / 'OBJECT' / 'X.SGO').read_bytes()))
         with patch.object(drive, 'launch', side_effect=launch), patch.object(drive, 'wait_for', return_value=False):
             drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll', f'{sgo}=OBJECT/X.SGO'),
-                      ini=('AirdropTest=2',))
+                      ini=('AirdropTest=2',), calls=0)
         self.assertEqual(seen[0][0], b'our build')
-        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nAirdropTest=2\r\n')
+        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nAirdropTest=2\r\nD3DCalls=0\r\n')
         self.assertEqual(seen[0][2], b'sgo')
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertEqual(ini.read_bytes(), b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\n')

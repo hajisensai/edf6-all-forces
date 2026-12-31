@@ -6,6 +6,9 @@
 // it the jets', the carrier's and the laser's preloads) does not hang on the loadout's own checks: the
 // loadout only wraps the call when it is on (LoadoutPreload). Layout: docs/re/loadout-re.md.
 #include "crash_dump.h"
+#include "campaign.h"
+#include "worldmap.h"
+#include "d3d_calls/record.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -135,6 +138,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
     if(scene) {
         disc::Stop();
         SceneOver();
+        d3dcalls::EndMission();
         gpufx::RevokeScene();
         loadtime::SceneReleased();   // the next load's start (loadtime.h)
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
@@ -167,6 +171,7 @@ int Redirect(const unsigned* sites,std::size_t count,unsigned target,void* hook)
 }  // namespace
 
 void MissionStart() noexcept {
+    d3dcalls::BeginMission(GameContentId(),worldmapui::CurrentMission());
     LogMemory("mission start entered");
     CheckCrashFilter();   // the crash dump's filter and abort handler still first (crash_dump.h)
     WatchMissionPhase("resets");
