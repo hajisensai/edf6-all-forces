@@ -23,8 +23,8 @@ use std::rc::Rc;
 
 pub const READS: &[&str] = &["src/*", "common/edf/game_frame.h"];
 
-/// Ship AI, vehicle input, Think, PvpFrame, SupportActorFrame.
-const SEE_FRAME: &[&str] = &["carrierlaser.cpp", "crew.cpp", "npcai.cpp", "pvp.cpp", "support_dispatch.cpp"];
+/// Ship AI, vehicle input, soldier pre-update, Think, PvpFrame, SupportActorFrame.
+const SEE_FRAME: &[&str] = &["carrierlaser.cpp", "crew.cpp", "map.cpp", "npcai.cpp", "pvp.cpp", "support_dispatch.cpp"];
 
 const PER_FRAME_FILES: &[&str] = &[
     "dmgnum.cpp", "firstperson.cpp", "frame_pacing.cpp", "frame_rate.cpp", "frame_rate_view.cpp", "frame_rate_objects.cpp",
@@ -71,6 +71,7 @@ const PUMPERS: &[&str] = &["command_net.cpp", "support_dispatch.cpp", "support_n
 const NATIVE_SENDERS: &[&str] = &[
     "andryusha.cpp", "dreadnought_turrets.inc", "drill_net.cpp", "edf41mother.cpp", "edf41mother401.cpp", "edf41robo.cpp",
     "payload.cpp", "proteus_net.cpp", "sazabi_net.cpp", "seat_turret.cpp",
+    "close_combat.cpp",       // WalkerFrame from vehicle InputHook: swing start and confirmed impact cues only
     "mech_jump.cpp",          // MechJumpFrame (vehicle stage kAfterStockInput): one MCJP on a press's rising edge
     "aura.cpp",               // DomeFrame (the Tortuga's dome total, from AuraVehicleFrame): paced by vshield::DomeSendDue
     "vehicle_shield.cpp",     // VehicleShieldFrame (vehicle stage kFrame): paced by vshield::SendDue (kSendMinMs, kHeartbeatMs)
@@ -152,6 +153,12 @@ pub fn run(r: &Repo) -> Res {
     r.need(observers == ["crew.cpp"] && crew.code.matches("frameClock.Observe(").count() == 1, format!("the frame clock is observed by SeeFrame only: {observers:?}"))?;
     let see = files(&|n, t| !n.ends_with(".h") && not_after(re!(r"SeeFrame\("), t, qualified).iter().any(|m| !t[m.end()..].starts_with("const void*)")));
     known(r, &see, SEE_FRAME, "SeeFrame is called from tick hooks only (new caller: check its driver)")?;
+    // map.cpp also has render callbacks. Only the soldier pre-update may observe the step there.
+    let map = get("map.cpp")?;
+    let human = map.body_re(re!(r"\bbool\s+__fastcall\s+MapHumanFrame\s*\("));
+    r.need(re!(r"\bSeeFrame\s*\(").find_iter(&map.mask).count() == 1
+           && re!(r"\bSeeFrame\s*\(\s*human\s*\)\s*;\s*const\s+ULONGLONG\s+gf\s*=\s*GameFrame\s*\(").is_match(human),
+           "map.cpp: only MapHumanFrame may observe SeeFrame(human), before reading the step")?;
     for (file, name, head) in [("crew.cpp", "SharedFrameTick", re!(r"void SharedFrameTick\(\) noexcept \{")),
                                ("support_dispatch.cpp", "SupportDispatchTick", re!(r"void SupportDispatchTick\(\) noexcept \{")),
                                ("pvp.cpp", "PvpFrame", re!(r"void PvpFrame\(\) noexcept \{"))] {
@@ -186,6 +193,16 @@ pub fn run(r: &Repo) -> Res {
     // edf41net.cpp is the EDF4.1 kind itself (its Send over object_net::Send): its senders are the classes listed above
     let native = files(&|n, t| n != "edf41net.cpp" && re!(r"(?:object_net|edf41net)::Send\(").is_match(t));
     known(r, &native, NATIVE_SENDERS, "native object senders are the reviewed ones")?;
+    // The same file composes poses for rendering. Keep the network send on the vehicle tick.
+    let combat = get("close_combat.cpp")?;
+    let pose = combat.body_re(re!(r"\bvoid\s+SendPose\s*\("));
+    let draw = combat.body_re(re!(r"\bvoid\s+ComposeForDraw\s*\("));
+    let input = crew.body_re(re!(r"\bvoid\s+__fastcall\s+InputHook\s*\("));
+    let sends = re!(r"\b(?:object_net|edf41net)::Send\s*\(");
+    r.need(sends.find_iter(&combat.mask).count() == 1 && sends.is_match(pose)
+           && input.contains("closecombat::WalkerFrame(v)") && !draw.is_empty()
+           && !re!(r"\b(?:SendPose|WalkerFrame|BargaFrame|NixFrame)\s*\(").is_match(draw),
+           "close_combat.cpp: SendPose from the vehicle tick only, never ComposeForDraw")?;
 
     // --- 4. Periodic traffic is paced by time or by logic frames, not by calls ---
     let pn = get("plugin_net.cpp")?;
