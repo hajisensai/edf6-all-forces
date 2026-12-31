@@ -1,5 +1,6 @@
 // The picture frame from the snapshots (snapshot_picture.h).
 #include "snapshot_picture.h"
+#include "snapshot_blend.h"
 #include "worker_pool.h"
 #include <cmath>
 #include <cstring>
@@ -12,16 +13,6 @@ constexpr float kCascade[3]={40.f,160.f,600.f};     // the shadow volumes' radii
 constexpr float kSun[3]={0.4243f,-0.8f,0.4243f};
 std::int64_t Now() noexcept { LARGE_INTEGER t;QueryPerformanceCounter(&t);return t.QuadPart; }
 float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
-
-// a + (b - a) * t on a bone's twelve floats. The angle between two steps is small (more is a cut), so the matrices are
-// blended as they are; the shrink of the axes is below (angle^2)/8.
-void BlendBone(const float* a,const float* b,__m128 t,const float* shift,float* out) noexcept {
-    const __m128 a0=_mm_loadu_ps(a),a1=_mm_loadu_ps(a+4);
-    const __m128 a2=_mm_add_ps(_mm_loadu_ps(a+8),_mm_setr_ps(0.f,shift[0],shift[1],shift[2]));
-    _mm_storeu_ps(out,_mm_add_ps(a0,_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(b),a0),t)));
-    _mm_storeu_ps(out+4,_mm_add_ps(a1,_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(b+4),a1),t)));
-    _mm_storeu_ps(out+8,_mm_add_ps(a2,_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(b+8),a2),t)));
-}
 }
 
 void Picture::SetViews(const FrameView& view) {

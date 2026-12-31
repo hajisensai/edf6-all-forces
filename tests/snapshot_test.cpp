@@ -42,6 +42,7 @@ struct Run {
     std::atomic<bool> stop{false};
     std::atomic<int> torn{0},order{0},stale{0},views{0},pairs{0};
     int readerSleep=0,writerSleep=0,steps=0,clearEvery=0;
+    bool exact=false;
 };
 bool Write(SnapshotBuffer& b,std::uint64_t t,bool parallel) {
     if(!b.Begin())return false;
@@ -67,8 +68,9 @@ DWORD WINAPI Reader(void* p) {
         // Mostly just behind the newest, sometimes long ago or in the future.
         const auto back=static_cast<std::int64_t>(rng()%600)-50;
         const auto moment=static_cast<std::int64_t>(now*100)-back;
-        const auto v=r.buffer.Acquire(moment);
+        const auto v=r.exact ? r.buffer.AcquireLast(now,.25f) : r.buffer.Acquire(moment);
         if(!v)continue;
+        if(r.exact && (v.cur->Header().tick!=now || (v.prev && (v.gap>4u || v.alpha!=.25f))))++r.order;
         ++r.views;
         const auto check=[&] {
             if(!Whole(*v.cur) || (v.prev && !Whole(*v.prev)))++r.torn;
@@ -89,9 +91,9 @@ DWORD WINAPI Reader(void* p) {
     (void)last;
     return 0;
 }
-void Threads(const char* what,int readerSleep,int writerSleep,int steps,int clearEvery) {
+void Threads(const char* what,int readerSleep,int writerSleep,int steps,int clearEvery,bool exact=false) {
     auto run=std::make_unique<Run>();
-    run->readerSleep=readerSleep;run->writerSleep=writerSleep;
+    run->readerSleep=readerSleep;run->writerSleep=writerSleep;run->exact=exact;
     const HANDLE t=CreateThread(nullptr,0,&Reader,run.get(),0,nullptr);
     int written=0;
     for(int i=1;i<=steps;++i) {
@@ -158,6 +160,37 @@ void Views() {
     Expect(b.Begin() && !b.Reserve(Section::Effects,~0u,~0u) &&
            !b.Publish({}) && b.Counts().failed==2,"an unrepresentable block drops the publication");
     Expect(Write(b,58,false) && Whole(*b.Acquire(5800).cur),"failed allocation does not poison the next step");
+}
+
+void ExactStep() {
+    SnapshotBuffer b;
+    for(std::uint64_t t=1;t<=5;++t)Expect(Write(b,t,false),"publish for exact tick");
+    auto v=b.AcquireLast(3,.25f);
+    Expect(v && v.cur->Header().tick==3 && v.prev && v.prev->Header().tick==2 &&
+           v.gap==1 && v.alpha==.25f,"not always the newest publication");
+    v=b.AcquireLast(5,-1.f);
+    Expect(v && v.cur->Header().tick==5 && v.prev && v.prev->Header().tick==4 &&
+           v.alpha==0.f,"pair at alpha zero");
+    for(std::uint64_t t=6;t<=21;++t)Expect(Write(b,t,false),"the writer can wrap a pinned pair");
+    Expect(v && v.prev && v.cur->Header().tick==5 && v.prev->Header().tick==4 &&
+           Whole(*v.cur) && Whole(*v.prev),"the exact pair remains live");
+    Expect(!b.AcquireLast(3,.25f) && !b.AcquireLast(22,.25f),"no stale or future substitute");
+    v=b.AcquireLast(21,1.5f);
+    Expect(v && v.alpha==1.f && v.prev && v.prev->Header().tick==20,"alpha cannot extrapolate");
+    Write(b,25,false);
+    v=b.AcquireLast(25,.5f);
+    Expect(v && v.prev && v.gap==4 && v.alpha==.5f,"four-step gap is allowed");
+    Write(b,30,false);v=b.AcquireLast(30,.5f);
+    Expect(v && !v.prev && v.alpha==1.f,"larger gap never interpolates");
+    SnapshotHeader h;h.tick=31;h.cutAll=1;
+    Expect(b.Begin() && b.Publish(h),"explicit cut");
+    v=b.AcquireLast(31,.1f);
+    Expect(v && !v.prev && v.alpha==1.f,"a cut is current alone");
+    b.Clear();
+    Expect(!b.AcquireLast(31,.5f),"cleared window");
+    Write(b,1,false);
+    v=b.AcquireLast(1,.5f);
+    Expect(v && !v.prev && v.alpha==1.f,"new mission cannot pair with a recycled number");
 }
 
 int holds=0,drops=0;
@@ -266,6 +299,8 @@ void Clock() {
 
 int main() {
     Views();
+    ExactStep();
+    Threads("exact tick between publications",0,0,20000,37,true);
     Threads("fast writer, fast reader",0,0,60000,0);
     Threads("fast writer, slow reader",7,0,60000,0);
     Threads("slow writer, fast reader",0,1,6000,0);

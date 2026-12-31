@@ -547,6 +547,7 @@ src/perf_bodies_logic.h	Body	lo,hi	scratch	暴涨快照内扫掠的包围盒，�
 src/perf_census.cpp	WaveSnapshot.Entry	x,y,z	scratch	一次快照的临时列表，统计距离后写日志
 src/physical_recoil.h	Impulse	j,torque	vector	冲量和力矩
 src/physics.cpp	Frame	pos,up,physLin,physAng,outLin,outAng	moved	发射日志里每帧的底盘位置 pos，physics.cpp 钩子平移；其余是方向和速度
+src/picture_poses_logic.h	Table	alpha_,shift_	vector	Interpolation and origin displacement only, rebuilt from pinned snapshots for each recording.
 src/pickup.h	Box	pos	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
 src/pickup.h	Picker	pos	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
 src/pickup.h	Rules	centre	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移

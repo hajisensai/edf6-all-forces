@@ -167,6 +167,46 @@ FrameView SnapshotBuffer::Acquire(std::int64_t moment) noexcept {
     }
 }
 
+FrameView SnapshotBuffer::AcquireLast(std::uint64_t tick,float alpha) noexcept {
+    Release();
+    // Order by the publication number only. A slot's header is ordinary
+    // memory, and cannot even be inspected before we own a reader count.
+    FrameView view;
+    std::uint64_t before=UINT64_MAX;
+    const auto floor=floor_.load();
+    for(;;) {
+        std::uint64_t newest=floor;
+        int slot=-1;
+        for(int i=0;i<kSlots;++i) {
+            const auto number=slots_[i].state.load()>>kNumber;
+            if(number>newest && number<before){newest=number;slot=i;}
+        }
+        if(slot<0)break;
+        if(!Pin(slot,newest))continue;
+        auto& s=slots_[slot];
+        before=newest;
+        const auto& h=s.data.Header();
+        if(!view) {
+            if(h.tick!=tick){s.state.fetch_sub(kReader);continue;}
+            held_[0]=slot;
+            view.cur=&s.data;
+            if(h.cutAll)break;
+        } else {
+            // A non-monotonic step or a large gap is a discontinuity.
+            // Never search past such a boundary for a convenient pair.
+            if(h.tick<tick && tick-h.tick<=4) {
+                held_[1]=slot;
+                view.prev=&s.data;
+                view.gap=static_cast<std::uint32_t>(tick-h.tick);
+                view.alpha=alpha<0.f ? 0.f : alpha<1.f ? alpha : 1.f;
+            } else s.state.fetch_sub(kReader);
+            break;
+        }
+    }
+    if(floor_.load()!=floor){Release();return {};}
+    return view;
+}
+
 namespace {
 std::atomic<std::int64_t> delay{0};
 }
