@@ -117,12 +117,12 @@ Class ClassOf(const void* v) noexcept {
 // `remote`: another machine's choice for a seat it runs (RemotePick), applied here so this copy's pulls land on it too.
 // `secondary`: the intrinsic weapon the seat's own secondary fires (IndependentSecondary: the BMPT's Ataka or 9M120F),
 // chosen apart from `weapon` (the primary's belt): the two controls fire at once, each its own pick.
-struct Pick { ObjRef ref; unsigned seat; unsigned char* weapon; unsigned char* secondary; bool held,ownHeld,listed,npc,nativeControl,remote; stepfresh::Step seen; unsigned char* from[kMostPayload]; unsigned char* to[kMostPayload]; int redirects; };
+struct Pick { ObjRef ref; unsigned seat; std::int32_t controller; unsigned char* weapon; unsigned char* secondary; bool held,ownHeld,listed,npc,nativeControl,remote; stepfresh::Step seen; unsigned char* from[kMostPayload]; unsigned char* to[kMostPayload]; int redirects; };
 Pick picks[kTracked]{};
 // Online (seat_net.h Pick): the pick of a seat another machine runs (its player's, or the NPC gunner of the machine that
 // runs it), as its last message said: the weapon by its holder in the vehicle's holder array. And what this machine last
 // sent for a seat it runs (sent again on a change, else every kPickRefreshMs).
-struct RemotePick { ObjRef ref; unsigned seat; std::int32_t holder; bool npc; ULONGLONG at; };
+struct RemotePick { ObjRef ref; unsigned seat; std::int32_t holder,controller; bool npc; ULONGLONG at; };
 RemotePick remotes[kTracked]{};
 // Each seat's sender watermarks, apart from the records (object_net.h StreamGates): a record dropped when stale or taken
 // for another seat keeps its seat's gate, so a delayed older pick is never admitted again. Dropped with the vehicle,
@@ -535,6 +535,10 @@ void __fastcall PullHook(unsigned char* holder) {
         const auto seat=SeatAt(v,p.seat);
         // The seat's pull is this pick's: this machine's player, its NPC gunner, or (a remote pick) the rider another
         // machine runs there, its player (IsAnyPlayer) or its NPC, while this machine runs neither.
+        // A native pull may precede PayloadFrame after a handover. The
+        // old redirect is no longer the current rider's choice.
+        if(p.remote && (!InSession() || pickGatesRoom!=plugin_net::RoomGeneration() ||
+                        p.controller!=object_net::SeatController(v,p.seat)))continue;
         if(p.remote ? !RemoteSeat(v,seat,p.npc) : p.npc ? !AiGunner(v,seat) : SeatRider(seat)!=Rider::player)continue;
         const auto list=At<unsigned char* const*>(seat,kSeatWeapons);
         const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
@@ -587,9 +591,21 @@ void RedirectPayload(unsigned char* v,unsigned seat,Pick& p,unsigned char* const
 
 // --- Online: a seat's pick to the vehicle's copies (seat_net.h Pick). The machine that runs the seat sends it; every
 // other one lands that seat's pulls on the same weapon (ApplyRemotePicks -> PullHook). ---
+// The room owns both halves of this cache. Forget a prior publication
+// before it can suppress the new room's first one, and retire old redirects
+// even if the new room has not sent any picks. Keep this player's selections.
+void SyncPickRoom() noexcept {
+    const auto room=plugin_net::RoomGeneration();
+    if(room==pickGatesRoom)return;
+    for(auto& p:picks)if(p.remote)p=Pick{};
+    for(auto& r:remotes)r=RemotePick{};
+    for(auto& x:sentPicks)x=SentPick{};
+    pickGates.Reset();pickGatesRoom=room;
+}
 // Send the pick of seat `seat` (`weapon`, null none) this machine runs, when it changed or is due again.
 void SendPick(unsigned char* v,unsigned seat,const unsigned char* weapon,bool npc) noexcept {
     if(!pickNetOk || !object_net::Replicated(InSession(),At<std::uint16_t>(v,0x128)))return;
+    SyncPickRoom();
     object_net::ChainVehicle(v);   // this class hears its copies' picks too
     const ULONGLONG now=GameMs();
     SentPick* slot=nullptr;
@@ -617,39 +633,40 @@ void PickReceived(unsigned char* v,const void* block,std::size_t size) noexcept 
         const unsigned char* const seat=SeatAt(v,m.seat);
         const bool here=SeatRider(seat)==Rider::player || AiGunner(v,seat);
         const ULONGLONG now=GameMs();
+        SyncPickRoom();
         RemotePick* slot=nullptr;
         for(auto& r:remotes) {
             if(r.ref.Is(v) && r.seat==m.seat){slot=&r;break;}
             if(!slot && (!r.ref || !r.ref.Is(r.ref.obj) || now-r.at>seat_net::kPickStaleMs*4))slot=&r;
         }
         if(!slot)return;
-        const std::uint32_t room=plugin_net::RoomGeneration();
-        if(room!=pickGatesRoom){pickGates.Reset();pickGatesRoom=room;}   // other members: their watermarks with them
         const ObjRef ref=ObjRef::Of(v);
         auto* const gate=pickGates.For({ref.obj,ref.ctrl,m.seat},[](const void* obj,const void* ctrl) noexcept {
             return Readable(obj,kSelfCtrl+8) && ObjRef{obj,ctrl}.Is(obj);
         });
         if(!gate || !gate->Admit(m.head,InSession(),here,object_net::SeatController(v,m.seat)))return;
         if(!slot->ref.Is(v) || slot->seat!=m.seat){*slot=RemotePick{};slot->ref=ref;slot->seat=m.seat;slot->holder=-1;}
-        slot->holder=m.holder;slot->npc=(m.flags&seat_net::kNpc)!=0;slot->at=now;
+        slot->controller=m.head.controller;slot->holder=m.holder;slot->npc=(m.flags&seat_net::kNpc)!=0;slot->at=now;
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 // The remote picks of `v` as redirects of its seats' picks (each frame: PullHook takes only fresh ones). A seat this
 // machine now runs, a pick not refreshed for kPickStaleMs, a session left: the record is dropped.
 void ApplyRemotePicks(unsigned char* v) noexcept {
+    SyncPickRoom();
     const ULONGLONG ms=GameMs();
     const bool session=InSession();
     for(auto& r:remotes) {
         if(!r.ref.Is(v))continue;
-        if(!session || ms-r.at>seat_net::kPickStaleMs || r.seat>=SeatCount(v)) {
-            for(auto& p:picks)if(p.remote && p.ref.Is(v) && p.seat==r.seat){p.redirects=0;p.weapon=nullptr;p.remote=false;}
+        if(!session || ms-r.at>seat_net::kPickStaleMs || r.seat>=SeatCount(v) ||
+           !RemoteSeat(v,SeatAt(v,r.seat),r.npc) || r.controller!=object_net::SeatController(v,r.seat)) {
+            // Local takeover or a new rider invalidates the choice, not
+            // the same room's sender watermark. Old packets stay old.
+            for(auto& p:picks)if(p.remote && p.ref.Is(v) && p.seat==r.seat)p=Pick{};
             r=RemotePick{};continue;
         }
-        unsigned char* const seat=SeatAt(v,r.seat);
-        if(!RemoteSeat(v,seat,r.npc))continue;
         Pick* const p=PickFor(v,r.seat,stepfresh::Now());
         if(!p)continue;
-        p->remote=true;p->npc=r.npc;p->seen=stepfresh::Now();p->redirects=0;p->weapon=nullptr;p->secondary=nullptr;p->nativeControl=false;
+        p->controller=r.controller;p->remote=true;p->npc=r.npc;p->seen=stepfresh::Now();p->redirects=0;p->weapon=nullptr;p->secondary=nullptr;p->nativeControl=false;
         if(r.holder<0)continue;
         PayloadReadout pr{};unsigned char* ws[kMostPayload]{};
         pr.count=ReadSeat(v,r.seat,ClassOf(v),ws,pr,!r.npc);
