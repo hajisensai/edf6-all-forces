@@ -12428,8 +12428,12 @@ def edf41_outfits_install() -> None:
     import zipfile
     from pathlib import Path
     from unittest.mock import patch
+    # A package without the model pack: the machine's own models (the build VM names them) are not this case's.
+    # Models without the vehicles made with the same DLL are refused (tools/build_release.py pack_assets): the second half.
+    bare = {k: v for k, v in os.environ.items() if k not in ('EDF6VC_MODELS', 'EDF6VC_VEHICLES')}
     with tempfile.TemporaryDirectory() as root, patch.object(build_release, 'ROOT', root), \
-            patch.object(build_release, 'WORK', root), patch.object(build_release.wt_sound, 'out_names', return_value=[]):
+            patch.object(build_release, 'WORK', root), patch.object(build_release.wt_sound, 'out_names', return_value=[]), \
+            patch.dict(os.environ, bare, clear=True):
         member = 'edf41port/outfits/fixture/example.sgo'
         asset = Path(root) / member
         asset.parent.mkdir(parents=True)
@@ -12437,6 +12441,13 @@ def edf41_outfits_install() -> None:
         build_release.pack_assets()
         with zipfile.ZipFile(Path(root) / 'installer-assets.zip') as archive:
             assert archive.read(member) == b'outfit'
+        os.environ['EDF6VC_MODELS'] = root
+        try:
+            build_release.pack_assets()
+        except ValueError as e:
+            assert 'EDF6VC_VEHICLES' in str(e), e
+        else:
+            raise AssertionError('models were packed without their vehicles')
     plugin, mission = src('src/plugin.cpp'), src('src/mission.cpp')
     assert installs('InstallOutfit41') and srcscan.has(mission, 'Outfit41SessionPreload(sessionOrig,')
 
