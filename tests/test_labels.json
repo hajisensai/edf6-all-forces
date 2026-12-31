@@ -312,6 +312,14 @@
    ],
    "scripts": []
   },
+  "anim_ahead": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "apc_troops_logic": {
    "labels": [
     "plugin-core",
@@ -2246,6 +2254,16 @@
     "plugin-net",
     "plugin-ports",
     "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "crowd_pose": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
     "plugin-support"
    ],
    "scripts": []
@@ -6762,6 +6780,7 @@
   },
   "hull_boxes": {
    "labels": [
+    "plugin-air",
     "plugin-core",
     "plugin-native"
    ],
@@ -9584,6 +9603,7 @@
     "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/perfrun_test.py",
+    "tests/step_ab_report_test.py",
     "tools/terrain_check.py"
    ]
   },
@@ -10027,6 +10047,66 @@
    "scripts": [
     "tests/plugin_image_size_guard.py"
    ]
+  },
+  "plugin_install_order_coop_last": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "plugin_install_order_rotation": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "plugin_install_order_shipped": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "plugin_install_order_turret_last": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "plugin_net": {
    "labels": [
@@ -11572,6 +11652,14 @@
    ],
    "scripts": []
   },
+  "seat_pick": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "seat_switch_check": {
    "labels": [
     "plugin-core",
@@ -11897,6 +11985,40 @@
    ],
    "scripts": []
   },
+  "sound_async_core": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-sound"
+   ],
+   "scripts": []
+  },
+  "sound_async_guard": {
+   "labels": [
+    "autoturret-tools",
+    "guards",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "sound_async_native": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "sound_engine_check": {
    "labels": [
     "plugin-native",
@@ -12014,6 +12136,26 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "step_ab": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "step_ab_report": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/step_ab_report_test.py"
+   ]
   },
   "step_fresh": {
    "labels": [
@@ -13342,9 +13484,14 @@
   },
   "team_wake": {
    "labels": [
+    "plugin-air",
     "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support"
    ],
    "scripts": []
@@ -14052,6 +14199,42 @@
     "tests/test_underlay_writer_settled.py",
     "tools/terrain_check.py"
    ]
+  },
+  "unit_stats": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "unit_stats_compare": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/unit_stats_compare_test.py"
+   ]
+  },
+  "unit_step": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "unit_step_guard": {
+   "labels": [
+    "guards",
+    "plugin-core",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "unlock_ported_check": {
    "labels": [
@@ -15874,6 +16057,15 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "wheel_probe": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },

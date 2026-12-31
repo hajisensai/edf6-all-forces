@@ -10,4 +10,5 @@ bool InstallNativePalette() noexcept;
 // Only a completed five-writer installation can issue a valid receipt.
 bool PaletteWriteRedirect(unsigned site,const unsigned char* thunk,const void* callback) noexcept;
 unsigned InstallNativeBoneUpdate() noexcept;
+bool BuildWorldFrom(unsigned char* model,const float* matrix) noexcept;
 }

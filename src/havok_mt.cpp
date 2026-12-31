@@ -3,6 +3,7 @@
 // 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
 // 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/re/havok-mt-re.md §1、§3、§11。
 #include "havok_mt.h"
+#include "step_ab_wait.h"
 #include "creep_probe.h"
 #include "object_update_mt.h"
 #include "edf/step_prefetch.h"
@@ -362,7 +363,10 @@ bool RunHavokRows(rowbatch::Function fn,void* context,unsigned rows,unsigned* wo
     rowbatch::Row entries[16]{};
     unsigned workers=0;
     rowbatch::Prepare(fn,context,entries,rows);
-    rowbatch::Dispatch(pool.physics,entries,rows);
+    {
+        const stepab::Blocked waiting;
+        rowbatch::Dispatch(pool.physics,entries,rows);
+    }
     const auto caller=GetCurrentThreadId();
     bool ok=true;
     for(unsigned i=0;i<rows;++i) {
@@ -418,7 +422,10 @@ bool Run(const void* system,Sample* samples,unsigned count) noexcept {
     const bool compare=Cfg().debug && (Cfg().perfProbe>=2 || (++sequence&63)==1);
     LARGE_INTEGER t{},u{};
     if(measure)QueryPerformanceCounter(&t);
-    rowbatch::Dispatch(physics,rows,kTasks);
+    {
+        const stepab::Blocked waiting;
+        rowbatch::Dispatch(physics,rows,kTasks);
+    }
     if(measure)QueryPerformanceCounter(&u);
     const auto caller=GetCurrentThreadId();
     for(unsigned i=0;i<kTasks;++i) {

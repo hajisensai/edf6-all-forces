@@ -68,6 +68,7 @@ bool HoldFire(const void* shooter,const void* target,const float* from=nullptr,f
 //  - WastedFireVersion: changes with every write a peek could have read (a settled hit, a prime, a reset): a peek taken
 //    under another version is not the answer now.
 void WastedFirePrime(const void* const* targets,int count) noexcept;
+bool WastedFirePrimed() noexcept;
 int WastedFirePeek(const void* shooter,const void* target) noexcept;
 //  - WastedFirePeekFor: both answers at once, WastedFire's (`wasted`) and HoldFire's for a round of `speed` / `gravity`
 //    (`hold`, with the point to aim at when the plan has one). An ordinary target as WastedFirePeek. A target with a

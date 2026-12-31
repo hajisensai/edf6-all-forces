@@ -44,18 +44,30 @@ bool AvxAvailable() noexcept {
     return (registers[2]&kAvxAndOsxsave)==kAvxAndOsxsave && (_xgetbv(0)&6)==6;
 }
 
-bool TryUpdateBranch(unsigned char* skeleton,int root) noexcept {
+bool branchesInstalled=false;
+struct BranchRange {
+    unsigned char* records;
+    int begin,end;
+};
+bool CheckBranch(unsigned char* skeleton,int root,BranchRange& range) noexcept {
     if(!skeleton || root<0)return false;
     const auto count=edf::At<std::uint64_t>(skeleton,kCount);
     auto* const records=edf::At<unsigned char*>(skeleton,kRecords);
     if(!records || count>INT_MAX || static_cast<unsigned>(root)>=count)return false;
     const auto* base=records+static_cast<std::ptrdiff_t>(root)*kStride;
     const int begin=edf::At<int>(base,kFirstChild);
-    if(begin==-1)return true;
+    if(begin==-1){range={records,0,0};return true;}
     const int stop=edf::At<int>(base,kAfterBranch);
     const int end=stop==-1 ? static_cast<int>(count) : stop;
     if(begin<0 || end<begin || static_cast<unsigned>(end)>count)return false;
-    if(begin!=end)ApplyAvx(records,begin,end);
+    range={records,begin,end};
+    return true;
+}
+
+bool TryUpdateBranch(unsigned char* skeleton,int root) noexcept {
+    BranchRange range;
+    if(!CheckBranch(skeleton,root,range))return false;
+    if(range.begin!=range.end)ApplyAvx(range.records,range.begin,range.end);
     return true;
 }
 
@@ -407,6 +419,15 @@ bool InstallNativePalette() noexcept {
     return changed;
 }
 
+bool BuildWorldFrom(unsigned char* model,const float* matrix) noexcept {
+    BranchRange range;
+    if(!branchesInstalled || !matrix || !CheckBranch(model,0,range))return false;
+    model[0xB0]=1;
+    std::memcpy(range.records+native_bones::kWorld,matrix,64);
+    if(range.begin!=range.end)native_bones::ApplyAvx(range.records,range.begin,range.end);
+    return true;
+}
+
 unsigned InstallNativeBoneUpdate() noexcept {
     if(!image || !AvxAvailable() || !edf::Matches(image,kUpdateBranch,kUpdateSig,sizeof(kUpdateSig)) ||
        !edf::Matches(image,kBranchLoop,kLoopSig,sizeof(kLoopSig)) ||
@@ -414,9 +435,10 @@ unsigned InstallNativeBoneUpdate() noexcept {
     unsigned installed=0;
     for(const auto site:kSites) {
         bool changed=false;
-        edf::RedirectCall(image+site,image+kUpdateBranch,reinterpret_cast<void*>(&UpdateBranch),changed);
-        installed+=changed;
+        if(edf::RedirectCall(image+site,image+kUpdateBranch,reinterpret_cast<void*>(&UpdateBranch),changed) && changed)
+            ++installed;
     }
+    branchesInstalled=installed==std::size(kSites);
     return installed;
 }
 }
