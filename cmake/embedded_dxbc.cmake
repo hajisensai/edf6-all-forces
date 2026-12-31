@@ -23,7 +23,8 @@ if(EDF6_ENABLE_DXBC AND WIN32 AND NOT CMAKE_CROSSCOMPILING)
     add_custom_target(edf6_dxbc_table DEPENDS "${_dxbc_dir}/dxbc_table.inc")
     # Scope definitions to these units and this consumer. In particular, no
     # change to all of the unrelated plugin translation units or the tests.
-    set_property(SOURCE ${_dxbc_sources} src/embedded_dxbc.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    # radar_dots_draw.cpp holds no shader but names dxbc::Code, whose type the definition picks.
+    set_property(SOURCE ${_dxbc_sources} src/radar_dots_draw.cpp src/embedded_dxbc.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<BOOL:$<TARGET_PROPERTY:EDF6_EMBED_DXBC>>:EDF6_EMBED_DXBC=1>")
     set_property(SOURCE src/embedded_dxbc.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_dxbc_dir}")
 endif()

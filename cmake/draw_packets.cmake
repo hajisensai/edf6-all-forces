@@ -15,3 +15,7 @@ target_compile_options(radar_dots_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks radar_dots_test)
 add_test(NAME radar_dots COMMAND radar_dots_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(radar_dots PROPERTIES TIMEOUT 170)
+
+target_sources(EDF6VehicleCrew PRIVATE src/draw/submit11.cpp src/radar_dots.cpp src/radar_dots_shader.cpp
+    src/radar_dots_draw.cpp src/radar_dots_native.cpp)
+add_test(NAME radar_dots_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" radar_dots_guard)

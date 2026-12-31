@@ -3,14 +3,11 @@
 namespace hudgame {
 constexpr UINT vertex=0x1A3EBF0,pixel=0x1A3D970,vertexBytes=3788,pixelBytes=840;
 constexpr UINT vsStamp=0x86E32222,psStamp=0x9F4A7028;
-bool active=false,radarActive=false;
-void InstallRadar() noexcept;
+bool active=false;
 #include "gpufx_ui12_hud_glyph_game.inc"
 bool MatchShader(const void* p,SIZE_T n) noexcept {
     return glyphgame::Recognize(p,n) || (active && ((n==vertexBytes && !std::memcmp(p,image+vertex,n)) ||
-                       (n==pixelBytes && !std::memcmp(p,image+pixel,n)))) ||
-           (radarActive && ((n==composite::vsBytes && !std::memcmp(p,image+composite::vertex,n)) ||
-                            (n==composite::psBytes && !std::memcmp(p,image+composite::pixel,n))));
+                       (n==pixelBytes && !std::memcmp(p,image+pixel,n))));
 }
 void Install() noexcept {
     wchar_t option[3]{};
@@ -21,7 +18,6 @@ void Install() noexcept {
     active=verified && survey::InstallIndexed();
     Log("UI12 hud installed=%d verified=%d mode=%s offlineOnly=1",active,verified,
         selected==Mode::Native?"native":"proof");
-    InstallRadar();
     if(active)glyphgame::Install();
 }
 void Count(const hud::BatchEvidence& e) noexcept {
@@ -45,7 +41,7 @@ struct Run {
     UINT64 markers=0,markerBatches=0,labels=0,labelBatches=0,vertices=0,snapshots=0;
     bool Complete() const noexcept {
         const auto done=[&](UINT k) {return denied[k] || (selected==Mode::Proof && proven[k]);};
-        return done(0) && (!radarActive || done(1)) && (!glyphgame::active || (done(2) && done(3)));
+        return done(0) && (!glyphgame::active || (done(2) && done(3)));
     }
     ID3D11DeviceContext* context=nullptr;
     UINT64 attempted=0,captured=0,published=0,stock=0,proofs=0,accepted=0,groups=0,indirect=0,refused=0;
@@ -170,42 +166,4 @@ struct Run {
 };
 thread_local retire12::ThreadOwner<Run> state{"ui-hud"};
 void Flush() noexcept {if(active && state)state->Flush();}
-// Only the eight renderer-loop calls below. The radar still builds every
-// team, observer and marker list itself. Preserve all six native arguments.
-// Its separately submitted stencil writer (0x82C58E), map gestures, and
-// any unknown material remain outside this scope.
-void Markers(Byte* hud,Byte* ctx,const Byte* list,const void* pose,const void* colour,const void* scale) {
-    using Original=void(*)(Byte*,Byte*,const Byte*,const void*,const void*,const void*);
-    const auto original=reinterpret_cast<Original>(image+0x82A890);
-    if(!radarActive || !NeedsHudSource() || !offline.load(std::memory_order_acquire) ||
-       !list || !Readable(list,0x20) || At<UINT64>(list,0x18)<2) {
-        original(hud,ctx,list,pose,colour,scale);return;
-    }
-    BeginHud(ctx);
-    if(state && state->layer==1)state->radar=true;
-    __try {original(hud,ctx,list,pose,colour,scale);}
-    __finally {EndHud();}
-}
-void InstallRadar() noexcept {
-    wchar_t option[3]{};
-    if(!active || (!officialHud && (GetEnvironmentVariableW(L"EDF6_UI12_RADAR",option,3)!=1 || option[0]!=L'1')))return;
-    constexpr UINT calls[]={0x82B8F6,0x82B932,0x82B975,0x82BB3D,0x82BB7B,0x82BBDC,0x82BC18,0x82BD2E};
-    constexpr UINT fingerprints[]={0xD1651262,0x01DA66C6,0xEAB1A531,0x12554D7F,
-                                   0x5E0D5919,0x3B66D28D,0x9980BEF1,0x3F6CD9DE};
-    static_assert(std::size(calls)==std::size(fingerprints));
-    bool verified=Match(0x82A890,0x53F,0x8687FA2B) && Match(0x1154E50,0x115,0xC6A4D2F5) &&
-                  Match(0x28F7A0,0x2C3,0x43DC72CC) &&
-                  Match(composite::vertex,composite::vsBytes,composite::vsStamp) &&
-                  Match(composite::pixel,composite::psBytes,composite::psStamp);
-    for(UINT i=0;i<std::size(calls);++i)verified=verified && Match(calls[i]-16,21,fingerprints[i]);
-    UINT installed=0;
-    if(verified)for(auto site:calls) {
-        bool changed=false;
-        if(!RedirectCall(image+site,image+0x82A890,reinterpret_cast<void*>(&Markers),changed) || !changed)break;
-        ++installed;
-    }
-    radarActive=verified && installed==std::size(calls);
-    Log("UI12 radar installed=%d verified=%d calls=%u mode=%s offlineOnly=1",radarActive,verified,installed,
-        selected==Mode::Native?"native":"proof");
-}
 } // namespace hudgame
