@@ -21,7 +21,7 @@ frame had on its thread. A thread pushed off its core or waiting adds nothing, s
 
 The standard ms. The same work costs more cycles when the cores hold a lower clock, when another process sits on the
 other half of the core, or when others use the memory. A fixed piece of work (common/edf/cost_ruler.h) runs on the game
-thread and on the render thread every 50 ms between their own work, so it sees what they see. Its cost over the standard one
+thread and on the render thread every 100 ms between their own work, so it sees what they see. Its cost over the standard one
 (this machine's undisturbed state, kept in ruler-standard.json) is the factor the thread's CPU time is divided by. MIXES
 says how its parts make one factor, and what is done about not knowing a phase's own mix.
 """
@@ -47,18 +47,17 @@ METRICS = ('game', 'step', *PHASES, 'draw', 'render')   # what a stop line may n
 ALL_METRICS = (*METRICS, 'process')
 PARTS = ('clock', 'core', 'l3', 'dram')
 
-# How the ruler's parts make one factor. A phase's own mix of computing and waiting for memory is not known, so the first mix gives
-# the numbers and every interval is the union over all of them: what depends on the mix widens it.
-MIXES = (
-    {'clock': 0.2, 'core': 0.6, 'dram': 0.2},
-    {'clock': 0.5, 'core': 0.5},
-    {'core': 0.5, 'dram': 0.5},
-)
-CROSS_RUN = 0.05        # between launches: the share of a standard ms two equal builds may differ by (docs/agent/agent-rules-detail.md)
+# How the ruler's parts make one factor. A phase lies somewhere between all computing (its cycles follow `core`) and all waiting for
+# memory (`dram`): tools/perf_ruler_trial.py's phases do, both ends met. Where is not known, so the middle gives the numbers and every
+# interval is the union over the middle and both ends: narrow while the two parts are alike, wide once memory alone is dear. `clock` (inside
+# `core`: apart from it, the other half of the core) and `l3` (too jumpy from one second to the next) are shown, not used.
+MIXES = ({'core': 0.5, 'dram': 0.5}, {'core': 1.0}, {'dram': 1.0})
+MEMORY_FULL = 1.2       # `dram` past this: the bandwidth itself is short, and plain copying gets dearer than any ruler part says (memory_error)
+CROSS_RUN = 0.10        # between launches: the share of a standard ms two equal builds may differ by (docs/agent/agent-rules-detail.md)
 # A second is dropped by the ruler alone, never by the costs it is there to judge.
-READINGS_MIN = 5        # of about 20 a second: fewer and the factor is not known
-JUMP = {'core': 0.12, 'dram': 0.5}      # away from the middle of its own side's seconds: a disturbance that came or went
-RANGE = {'core': 1.8, 'dram': 3.0}      # past what the ruler was tried under (perf_ruler load, 6 threads)
+READINGS_MIN = 5        # of about 10 a second: fewer and the factor is not known
+JUMP = {'core': 0.12, 'dram': 0.25}     # away from the middle of its leg's seconds: a disturbance that came or went (alike_pairs: of its pair)
+RANGE = {'core': 1.8, 'dram': 2.3}      # past what the ruler was tried under (perf_ruler load, 6 threads)
 KEPT_SHARE, KEPT_MIN = 0.4, 3           # a leg with fewer seconds left is out, and its pair with it
 PAIRS_MIN = 4                           # fewer A/B pairs: no interval worth a verdict
 T95 = (12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09,
@@ -219,8 +218,8 @@ def factor(w: Window, metric: str, std: dict, mix: dict) -> float:
 # --- Which seconds count ---
 
 def disturbed(windows: list[Window], std: dict) -> list[str | None]:
-    """For each of one side's seconds why it is dropped, None when it counts. A jump is measured from the middle of the same
-    side's own seconds: a setting that itself makes the ruler dearer does not lose its seconds for it."""
+    """For each of one leg's seconds why it is dropped, None when it counts. A jump is measured from the middle of the leg's own: a load
+    there all through the leg is what the factor is for, a setting that itself makes the ruler dearer loses nothing for it."""
     out: list[str | None] = []
     usable = [w for w in windows if w.gauge['game']]
     middle = {p: statistics.median(dear(w, 'game', std, p) for w in usable) for p in JUMP} if usable else {}
@@ -261,8 +260,27 @@ def interval(values: list[float]) -> tuple[float, float]:
     return mean, t * math.sqrt(var / n)
 
 
+def alike_pairs(pairs: list[tuple[list[Window], list[Window]]], std: dict) -> list[bool]:
+    """Which pairs had the same machine under both legs: their rulers as far apart as the pairs' usual, give or take JUMP (what the setting
+    itself does to the ruler is in every pair, a load that came between two legs is not)."""
+    out = [True] * len(pairs)
+    for p, limit in JUMP.items():
+        apart = [math.log(statistics.fmean(dear(w, 'game', std, p) for w in b) / statistics.fmean(dear(w, 'game', std, p) for w in a))
+                 for a, b in pairs]
+        usual = statistics.median(apart) if apart else 0.0
+        out = [ok and abs(d - usual) <= math.log(1 + limit) for ok, d in zip(out, apart)]
+    return out
+
+
 def _union(spans: list[tuple[float, float]]) -> tuple[float, float]:
     return min(a for a, _ in spans), max(b for _, b in spans)
+
+
+def memory_error(low: float, high: float, windows: list[Window], std: dict) -> tuple[float, float]:
+    """The interval stretched towards zero for what copying costs beyond the ruler once memory bandwidth is short: up to 1.85 times at
+    `dram` x2.06 in the trial, about as much as `dram` is past MEMORY_FULL."""
+    over = max(0.0, statistics.fmean(dear(w, 'game', std, 'dram') for w in windows) - MEMORY_FULL)
+    return min(low, low / (1 + over)), max(high, high / (1 + over))
 
 
 def absolute(legs: list[list[Window]], metric: str, std: dict) -> dict:
@@ -276,7 +294,7 @@ def absolute(legs: list[list[Window]], metric: str, std: dict) -> dict:
         mean, half = interval(points)
         value = mean if value is None else value
         spans.append((mean - half, mean + half))
-    low, high = _union(spans)
+    low, high = memory_error(*_union(spans), [w for leg in legs for w in leg], std)
     return {'ms': value, 'low': low, 'high': high}
 
 
@@ -305,7 +323,7 @@ def saving(pairs: list[tuple[list[Window], list[Window]]], metric: str, std: dic
         mean, half = interval(points)
         value = mean if value is None else value
         spans.append((mean - half, mean + half))
-    low, high = _union(spans)
+    low, high = memory_error(*_union(spans), [w for pair in pairs for leg in pair for w in leg], std)
     return {'ms': value, 'low': low, 'high': high, 'ruler_moved': moved}
 
 
@@ -371,9 +389,8 @@ def evaluate(legs: list[tuple[str, list[Window]]], std: dict) -> dict:
         return {'problem': problem, 'legs': len(legs), 'seconds': len(every), 'dropped': {}, 'metrics': {}}
     kept: list[list[Window]] = [[] for _ in legs]
     dropped: dict[str, int] = {}
-    for members in by.values():
-        flat = [(i, w) for i in members for w in legs[i][1]]
-        for (i, w), why in zip(flat, disturbed([w for _, w in flat], std)):
+    for i, (_, seconds) in enumerate(legs):
+        for w, why in zip(seconds, disturbed(seconds, std)):
             if why is None:
                 kept[i].append(w)
             else:
@@ -392,9 +409,13 @@ def evaluate(legs: list[tuple[str, list[Window]]], std: dict) -> dict:
             if good[i] and good[i + 1] and {legs[i][0], legs[i + 1][0]} == {'A', 'B'}:
                 a, b = (i, i + 1) if legs[i][0] == 'A' else (i + 1, i)
                 pairs.append((kept[a], kept[b]))
+        alike = alike_pairs(pairs, std)
+        out['pairs_apart'] = alike.count(False)
+        pairs = [p for p, ok in zip(pairs, alike) if ok]
         out['pairs'] = len(pairs)
         if len(pairs) < PAIRS_MIN:
-            out['problem'] = f'{len(pairs)} A/B pairs left of {len(legs) // 2}, {PAIRS_MIN} needed'
+            out['problem'] = (f'{len(pairs)} A/B pairs left of {len(legs) // 2} ({out["pairs_apart"]} with another load under A than under B), '
+                              f'{PAIRS_MIN} needed')
             return out
         for metric in ALL_METRICS:
             out['metrics'][metric] = {'A': absolute([a for a, _ in pairs], metric, std),
@@ -443,7 +464,8 @@ def text_of(result: dict, stops: list[Stop], title: str = '') -> str:
     drops = ', '.join(f'{k} {n}' for k, n in sorted(result['dropped'].items())) or 'none'
     out.append(f'{result.get("seconds_kept", 0)} of {result["seconds"]} seconds counted (dropped: {drops}), '
                f'{result.get("legs_kept", 0)} of {result["legs"]} legs'
-               + (f', {result["pairs"]} A/B pairs' if 'pairs' in result else ''))
+               + (f', {result["pairs"]} A/B pairs ({result["pairs_apart"]} more had another load under A than under B)' if 'pairs' in result
+                  else ''))
     if result.get('ruler'):
         out.append('ruler over the standard: ' + ', '.join(f'{p} x{v:.2f}' for p, v in result['ruler'].items())
                    + f'; other processes on {result["others"]:.1f} cores')
@@ -581,10 +603,12 @@ def compare(a: dict, b: dict, side_a: str, side_b: str, stop: Stop | None) -> st
     for name in ALL_METRICS:
         x, y = a['result']['metrics'][name][side_a], b['result']['metrics'][name][side_b]
         got = x['ms'] - y['ms']
-        half = math.hypot((x['high'] - x['low']) / 2, (y['high'] - y['low']) / 2) + CROSS_RUN * max(x['ms'], y['ms'])
-        out.append(f'| {name} | {x["ms"]:.3f} | {y["ms"]:.3f} | {got:.3f} | {got - half:.3f} .. {got + half:.3f} |')
+        apart = CROSS_RUN * max(x['ms'], y['ms'])
+        low, high = x['low'] - y['high'] - apart, x['high'] - y['low'] + apart
+        out.append(f'| {name} | {x["ms"]:.3f} | {y["ms"]:.3f} | {got:.3f} | {low:.3f} .. {high:.3f} |')
         if stop and stop.metric == name:
-            low, high = (got - half, got + half) if stop.side == 'B' else (-got - half, -got + half)
+            if stop.side == 'A':
+                low, high = -high, -low
             line = f'VERDICT: {verdict_of(low, high, stop)} {stop.text} ({stop.words()})'
     return '\n'.join(out + ([line] if line else [])) + '\n'
 

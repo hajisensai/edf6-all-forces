@@ -19,7 +19,7 @@ namespace crew::perfstandard {
 bool on=false;
 namespace {
 namespace ruler=edf::ruler;
-constexpr long long kWindowMs=1000,kRulerMs=50;
+constexpr long long kWindowMs=1000,kRulerMs=100;
 constexpr unsigned kReadings=32;   // a window's at most, a thread
 
 struct Cost { std::uint64_t cycles=0;long long ticks=0; };

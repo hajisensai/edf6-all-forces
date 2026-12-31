@@ -119,6 +119,22 @@ def dropping() -> None:
     check(all(ps.disturbed(leg(0, dear={'core': 2.5}), STD)), 'past what the ruler was tried under: all dropped')
 
 
+def matched() -> None:
+    """A load that comes and goes in long stretches."""
+    busy = {'core': 1.25, 'dram': 1.9}
+    under = lambda loaded: ps.evaluate([(v, leg(i * 15, costs={'pre': 1.5 if v == 'A' else 1.2}, dear=busy if i in loaded else None))   # noqa: E731
+                                        for i, v in enumerate(order(6))], STD)
+    r = under({2, 3, 8, 9})
+    s = r['metrics']['pre']['saving']
+    check(r['pairs'] == 6 and r['seconds_kept'] == r['seconds'] and s['low'] <= 0.3 <= s['high'], f'a load over whole pairs: every second counts ({s})')
+    r = under({2, 9})
+    check(r['pairs'] == 4 and r['pairs_apart'] == 2, 'a load under one leg of a pair only: that pair is out')
+    r = under({0, 3, 5, 8, 10})
+    check(r['problem'] and 'A/B pairs left' in r['problem'], 'under one leg of most pairs: no numbers')
+    calm, full = (ps.evaluate([('', leg(0, dear={'dram': d}))], STD)['metrics']['camera'][''] for d in (1.0, 2.0))
+    check(full['high'] / full['low'] > 1.8 * 1.9 and calm['high'] / calm['low'] < 1.01, 'memory bandwidth short: an interval as wide as copying may be off')
+
+
 def intervals() -> None:
     mean, half = ps.interval([1.0, 2.0, 3.0])
     check(abs(mean - 2) < 1e-9 and abs(half - 4.30 / 3 ** .5) < 1e-9, 'three values: t(2) s / sqrt 3')
@@ -127,10 +143,11 @@ def intervals() -> None:
     check(runs > swing * 1.8, f'neighbours alike: a wider interval ({runs:.2f}, {swing:.2f})')
     rng = random.Random(4)
     inside = 0
-    for _ in range(40):   # a saving of 0.3 of 1.5 in pre; the scene 4 % dearer a leg, another load a leg on the whole machine
+    for _ in range(40):   # a saving of 0.3 of 1.5 in pre; the scene 4 % dearer a leg, another load a pair on the whole machine
         legs = []
+        load: dict = {}
         for i, v in enumerate(order(6)):
-            load = {'clock': rng.uniform(1, 1.1), 'core': rng.uniform(1, 1.3), 'dram': rng.uniform(1, 1.3)}
+            load = load if i % 2 else {'clock': rng.uniform(1, 1.1), 'core': rng.uniform(1, 1.3), 'dram': rng.uniform(1, 1.3)}
             pre = (1.5 if v == 'A' else 1.2) + 0.04 * i
             legs.append((v, leg(i * 15, noise=0.02, rng=rng, costs={'pre': pre}, dear=load)))
         s = ps.evaluate(legs, STD)['metrics']['pre']['saving']
@@ -303,6 +320,7 @@ def standards() -> None:
 
 rows()
 dropping()
+matched()
 intervals()
 stops()
 standards()

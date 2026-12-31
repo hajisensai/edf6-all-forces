@@ -1,7 +1,7 @@
 """How far the standard ms can be trusted on this machine, tried without the game: perf_ruler.exe's stand-in (a step of five unlike
-kinds of work) with nothing beside it, beside 6 computing threads and beside 6 threads streaming through memory.
+kinds of work) with nothing beside it, beside 6 computing threads, beside 2 and beside 6 threads streaming through memory.
 
-  python tools/perf_ruler_trial.py drift [--save FILE]   a table: each phase's wall, thread CPU and standard ms in the three states and
+  python tools/perf_ruler_trial.py drift [--save FILE]   a table: each phase's wall, thread CPU and standard ms in the four states and
                                                          how far each strays from the first (about 40 s)
   python tools/perf_ruler_trial.py find [SPIN]           perfrun --flip in small (about 65 s): B does SPIN (0.1) more of the pre phase, a
                                                          load comes and goes beside it; the interval should hold that difference
@@ -12,6 +12,7 @@ CROSS_RUN in tools/perf_standard.py comes from drift. Not a test: its numbers ar
 from __future__ import annotations
 
 import json
+import os
 import random
 import statistics
 import subprocess
@@ -22,8 +23,8 @@ import time
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import perf_standard as ps
 
-STATES = (('quiet', None), ('6 cores computing', 'core'), ('6 threads in memory', 'mem'))
-SECONDS = 11
+STATES = (('quiet', None), ('6 cores computing', 'core 6'), ('2 threads in memory', 'mem 2'), ('6 threads in memory', 'mem 6'))
+SECONDS = 9
 
 
 def stand_in(seconds: float, *more: str) -> list[str]:
@@ -31,7 +32,7 @@ def stand_in(seconds: float, *more: str) -> list[str]:
 
 
 def beside(kind: str | None, seconds: float):
-    return subprocess.Popen([ps.RULER, 'load', kind, '6', str(seconds)]) if kind else None
+    return subprocess.Popen([ps.RULER, 'load', *kind.split(), str(seconds)]) if kind else None
 
 
 def drift_table(runs: dict[str, list[str]], std: dict) -> str:
@@ -41,30 +42,34 @@ def drift_table(runs: dict[str, list[str]], std: dict) -> str:
     for state, lines in runs.items():
         ws = [w for w in map(ps.parse_row, lines) if w and w.steps][1:]
         why = ps.disturbed(ws, std)
-        kept = [w for w, y in zip(ws, why) if y is None] or ws
+        kept = [w for w, y in zip(ws, why) if y is None] or [w for w in ws if w.gauge['game']]
         states[state] = kept
         out.append(f'{state}: {len(kept)} of {len(ws)} seconds, others on {statistics.fmean(w.others for w in ws):.1f} cores, the ruler '
                    f'{statistics.fmean(w.spent for w in ws) * 100:.2f}% of a core, '
                    + ', '.join(f'{p} x{statistics.fmean(ps.dear(w, "game", std, p) for w in kept):.2f}' for p in ps.PARTS))
-    kinds = ['wall', 'cpu', *(f'std {i}' for i in range(len(ps.MIXES)))]
+    kinds = ['wall', 'thread CPU', 'standard']
     out += ['', '| metric | ' + ' | '.join(f'{s}: {k}' for s in states for k in kinds) + ' |', '|---|' + '---|' * (len(states) * len(kinds))]
-    worst = dict.fromkeys(kinds, 0.0)
+    worst = {(s, k): 0.0 for s in states for k in [*kinds, 'outside the interval']}
     for metric in ps.METRICS:
         cells = []
         for state, ws in states.items():
             values = [statistics.fmean(w.wall[metric] for w in ws) if metric in ws[0].wall else None,
                       statistics.fmean(w.ms[metric] for w in ws),
-                      *(statistics.fmean(w.ms[metric] / ps.factor(w, metric, std, mix) for w in ws) for mix in ps.MIXES)]
+                      ps.absolute([ws], metric, std)['ms']]
             for kind, v in zip(kinds, values):
                 if v is None:
                     cells.append('')
                     continue
                 first = base.setdefault((metric, kind), v)
                 off = v / first - 1
-                worst[kind] = max(worst[kind], abs(off))
+                worst[state, kind] = max(worst[state, kind], abs(off))
                 cells.append(f'{v:.3f} ({off:+.0%})' if v is not first else f'{v:.3f}')
+            got, first = ps.absolute([ws], metric, std), ps.absolute([next(iter(states.values()))], metric, std)
+            miss = max(0.0, got['low'] - first['high'], first['low'] - got['high']) / first['ms']   # what CROSS_RUN is there for
+            worst[state, 'outside the interval'] = max(worst[state, 'outside the interval'], miss)
         out.append(f'| {metric} | ' + ' | '.join(cells) + ' |')
-    out.append('worst: ' + ', '.join(f'{k} {v:.1%}' for k, v in worst.items()))
+    for state in states:
+        out.append(f'worst, {state}: ' + ', '.join(f'{k} {v:.1%}' for (s, k), v in worst.items() if s == state))
     return '\n'.join(out)
 
 
@@ -89,8 +94,8 @@ def find(spin: float) -> None:
 
     def loads() -> None:
         rng = random.Random()
-        while not stop.wait(rng.uniform(2, 8)):
-            beside(rng.choice(('core', 'mem')), rng.uniform(2, 6)).wait()
+        while not stop.wait(rng.uniform(5, 12)):
+            beside(rng.choice(('core 6', 'mem 2')), rng.uniform(8, 16)).wait()
     t = threading.Thread(target=loads, daemon=True)
     t.start()
     lines = stand_in(61, str(spin))
@@ -101,6 +106,8 @@ def find(spin: float) -> None:
     legs = [('B' if (k + 1) >> 1 & 1 else 'A', [w for w in ws if w.end - w.seconds >= began + 5 * k + 0.1 and w.end <= began + 5 * k + 5])
             for k in range(12)]
     result = ps.evaluate(legs, std)
+    with open(os.path.join(ps.home(), 'trial-find.json'), 'w', encoding='utf-8') as f:   # judged again without running
+        json.dump(lines, f)
     print(ps.text_of(result, [], f'B: {spin:g} more of pre'))
     if not result['problem']:
         m = result['metrics']['pre']
