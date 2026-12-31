@@ -207,6 +207,7 @@ void BeforeStep(unsigned char* holder) noexcept {
     const StepAction action=ReadStep(holder,v,pool,queue) ? DecideStep(v) : StepAction::unreadable;
     if(action==StepAction::none) {
         if(v.attached && v.attached==v.queueAddr && v.processing)ApplyWorkerCount(pool,v.threads);
+        if(v.attached && v.attached==v.queueAddr && v.processing)idleslot::Open();
         return;
     }
     if(action!=StepAction::attach) {

@@ -101,6 +101,7 @@
 #include "texture_pool.h"
 #include "object_update_mt.h"
 #include "crowd_pose.h"
+#include "idle_slot.h"
 #include "step_ab.h"
 #include "unit_step.h"
 #include "unit_stats.h"
@@ -267,6 +268,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
     M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
+    M(kIdleSlot,"idle slot",nullptr) \
     M(kStepAb,"step ab",nullptr) \
     M(kCrowdPose,"crowd pose","its step's tables are dropped by step ab's reset") \
     M(kUnitStats,"unit stats",nullptr) \
@@ -562,6 +564,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
+    {IP::kFeatures,Id::kIdleSlot,&Install<&idleslot::Install>},
     {IP::kFeatures,Id::kStepAb,&Install<&stepab::Install>},   // before the performance probe chains over its call sites
     {IP::kFeatures,Id::kCrowdPose,&Install<&crowdpose::Install>},
     {IP::kFeatures,Id::kUnitStep,&Install<&unitstep::Install>},
@@ -686,6 +689,7 @@ constexpr ResetEntry kResets[]={
     {RP::kReleaseHolds,Id::kEnemyControlNativePvp,[]() noexcept {
         if(!EnemyControlNativePvpReset())Log("ENEMY CONTROL pending native ownership restore retained across mission reset");}},
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
+    {RP::kMissionState,Id::kIdleSlot,&Call<&idleslot::Reset>},
     {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},

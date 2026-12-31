@@ -295,7 +295,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/bullet_blocks.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/pump_reload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/particle_throttle.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp src/scene_pool.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/step_ab.cpp src/step_ab_hooks.cpp src/crowd_pose.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/step_ab.cpp src/step_ab_hooks.cpp src/idle_slot.cpp src/crowd_pose.cpp)
 target_link_libraries(EDF6VehicleCrew PRIVATE Synchronization)
 target_sources(EDF6VehicleCrew PRIVATE src/body_quality.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/re/sync-load-re.md).

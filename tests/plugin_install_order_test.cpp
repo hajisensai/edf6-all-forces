@@ -90,7 +90,7 @@ int wmain(int argc,wchar_t** argv) {
     };
     Check(owned(0x1199696),"the step's end");
     Check(owned(0x705946) && owned(0x705957),"volume smoothing and the sound frame");
-    Check(owned(0x1198FF9)==measuring && (!measuring || owned(0xA0FC48)),"the step's start and the physics sleep");
+    Check(owned(0x1198FF9)==measuring && owned(0xA0FC48),"the step's start and the physics sleep");
     std::printf("plugin_install_order: %d checks passed\n",plugintest::checks);
     std::fflush(stdout);
     return 0;

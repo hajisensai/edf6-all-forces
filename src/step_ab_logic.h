@@ -1,9 +1,10 @@
 #pragma once
 #include <cstdint>
+#include "idle_slot.h"
 
 namespace crew::stepab {
 // In StepAb's bit order. tools/step_ab_report.py ITEMS repeats the names (step_ab_report_test compares them).
-enum class Item : unsigned char { crowdPose,enlist,ball,distant,teamWake,bulletBlocks,commitFold,wheels,seats,sound,units,slot5,count };
+enum class Item : unsigned char { crowdPose,enlist,ball,distant,teamWake,bulletBlocks,commitFold,wheels,seats,sound,units,slot5,idleAnim,count };
 constexpr unsigned kItems=static_cast<unsigned>(Item::count);
 struct Kind {
     const char* name;
@@ -14,7 +15,7 @@ constexpr Kind kKinds[]={
     {"bulletBlocks",240},   // the bullets of the other side live on with their blocks
     {"commitFold",60},{"wheels",60},{"seats",60},{"sound",60},
     {"units",420},   // 600 steps each way for UnitStats=10, including its 300-step warm-up
-    {"slot5",60},
+    {"slot5",60},{"idleAnim",60},
 };
 static_assert(sizeof kKinds/sizeof *kKinds==kItems);
 constexpr unsigned kCountedSteps=180;
