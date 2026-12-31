@@ -26,9 +26,9 @@ void Expect(bool ok,const char* what,u64 a=0,u64 b=0) {
     std::printf("FAIL %s (%llu, %llu)\n",what,static_cast<unsigned long long>(a),static_cast<unsigned long long>(b));
 }
 void SurfaceMeasurement() {
-    for(unsigned flags=0;flags<512;++flags) {
-        const bool allow=MeasurementSurface(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64,flags&128,flags&256);
-        Expect(allow==(flags==159),"only explicit offline native 4K measurement",flags);
+    for(unsigned flags=0;flags<256;++flags) {
+        const bool allow=MeasurementSurface(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64,flags&128);
+        Expect(allow==(flags==95),"only explicit offline flip 4K measurement",flags);
     }
     constexpr TrialExtent desktop{1920,1080},other{1280,720},full=kMeasureExtent;
     for(auto s:{desktop,full})for(unsigned mode=0;mode<5;++mode)
@@ -216,8 +216,8 @@ void ForeignWaits() {
 int main() {
     // Normal users, unrelated diagnostic modes and different presentation
     // paths never enter the isolated 4x/8x experiment.
-    for(int count=-2;count<18;++count)for(unsigned flags=0;flags<16;++flags) {
-        const bool on=MeasurementMsaa(count,(flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0);
+    for(int count=-2;count<18;++count)for(unsigned flags=0;flags<8;++flags) {
+        const bool on=MeasurementMsaa(count,(flags&1)!=0,(flags&2)!=0,(flags&4)!=0);
         Expect(on==((count==4 || count==8) && flags==3),"MSAA test admission");
     }
     DeviceParams original{},copy{};

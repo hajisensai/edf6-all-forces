@@ -82,7 +82,7 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
-#include "gpufx/dx12_device.h"
+#include "render_device.h"
 #include "wind_runtime.h"
 #include "render_arrays.h"
 #include "perf_probe.h"
@@ -194,7 +194,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFramePacing,"frame pacing",kLoadOnly) \
     M(kRenderFence,"render fence",kLoadOnly) \
     M(kRenderArrays,"render arrays",kLoadOnly) \
-    M(kDx12Renderer,"DX12 frame backend",kLoadOnly) \
+    M(kRenderDevice,"D3D call record",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
@@ -473,7 +473,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
-    {IP::kBeforeAppInit,Id::kDx12Renderer,&Install<&InstallDx12Renderer>},
+    {IP::kBeforeAppInit,Id::kRenderDevice,&Install<&InstallRenderDevice>},
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
     // ini FrameRateCap (docs/re/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;

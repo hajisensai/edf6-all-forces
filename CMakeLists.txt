@@ -1242,14 +1242,13 @@ add_test(NAME pvp_units COMMAND pvp_units_test)
 # hknp 物理多线程的站点、补丁字节与每帧决策（src/havok_mt_logic.h），离线；对真 EDF.dll 的原字节、调用点唯一性、
 # 复位路径与 vtable 槽见 tests/havok_mt_audit.py，unicorn 跑 processTaskQueue / waitForCompletion / pool 析构与改写后的
 # 调用点见 tests/havok_mt_sim.py（缺 EDF.dll、capstone 或 unicorn 时跳过）。
-add_executable(native_present_test EXCLUDE_FROM_ALL tests/native_present_test.cpp)
-target_include_directories(native_present_test PRIVATE src)
-target_link_libraries(native_present_test PRIVATE d3d11 dxgi user32)
-target_compile_options(native_present_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_test(NAME hud_msaa_pair COMMAND native_present_test --hud-warp)
+add_executable(hud_msaa_pair_test EXCLUDE_FROM_ALL tests/hud_msaa_pair_test.cpp)
+target_include_directories(hud_msaa_pair_test PRIVATE src)
+target_link_libraries(hud_msaa_pair_test PRIVATE d3d11 d3dcompiler)
+target_compile_options(hud_msaa_pair_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME hud_msaa_pair COMMAND hud_msaa_pair_test --hud-warp)
 add_test(NAME swap_flip_clear_sim COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/swap_flip_clear_sim.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(swap_flip_clear_sim PROPERTIES SKIP_RETURN_CODE 77)
-# The default mode of native_present_test uses hardware. Only --hud-warp runs in CTest.
 add_executable(havok_mt_test tests/havok_mt_test.cpp)
 target_compile_options(havok_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_mt COMMAND havok_mt_test)
@@ -2025,7 +2024,7 @@ add_custom_target(offline_checks DEPENDS ${EDF6_OFFLINE_CHECKS} hud_view jet_obs
 add_dependencies(offline_checks transport_runtime_test edf41fortress_runtime_test npc_backpack_native_check)
 add_dependencies(offline_checks apc_troops_owner_test)
 add_dependencies(offline_checks objref_test)
-add_dependencies(offline_checks native_present_test)
+add_dependencies(offline_checks hud_msaa_pair_test)
 add_dependencies(offline_checks worker_pool_test)
 add_dependencies(offline_checks keybind_test)
 add_dependencies(offline_checks vehicle_weapons_test vehicle_weapons_scene_test)
@@ -3762,7 +3761,7 @@ target_compile_options(edf41_leaf_native_test PRIVATE /W4 /WX /utf-8 /permissive
 add_dependencies(offline_checks edf41_leaf_native_test)
 add_test(NAME edf41_leaf_native COMMAND edf41_leaf_native_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(edf41_leaf_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
-target_sources(EDF6VehicleCrew PRIVATE src/wind_runtime.cpp src/gpufx/dx12_device.cpp src/thermal.cpp src/native_pad.cpp src/thermal_models.cpp src/thermal_gpu.cpp src/scope_pip_gpu.cpp
+target_sources(EDF6VehicleCrew PRIVATE src/wind_runtime.cpp src/render_device.cpp src/thermal.cpp src/native_pad.cpp src/thermal_models.cpp src/thermal_gpu.cpp src/scope_pip_gpu.cpp
     src/scope_lens.cpp src/continuous_laser.cpp src/gpufx/gpufx.cpp src/gpufx/gpufx_gpu.cpp src/gpufx/gpufx_compute.cpp src/gpufx/gpufx_compute12.cpp src/gpufx/gpufx_air.cpp)
 target_link_libraries(EDF6VehicleCrew PRIVATE d3d11 d3dcompiler windowscodecs)
 add_executable(debug_spawn_files_check EXCLUDE_FROM_ALL tests/debug_spawn_files_test.cpp)

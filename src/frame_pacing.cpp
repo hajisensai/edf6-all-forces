@@ -49,7 +49,6 @@
 #include "edf/step_prefetch.h"
 #include <dxgi.h>
 #include <d3d11.h>
-#include <d3d12.h>
 #include <wrl/client.h>
 #include <atomic>
 #include <cstring>
@@ -332,8 +331,7 @@ bool MsaaSession() noexcept {
 }
 int TestMsaa() noexcept {
     const auto& c=Cfg();
-    if(c.nativePresent12)return 0;
-    if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12))return 0;
+    if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip))return 0;
     if(!MsaaSession() || EdfVrInstalled() ||
        !edf::Matches(image,0x7006BE,kMsaaDefaultSig,sizeof(kMsaaDefaultSig)) ||
        !edf::Matches(image,0x11A33C7,kMsaaParamSig,sizeof(kMsaaParamSig)) ||

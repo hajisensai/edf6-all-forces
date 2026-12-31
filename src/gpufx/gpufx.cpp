@@ -1395,7 +1395,7 @@ void PublishOptions() noexcept {
     optPackingStats.store(c.perfProbe!=0,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
-    optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12 && !c.frameD3D12,std::memory_order_relaxed);
+    optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12,std::memory_order_relaxed);
     optNativeAir.store(c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
     optNativeRayPack.store(c.nativeRayPack12 && c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
     optNativeScars.store(c.nativeScars12 && c.nativePost12 && c.nativeField12 && c.nativePostShared12,std::memory_order_relaxed);

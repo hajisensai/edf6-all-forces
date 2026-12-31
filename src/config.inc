@@ -116,7 +116,6 @@
     bool overloadNoCatchUp=true;    // avoid the 3-tick catch-up spiral under sustained simulation overload: clamp to 1 step/frame while overloaded, keep normal catch-up for isolated spikes (frame_rate_logic.h OverloadPace); live
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
-    bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
     bool nativeField12=false;       // Optional native D3D12 field depth batches. The regular game draws other batches
     bool nativeFieldColor12=false;  // Verify all deferred field targets before taking a batch on the selected GPU
     bool nativeFieldMulti12=false;  // Prefer a dense main-depth block in each view, retaining a single depth transfer
@@ -142,7 +141,6 @@
     bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
     bool nativeScars12=false;       // Batch compatible terrain decals and debris on the native volume-cloud queue
     bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
-    bool nativePresent12=false;     // Native D3D12 presentation queue after the original colour pass, mutually exclusive with D3D11On12
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -863,7 +861,6 @@
     n.overloadNoCatchUp=ReadBool(L"OverloadNoCatchUp",n.overloadNoCatchUp);
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
-    n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
     n.nativeField12=ReadBool(L"NativeField12",n.nativeField12);
     n.nativeFieldColor12=ReadBool(L"NativeFieldColor12",n.nativeFieldColor12);
     n.nativeFieldMulti12=ReadBool(L"NativeFieldMulti12",n.nativeFieldMulti12);
@@ -889,7 +886,6 @@
     n.nativeRayPack12=ReadBool(L"NativeRayPack12",n.nativeRayPack12);
     n.nativeScars12=ReadBool(L"NativeScars12",n.nativeScars12);
     n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
-    n.nativePresent12=ReadBool(L"NativePresent12",n.nativePresent12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -1815,6 +1811,8 @@
     n.npcSquadMax=static_cast<int>(FixInt("NpcSquadMax",n.npcSquadMax,n.npcSquadMin,32));
 #elif defined(EDF6_CONFIG_RETIRED)
 #undef EDF6_CONFIG_RETIRED
+    {L"FrameD3D12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativePresent12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"HeliMoveGain","the flight controller's gains are fixed"},
     {L"HeliBrakeGain","the flight controller's gains are fixed"},
     {L"HeliClimbGain","the flight controller's gains are fixed"},

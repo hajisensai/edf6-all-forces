@@ -40,8 +40,8 @@ constexpr bool WideSurface(TrialExtent raw,TrialExtent client,TrialExtent visibl
            ((visible==content && offset==TrialExtent{512,0}) || (visible==raw && offset==TrialExtent{}));
 }
 constexpr bool MeasurementSurface(bool explicitRequest,bool enabled,bool debug,bool measuring,
-                                  bool native,bool translated,bool samples,bool driver,bool vr) noexcept {
-    return explicitRequest && enabled && debug && measuring && native && !translated && !samples && driver && !vr;
+                                  bool flip,bool samples,bool driver,bool vr) noexcept {
+    return explicitRequest && enabled && debug && measuring && flip && !samples && driver && !vr;
 }
 constexpr bool MeasurementWindow(TrialExtent raw,TrialExtent viewport,TrialExtent content,unsigned mode,
                                  unsigned samples,unsigned quality,bool hidden,bool offline,
@@ -57,8 +57,8 @@ constexpr bool MeasurementResult(TrialExtent internal,TrialExtent colour,unsigne
     return internal==kMeasureExtent && colour==internal && sourceSamples==8 &&
            chain==internal && back==internal && outputSamples==1 && windowed && unchanged;
 }
-constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip,bool translated) noexcept {
-    return (requested==4 || requested==8) && debug && measuring && !flip && !translated;
+constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip) noexcept {
+    return (requested==4 || requested==8) && debug && measuring && !flip;
 }
 inline bool SampleCopy(const void* native,int requested,DeviceParams& copy) noexcept {
     if(!native || (requested!=4 && requested!=8))return false;

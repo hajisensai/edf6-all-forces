@@ -80,7 +80,7 @@ check('testSamples=TestMsaa();' in lat[:redirect] and
       re.search(r'if\(!Cfg\(\)\.maxFrameLatency && !testSamples && !trialsurface::requested\)\{[^}]*return false;\}', lat[:redirect]),
       'MaxFrameLatency=0 returns before the redirect outside measurements')
 trial = srcscan.body(src, 'int TestMsaa() noexcept', braces=False)
-check('pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12)' in trial and
+check('pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip)' in trial and
       'if(!MsaaSession() || EdfVrInstalled() ||' in trial and 'return c.perfMsaa;' in trial,
       'MSAA is restricted to an offline diagnostic session on the native presentation path')
 check('L"EDF6Autopilot.session.json"' in srcscan.body(src, 'bool MsaaSession() noexcept', braces=False),
@@ -89,7 +89,7 @@ surface = open(os.path.join(ROOT,'src','frame_pacing_surface.inc'),encoding='utf
 driver = open(os.path.join(ROOT,'tests','autopilot','autopilot.cpp'),encoding='utf-8').read()
 request = srcscan.body(surface,'bool Requested() noexcept',braces=False)
 check('L"EDF6_MEASURE_SURFACE"' in request and 'L"3840x2160x8"' in request and
-      'c.enabled,c.debug' in request and 'c.nativePresent12,c.frameD3D12' in request and
+      'c.enabled,c.debug' in request and 'c.frameRateFlip' in request and
       'MsaaSession(),EdfVrInstalled()' in request, 'surface measurement needs the exact one-run request and driver')
 arm = srcscan.body(surface,'bool Arm(void* renderer,void* params) noexcept',braces=False)
 check(0 < arm.find('!KnownLayout()') < arm.find('if(!ready)return false;') < arm.find('edf::RedirectCall(')
@@ -102,9 +102,13 @@ check(not re.search(r'\b(?:SetWindowPos|MoveWindow|SetWindowLongW|ChangeDisplayS
                     r'ResizeBuffers|SetEnvironmentVariable\w*|WritePrivateProfile\w*|WriteFile|Put)\s*\(',surface),
       'no display or configuration writes from a surface measurement')
 check('CaptureBackBuffer(chain,&source)' in surface and 'chain->GetBuffer(0,IID_PPV_ARGS(&back))' in surface and
-      'source->GetDesc(&colour)' in surface and 'physical=back->GetDesc()' in surface and
+      'source->GetDesc(&colour)' in surface and 'back->GetDesc(&physical)' in surface and
       'dc->RSGetViewports(&count,&vp)' in surface and 'ConfirmedOfflineSession()' in surface,
       'report the actual scene, chain, native back buffer, bound viewport and offline session')
+output = srcscan.body(surface, 'void WindowOutput(', braces=False)
+check('ComPtr<ID3D11Texture2D> back;' in output and output.count('chain->GetBuffer(') == 1 and
+      'chain->GetBuffer(0,IID_PPV_ARGS(&back))' in output and 'matched==1' in output and
+      'surface.SampleDesc.Count==1' in output, 'verify the single D3D11 flip buffer exposed at index zero')
 setup = srcscan.body(src, 'bool DeviceInitHook(void* renderer,void* params)', braces=False)
 check('pacing::SampleCopy(params,testSamples,copy)' in setup and '(renderer,trial ? &copy : params)' in setup and
       'if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);' in setup,

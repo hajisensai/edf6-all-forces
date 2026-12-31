@@ -25,7 +25,7 @@ bool Requested() noexcept {
     if(!n || n>=32 || std::wcscmp(value,L"3840x2160x8"))return false;
     const auto& c=Cfg();
     const bool ok=pacing::MeasurementSurface(true,c.enabled,c.debug,
-        c.perfCombat || c.perfProbe>0 || c.gpuFxProbe,c.nativePresent12,c.frameD3D12,
+        c.perfCombat || c.perfProbe>0 || c.gpuFxProbe,c.frameRateFlip,
         c.perfMsaa!=0,MsaaSession(),EdfVrInstalled());
     if(!ok)Log("PERF SURFACE refused reason=measurement-gate");
     return ok;
@@ -232,13 +232,13 @@ void ReportDevice(void* renderer,bool made) noexcept {
     auto* chain=At<IDXGISwapChain*>(renderer,kRendererChain);
     DXGI_SWAP_CHAIN_DESC desc{};
     ComPtr<ID3D11Texture2D> source;
-    ComPtr<ID3D12Resource> back;
+    ComPtr<ID3D11Texture2D> back;
     if(!chain || FAILED(chain->GetDesc(&desc)) || FAILED(CaptureBackBuffer(chain,&source)) ||
        !source || FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back) {
         Log("PERF SURFACE refused reason=back-buffer");return;
     }
     D3D11_TEXTURE2D_DESC colour{};source->GetDesc(&colour);
-    const auto physical=back->GetDesc();
+    D3D11_TEXTURE2D_DESC physical{};back->GetDesc(&physical);
     const Size internal{At<unsigned>(renderer,0x44),At<unsigned>(renderer,0x48)};
     Size client{},wrapper{};
     UINT samples=0;DXGI_FORMAT format{};
@@ -254,26 +254,25 @@ void ReportDevice(void* renderer,bool made) noexcept {
         desc.OutputWindow==setup.window && desc.SampleDesc.Count==1 && physical.Format==desc.BufferDesc.Format &&
         colour.Format==physical.Format && physical.Width==full.w &&
         pacing::MeasurementResult(internal,{colour.Width,colour.Height},colour.SampleDesc.Count,
-            {desc.BufferDesc.Width,desc.BufferDesc.Height},{unsigned(physical.Width),physical.Height},
+            {desc.BufferDesc.Width,desc.BufferDesc.Height},{physical.Width,physical.Height},
             physical.SampleDesc.Count,desc.Windowed!=FALSE,same);
-    Log("PERF SURFACE device=%ux%u wrapper=%ux%u colour=%ux%ux%u chain=%ux%ux%u present=%llux%ux%u "
+    Log("PERF SURFACE device=%ux%u wrapper=%ux%u colour=%ux%ux%u chain=%ux%ux%u present=%ux%ux%u "
         "client=%ux%u unchanged=%d verified=%d",internal.w,internal.h,wrapper.w,wrapper.h,
         colour.Width,colour.Height,colour.SampleDesc.Count,desc.BufferDesc.Width,desc.BufferDesc.Height,
-        desc.SampleDesc.Count,static_cast<unsigned long long>(physical.Width),physical.Height,physical.SampleDesc.Count,
+        desc.SampleDesc.Count,physical.Width,physical.Height,physical.SampleDesc.Count,
         client.w,client.h,same,setup.device);
 }
 // Two extra, read-only surveys bracket the bounded software sample.
-// Re-read the swap chain and both D3D12 resources on its render thread.
+// D3D11 exposes only buffer zero of the flip chain to the render thread.
 // This has its own log namespace and cannot fill a missing whole-run sample.
 void WindowOutput(ID3D11DeviceContext* dc,unsigned edge,const D3D11_VIEWPORT& vp,UINT count,bool correct) noexcept {
     auto* chain=At<IDXGISwapChain*>(image+kRenderer,kRendererChain);
     DXGI_SWAP_CHAIN_DESC desc{};
     ComPtr<ID3D11Texture2D> source;
-    ComPtr<ID3D12Resource> back[2];
+    ComPtr<ID3D11Texture2D> back;
     const char* label=edge==1 ? "before" : "after";
     if(!chain || FAILED(chain->GetDesc(&desc)) || FAILED(CaptureBackBuffer(chain,&source)) || !source ||
-       desc.BufferCount!=2 || FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back[0]))) || !back[0] ||
-       FAILED(chain->GetBuffer(1,IID_PPV_ARGS(&back[1]))) || !back[1] || back[0].Get()==back[1].Get()) {
+       desc.BufferCount!=2 || FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back) {
         Log("RVIEW output=%s verified=0",label);return;
     }
     ComPtr<ID3D11Device> owner;
@@ -281,14 +280,10 @@ void WindowOutput(ID3D11DeviceContext* dc,unsigned edge,const D3D11_VIEWPORT& vp
     source->GetDevice(&owner);
     if(owner)owner->GetImmediateContext(&context);
     D3D11_TEXTURE2D_DESC c{};source->GetDesc(&c);
-    unsigned matched=0;
-    for(const auto& slot:back) {
-        const auto surface=slot->GetDesc();
-        if(surface.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && surface.Width==full.w &&
-           surface.Height==full.h && surface.Format==c.Format && surface.DepthOrArraySize==1 &&
-           surface.MipLevels==1 && surface.SampleDesc.Count==1 && !surface.SampleDesc.Quality)++matched;
-    }
-    const bool valid=correct && matched==2 && context.Get()==dc && desc.OutputWindow==setup.window &&
+    D3D11_TEXTURE2D_DESC surface{};back->GetDesc(&surface);
+    const unsigned matched=surface.Width==full.w && surface.Height==full.h && surface.Format==c.Format &&
+        surface.ArraySize==1 && surface.MipLevels==1 && surface.SampleDesc.Count==1 && !surface.SampleDesc.Quality;
+    const bool valid=correct && matched==1 && context.Get()==dc && desc.OutputWindow==setup.window &&
         desc.Windowed && desc.SwapEffect==DXGI_SWAP_EFFECT_FLIP_DISCARD && desc.SampleDesc.Count==1 &&
         !desc.SampleDesc.Quality && desc.BufferDesc.Width==full.w && desc.BufferDesc.Height==full.h &&
         c.Width==full.w && c.Height==full.h && c.MipLevels==1 && c.ArraySize==1 &&

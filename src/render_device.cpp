@@ -1,9 +1,10 @@
-#include "dx12_device.h"
-#include "../config.h"
-#include "../d3d_calls/record.h"
+#include "render_device.h"
+#include <d3d11.h>
+#include "config.h"
+#include "d3d_calls/record.h"
 #include "edf/memory.h"
-#include "../edf_layout.h"
-#include "../plugin_log.h"
+#include "edf_layout.h"
+#include "plugin_log.h"
 
 namespace crew {
 namespace {
@@ -26,25 +27,19 @@ void RecordCalls(ID3D11Device* device,ID3D11DeviceContext* context) noexcept {
 HRESULT WINAPI CreateDevice(IDXGIAdapter* adapter,D3D_DRIVER_TYPE type,HMODULE software,UINT flags,
     const D3D_FEATURE_LEVEL* levels,UINT count,UINT sdk,ID3D11Device** out,
     D3D_FEATURE_LEVEL* level,ID3D11DeviceContext** immediate) noexcept {
-    HRESULT hr=E_FAIL;
-    if(Cfg().frameD3D12 && sdk==D3D11_SDK_VERSION && !software && out &&
-       (type==D3D_DRIVER_TYPE_HARDWARE || (adapter && type==D3D_DRIVER_TYPE_UNKNOWN))) {
-        hr=dx12::Device(adapter,flags,levels,count,out,level,immediate);
-        Log("RENDER DX12 queue via D3D11On12: %s hr=%08lX flags=%X",SUCCEEDED(hr) ? "active" : "using native DX11",hr,flags);
-    }
-    if(FAILED(hr))hr=reinterpret_cast<decltype(&D3D11CreateDevice)>(image+kNativeCreate)(adapter,type,software,flags,levels,count,sdk,out,level,immediate);
+    const HRESULT hr=reinterpret_cast<decltype(&D3D11CreateDevice)>(image+kNativeCreate)(adapter,type,software,flags,levels,count,sdk,out,level,immediate);
     if(SUCCEEDED(hr) && out && *out)RecordCalls(*out,immediate ? *immediate : nullptr);
     return hr;
 }
 }
-bool InstallDx12Renderer() noexcept {
-    if(!image || !Cfg().enabled || !(Cfg().frameD3D12 || Cfg().d3dCalls))return false;
+bool InstallRenderDevice() noexcept {
+    if(!image || !Cfg().enabled || !Cfg().d3dCalls)return false;
     constexpr unsigned char jump[]={0xff,0x25};
     bool changed=false;
     const bool ok=Matches(kNativeCreate,jump,sizeof(jump)) &&
         edf::RedirectCall(image+kCreateSite,image+kNativeCreate,reinterpret_cast<void*>(&CreateDevice),changed);
     if(ok && Cfg().d3dCalls)d3dcalls::HookPresent();
-    Log("RENDER DX12 device creation site=%d",ok);
+    Log("D3DCALLS device creation site=%d",ok);
     return ok;
 }
 }

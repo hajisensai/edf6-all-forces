@@ -13,7 +13,6 @@ void Snapshot(Frame& f) noexcept {
 void Drawn() noexcept {submitted=true;}
 }
 #include "gpufx/gpufx_efs.h"
-#include "gpufx/dx12_device.h"
 #include "gpufx/gpufx_efs_pool.h"
 #include "gpufx/gpufx_cloud12.h"
 #include "gpufx/gpufx_shared12.h"
@@ -68,13 +67,9 @@ struct Rig {
     ComPtr<ID3D11Texture2D> color,depth,readColor;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
-    bool Make(bool hardware=false,bool translated=false,UINT width=0,UINT height=0,bool shared=false) {
+    bool Make(bool hardware=false,UINT width=0,UINT height=0,bool shared=false) {
         D3D_FEATURE_LEVEL level{};
-        if(translated) {
-            const D3D_FEATURE_LEVEL want=D3D_FEATURE_LEVEL_11_0;
-            const auto hr=crew::dx12::Device(nullptr,0,&want,1,&device,&level,&context);
-            if(FAILED(hr)){std::printf("D3D11On12 device refused %08lX\n",hr);return false;}
-        } else if(FAILED(D3D11CreateDevice(nullptr,hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)))return false;
+        if(FAILED(D3D11CreateDevice(nullptr,hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)))return false;
         if(level<D3D_FEATURE_LEVEL_11_0)return false;
         D3D11_TEXTURE2D_DESC d{};d.Width=hardware ? 3840 : kSize;d.Height=hardware ? 2160 : kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
         if(width && height){d.Width=width;d.Height=height;}
@@ -241,9 +236,9 @@ void Perspective(float p[16],float zn,float zf) {
 
 // Opt-in, offline 4K GPU timestamps, not a game benchmark. Same geometry
 // throughout, adding the contact lighting and puddle in separate passes.
-static int HardwareTiming(bool translated=false,unsigned hz=0,unsigned frames=0) {
+static int HardwareTiming(unsigned hz=0,unsigned frames=0) {
     Rig rig;
-    if(!rig.Make(true,translated))return 77;
+    if(!rig.Make(true))return 77;
     ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;DXGI_ADAPTER_DESC desc{};
     if(SUCCEEDED(rig.device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
        SUCCEEDED(adapter->GetDesc(&desc)))std::printf("adapter %ls, 3840x2160 HDR\n",desc.Description);
@@ -327,10 +322,10 @@ static int HardwareTiming(bool translated=false,unsigned hz=0,unsigned frames=0)
 
 // Opt-in, offscreen only. Demand a real native submission for each supported
 // format and compare every RGBA16F component of the final haze composite.
-static int NativeCloud(bool hardware,bool translated) {
+static int NativeCloud(bool hardware) {
     constexpr UINT w=Cloud12::width,h=Cloud12::height;
     Rig rig;
-    if(!rig.Make(hardware,translated,w,h)){std::printf("cloud12: no device\n");return 77;}
+    if(!rig.Make(hardware,w,h)){std::printf("cloud12: no device\n");return 77;}
     Renderer renderer;
     auto* c=rig.context.Get();
     unsigned nativeDraws=0,fallbacks=0;
@@ -420,7 +415,7 @@ static int NativeCloud(bool hardware,bool translated) {
                 // Independent DX11 and DX12 hardware compilers may round
                 // positive RGB values to adjacent half floats. Require exact
                 // coverage, alpha, packed fallback and same-runtime results.
-                CHECK(!invalid && diff<=(hardware && !translated && !packed ? 1u : 0u));
+                CHECK(!invalid && diff<=(hardware && !packed ? 1u : 0u));
             };
             draw(true,scene);
             if(resetInFlight && scene==4)renderer.Reset(); // before any flush/readback at a mission boundary
@@ -504,7 +499,7 @@ static int NativeCloudTiming() {
 
 // Hold the cloud path constant. Compare only the native vs stock patch
 // draws, including the order of two overlapping materials and clods.
-static int NativeScars(bool hardware,bool translated,bool large) {
+static int NativeScars(bool hardware,bool large) {
     using namespace crew::scars;
     const UINT w=large ? 3840u : 640u,h=large ? 2160u : 360u;
     Rig rig;Renderer renderer;
@@ -521,7 +516,7 @@ static int NativeScars(bool hardware,bool translated,bool large) {
     unsigned nativeDraws=0,fallbacks=0,changed=0,maxDelta=0;
     for(bool shared:{false,true}) {
         rig=Rig{};
-        if(!rig.Make(hardware,translated,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
+        if(!rig.Make(hardware,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
         auto* c=rig.context.Get();
         ViewParams v{};
         v.view[0]=v.view[5]=v.view[10]=v.view[15]=1.f;
@@ -630,7 +625,7 @@ static int NativeAtmosphere(bool hardware) {
     unsigned passed=0,fallback=0;
     for(const bool shared:{false,true}) {
         Rig rig;Renderer renderer(Renderer::TimingMode::disabled);
-        if(!rig.Make(hardware,false,w,h,shared))return 3;
+        if(!rig.Make(hardware,w,h,shared))return 3;
         auto* const c=rig.context.Get();
         ViewParams v{};
         v.view[0]=v.view[5]=v.view[10]=v.view[15]=1.f;
@@ -684,7 +679,7 @@ static int NativeAtmosphere(bool hardware) {
 // Read the full input paired with the completed trace. This catches a
 // missing mark, wrong slot or stale camera even at pixels where lighting
 // happens to be unchanged. No readback is part of normal game rendering.
-static int NativeRayPack(bool translated,bool compositeAir=false) {
+static int NativeRayPack(bool compositeAir=false) {
     constexpr UINT w=rays::kWidth,h=rays::kHeight;
     const rays::Triangle box[]={
         {{-20,-6.75f,2},{20,6.75f,2},{20,-6.75f,2},{1,.08f,.01f}},
@@ -692,7 +687,7 @@ static int NativeRayPack(bool translated,bool compositeAir=false) {
     unsigned native=0,fallback=0,async=0;
     for(bool shared:{false,true}) {
         Rig rig;Renderer renderer(Renderer::TimingMode::disabled);
-        if(!rig.Make(true,translated,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
+        if(!rig.Make(true,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
         auto* c=rig.context.Get();
         ViewParams v{};
         v.view[0]=v.view[5]=v.view[10]=v.view[15]=1.f;
@@ -787,27 +782,23 @@ int main(int argc,char** argv) {
     if(argc>1) {
         if(argc==2 && std::strcmp(argv[1],"--scene12-warp")==0)return NativeAtmosphere(false);
         if(argc==2 && std::strcmp(argv[1],"--scene12")==0)return NativeAtmosphere(true);
-        if(argc==2 && std::strcmp(argv[1],"--scene12-rays")==0)return NativeRayPack(false,true);
-        if(argc==2 && std::strcmp(argv[1],"--native-ray-pack")==0)return NativeRayPack(false);
-        if(argc==2 && std::strcmp(argv[1],"--native-ray-pack-on12")==0)return NativeRayPack(true);
-        if(argc==2 && std::strcmp(argv[1],"--native-scars")==0)return NativeScars(true,false,false);
-        if(argc==2 && std::strcmp(argv[1],"--native-scars-4k")==0)return NativeScars(true,false,true);
-        if(argc==2 && std::strcmp(argv[1],"--native-scars-warp")==0)return NativeScars(false,false,false);
-        if(argc==2 && std::strcmp(argv[1],"--native-scars-on12")==0)return NativeScars(true,true,false);
-        if(argc==2 && std::strcmp(argv[1],"--native-cloud")==0)return NativeCloud(true,false);
-        if(argc==2 && std::strcmp(argv[1],"--native-cloud-warp")==0)return NativeCloud(false,false);
-        if(argc==2 && std::strcmp(argv[1],"--native-cloud-on12")==0)return NativeCloud(true,true);
+        if(argc==2 && std::strcmp(argv[1],"--scene12-rays")==0)return NativeRayPack(true);
+        if(argc==2 && std::strcmp(argv[1],"--native-ray-pack")==0)return NativeRayPack();
+        if(argc==2 && std::strcmp(argv[1],"--native-scars")==0)return NativeScars(true,false);
+        if(argc==2 && std::strcmp(argv[1],"--native-scars-4k")==0)return NativeScars(true,true);
+        if(argc==2 && std::strcmp(argv[1],"--native-scars-warp")==0)return NativeScars(false,false);
+        if(argc==2 && std::strcmp(argv[1],"--native-cloud")==0)return NativeCloud(true);
+        if(argc==2 && std::strcmp(argv[1],"--native-cloud-warp")==0)return NativeCloud(false);
         if(argc==2 && std::strcmp(argv[1],"--native-cloud-timing")==0)return NativeCloudTiming();
-        const bool translated=std::strcmp(argv[1],"--dx12-timing")==0;
-        if(translated || std::strcmp(argv[1],"--hardware-timing")==0) {
-            if(argc==2)return HardwareTiming(translated);
+        if(std::strcmp(argv[1],"--hardware-timing")==0) {
+            if(argc==2)return HardwareTiming();
             unsigned hz=170,frames=120;
             if(argc<=5 && std::strcmp(argv[2],"--paced")==0 &&
                (argc<4 || ReadCount(argv[3],30,360,hz)) &&
-               (argc<5 || ReadCount(argv[4],8,1200,frames)))return HardwareTiming(translated,hz,frames);
+               (argc<5 || ReadCount(argv[4],8,1200,frames)))return HardwareTiming(hz,frames);
         }
-        std::printf("usage: gpufx_gpu_test [--native-ray-pack[-on12] | --native-scars[-4k|-warp|-on12] | --native-cloud[-warp|-on12|-timing] | "
-                    "--hardware-timing|--dx12-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
+        std::printf("usage: gpufx_gpu_test [--native-ray-pack | --native-scars[-4k|-warp] | --native-cloud[-warp|-timing] | "
+                    "--hardware-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
         return 2;
     }
     SnapshotNormals();
