@@ -31,6 +31,7 @@
 #include "scene_pool.h"
 #include "havok_mt.h"
 #include "team_wake.h"
+#include "bullet_blocks.h"
 #include "bullet_expand_cull.h"
 #include "bullet_step.h"
 #include "particle_throttle.h"
@@ -1344,6 +1345,7 @@ void __fastcall InputHook(void* input) {
        primerwatchdata::histories.Expired(Cfg().debug && Cfg().perfCombat,stepfresh::Now()))
         primerwatchdata::Reset();
     perfhud::FrameMarked(now);
+    BulletBlocksFrame();
     if(cur.open)CloseFrame(now);
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
@@ -1839,6 +1841,7 @@ void Report(unsigned frames) noexcept {
     ReportObjectUpdateMT(frames);
     ReportScenePool(frames);
     ReportTeamWake(frames);
+    ReportBulletBlocks(frames);
     ReportBulletExpandCull(frames);
     ReportBulletStep(frames);
     ReportParticleThrottle(frames);
