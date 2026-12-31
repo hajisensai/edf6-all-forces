@@ -222,7 +222,8 @@ bool VisitEnemies(const unsigned char*,EnemyVisitor visit,void* ctx) noexcept {
     for(const auto& e:simEnemies)visit(ctx,e.object,e.aim);
     return !simEnemies.empty();
 }
-bool FriendInLine(const float*,const float*,const void*) noexcept { return false; }
+bool simFriendInLine=false;
+bool FriendInLine(const float*,const float*,const void*) noexcept { return simFriendInLine; }
 // The enemies a jet's fire is wasted on (src/wastedfire.cpp WastedFire: the shut teleportation ship), as the harness says.
 const void* simWasted=nullptr;
 bool WastedFire(const void*,const void* target) noexcept { return target && target==simWasted; }
@@ -774,6 +775,69 @@ int SweepLocks() {
     simReleased=nullptr;
     Fire(j,body.data(),pos,nose,j.t.aim,false,true,a,nowMs+5000);
     failures+=a.locked!=0 || simReleased!=nullptr;
+
+    // Two locks can coexist while a drone crosses inside the safety
+    // distance or leaves the jet's firing envelope. Replay the NPC path
+    // from selection through the final trigger, including the current
+    // target bias. A lock alone must not override the fire gate.
+    enum class SweepCase { both,focus,single,third };
+    std::vector<unsigned char> thirdStore(0xD00);
+    const auto* current=nearEnemy.data();
+    const auto* alternate=lockedEnemy.data();
+    auto pair=[&](const char* label,Role role,float first,float other,const void* target,const unsigned char* fired,
+                  SweepCase setup=SweepCase::both) {
+        ResetTargets();
+        nowMs+=10000;
+        Place(j,body.data(),ctrl.data(),role,pos,nose,180,0);
+        j.sortie.pass=SortiePass::airSweep;j.sortie.mark[2]=800;
+        j.phase=jetphase::Phase::fly;j.mode=Mode::chase;
+        simEnemies={{nearEnemy.data(),{0,100,first}},{lockedEnemy.data(),{0,100,other}}};
+        std::memcpy(nearEnemy.data()+kPosition,simEnemies[0].aim,12);
+        std::memcpy(lockedEnemy.data()+kPosition,simEnemies[1].aim,12);
+        j.t.target=nearEnemy.data();j.t.flyer=true;
+        if(setup==SweepCase::focus)j.focus=ObjRef::Of(j.t.target);
+        Arms flight{};
+        flight.guns=3600;flight.gunRange=960;flight.gunSpeed=960;flight.rocket=-1;
+        flight.storeCount=2;
+        flight.stores[0]={shortStore.data(),&spec,2,1,1500};
+        flight.stores[1]={longStore.data(),&spec,4,setup==SweepCase::single ? 0 : 1,2500};
+        flight.sweepLock[0]=current;
+        if(setup!=SweepCase::single)flight.sweepLock[1]=alternate;
+        if(setup==SweepCase::third) {
+            flight.stores[2]={thirdStore.data(),&spec,4,1,3000};
+            flight.sweepLock[2]=current;
+            ++flight.storeCount;
+        }
+        if(first>other)std::swap(simEnemies[0],simEnemies[1]);   // test both traversal orders
+        PickTarget(j,body.data(),pos,pos,1800,kDt,nowMs,&flight);
+        PickStore(flight,j.t.flyer,j.t.aim[2],j.t.target);
+        float lead[3],want[3],speed=0;
+        bool guns=false,missile=false;
+        Lead(pos,j.t.aim,j.t.tgtVel,flight,lead);
+        Attack(j,flight,pos,nose,lead,200,nowMs,want,&speed,&guns,&missile);
+        simReleased=nullptr;
+        Fire(j,body.data(),pos,nose,lead,guns,missile,flight,nowMs);
+        const bool ok=j.t.target==target && simReleased==fired;
+        if(!ok)++failures;
+        std::printf("sweep %s: %s (target %.0f m, trigger %s)\n",label,ok?"ok":"FAIL",j.t.aim[2],
+                    simReleased==longStore.data() ? "long" : simReleased==shortStore.data() ? "short" :
+                    simReleased==thirdStore.data() ? "third" : "none");
+    };
+    pair("below minimum",Role::fighter,140,500,alternate,longStore.data());
+    pair("exact minimum",Role::fighter,150,500,alternate,longStore.data());
+    pair("role limit",Role::fighter,1100,800,alternate,longStore.data());
+    pair("past role limit",Role::fighter,1200,900,alternate,longStore.data());
+    pair("short store limit",Role::interceptor,1500,1550,alternate,longStore.data());
+    pair("another store reaches current",Role::interceptor,1500,1200,current,thirdStore.data(),SweepCase::third);
+    pair("both in range",Role::fighter,700,600,current,shortStore.data());
+    pair("explicit focus",Role::fighter,140,500,current,nullptr,SweepCase::focus);
+    pair("only lock keeps pursuit",Role::fighter,1200,500,current,nullptr,SweepCase::single);
+    simWasted=alternate;
+    pair("other target vetoed",Role::fighter,140,500,current,nullptr);
+    simWasted=nullptr;
+    simFriendInLine=true;
+    pair("friendly in the way",Role::fighter,140,500,alternate,nullptr);
+    simFriendInLine=false;
     simEnemies.clear();
     jets[0]=Jet{};
     ResetTargets();

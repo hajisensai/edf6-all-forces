@@ -123,7 +123,15 @@ struct Pick { Jet* j; const float* pos; const float* anchor; float range; ULONGL
              const void* best; float score,aim[3]; bool flyer,focus,focusSeen;
              ClaimList claims; airbound::Box box{},held{};   // its flight-mates' targets (flight_spread.h Claims)
              const Arms* sweepArms=nullptr;   // an air sweep's stores (Arms::sweepLock), else null
-             bool sweep=false; Prefer prefer=Prefer::any; };
+             bool sweep=false; Prefer prefer=Prefer::any;
+             bool inRangeLock=false; };   // the best accepted candidate has a lock inside the launch window
+
+// Native locks can outlive a pass. Only these distances can produce a
+// release, even if a store retains a lock closer in or farther out.
+bool InMissileWindow(const Kind& kind,float lockRange,float distance) noexcept {
+    return distance>kMissileMin && distance<kind.missileRange && distance<lockRange;
+}
+
 // Whether `object` (lock point `p`) flies: its root more than kFlyerClear over the ground, or no ground
 // under it (see kFlyerProbe); one ray per object per kFlyerMemoMs, shared by every jet.
 // A set of four slots thrashed on repeated sweeps of the same formation.
@@ -213,21 +221,32 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     if(object==k.j->t.target && !k.j->t.flyer && (k.j->mode==Mode::dive || k.j->mode==Mode::pull || k.j->mode==Mode::extend))
         score=-1e29f;
     const Prefer prefer=k.prefer;
-    // On an air sweep an enemy one of the stores already holds a lock on goes before every other (feedback #132), whatever
-    // the distances: the bonus outweighs any cost below, so the pruning by score still holds.
-    if(k.sweepArms)
-        for(int i=0;i<k.sweepArms->storeCount;++i)
-            if(k.sweepArms->sweepLock[i]==object && distance<=k.sweepArms->stores[i].lockRange){score-=kSweepLocked;break;}
+    // #132: a held lock still earns its pursuit preference, but cannot
+    // outrank a second lock inside Fire's strict distance limits. Check
+    // all matching stores: a longer-range one can cover the shorter's edge.
+    bool inRangeLock=false;
+    if(k.sweepArms) {
+        bool tracking=false;
+        for(int i=0;i<k.sweepArms->storeCount;++i) {
+            if(k.sweepArms->sweepLock[i]!=object)continue;
+            const float reach=k.sweepArms->stores[i].lockRange;
+            if(distance<=reach)tracking=true;
+            if(InMissileWindow(KindOf(*k.j),reach,distance)){inRangeLock=true;break;}
+        }
+        if(tracking)score-=kSweepLocked;
+        if(k.inRangeLock && !inRangeLock)return;
+    }
+    const bool comparable=k.best && k.inRangeLock==inRangeLock;
     // Claims, role mismatch and a previous strike can only add cost.
     // Prune before a terrain ray or a scan of the flight's claim list.
-    if(k.best && score>=k.score)return;
+    if(comparable && score>=k.score)return;
     const bool flyer=Flies(object,p,k.ms);
     if(sweep && !sortie::SweepTakes(run.mark,p,flyer))return;
     const bool mismatch=prefer!=Prefer::any && flyer!=(prefer==Prefer::air);
     // A gunless jet cannot hit the other class. For the rest its penalty
     // alone can rule out a point. Winners still add all terms in the original
     // floating-point order (previous strike, claims, mismatch).
-    if(mismatch && ((k.j->gunless && run.pass==SortiePass::none) || (k.best && score+kOtherRoleCost>=k.score)))return;
+    if(mismatch && ((k.j->gunless && run.pass==SortiePass::none) || (comparable && score+kOtherRoleCost>=k.score)))return;
     if(run.struckCount && SortieStruck(*k.j,object))score+=4000.0f;
     // One a flight-mate is on counts farther (flight_spread.h): each its own while there are others to go round.
     const int mates=k.claims.Count(object);
@@ -235,8 +254,9 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     if(mismatch)score+=kOtherRoleCost;
     // Only a candidate which can win needs a native damage-window
     // query. A fortress can contribute hundreds of lock points.
-    if(k.best && score>=k.score)return;
+    if(comparable && score>=k.score)return;
     if(HoldFire(k.j->Vehicle(),object))return;
+    k.inRangeLock=inRangeLock;
     k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;
 }
 
@@ -824,7 +844,6 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         }
         const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
         const float tdist=Len(to),off=tdist>1.0f ? std::acos(Clamp(Dot(to,nose)/tdist,-1.0f,1.0f)) : 0.0f;
-        const float missileReach=MissileReach(k,a);
         const float cone=t.flyer && a.pick>=0 ? kAirCone : kMissileCone;
         if(!missileOk || off>cone)t.lockAt=0;
         else if(!t.lockAt)t.lockAt=ms;
@@ -833,8 +852,8 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         const bool sweepLocked=j.sortie.pass==SortiePass::airSweep && !j.sortie.done && a.pick>=0 &&
                                t.target && a.sweepLock[a.pick]==t.target;
         const bool held=sweepLocked || (t.lockAt && ms-t.lockAt>=SortieLockMs(j,kLockMs));
-        missile=missileOk && a.missiles>0 && a.locked>0 && held && tdist>kMissileMin &&
-                tdist<missileReach && ms-t.missileAt>SortieMissileGapMs(j,kMissileMs) && !FriendInLine(pos,t.aim,v);
+        missile=missileOk && a.missiles>0 && a.locked>0 && held && InMissileWindow(k,a.missileRange,tdist) &&
+                ms-t.missileAt>SortieMissileGapMs(j,kMissileMs) && !FriendInLine(pos,t.aim,v);
         if(missile && a.pick>=0)
             missile=!HoldFire(v,t.target,pos,At<float>(a.stores[a.pick].weapon,kWeaponSpeed)*60.0f,
                               At<float>(a.stores[a.pick].weapon,kWeaponGravity)*kGravity);
