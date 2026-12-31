@@ -217,12 +217,25 @@ def in_team_field(rel: str, text: str, at: int) -> bool:
     return start >= 0 and start < at < text.find('\n}\n', start)
 
 
+def raw_team_writes(text: str) -> list[tuple[int, str]]:
+    """The Put<T>(object, offset, value) calls in srcscan.code(text) whose object or offset is kTeam: (where, the call).
+    kTeam in the value is another object's team read."""
+    code, mask, found = srcscan.code(text), srcscan.masked(text), []
+    for m in re.finditer(r'\bPut\s*<[^>;]*>\s*\(', mask):
+        depth, end = 1, m.end()
+        while depth and end < len(mask):
+            depth += {'(': 1, ')': -1}.get(mask[end], 0)
+            end += 1
+        if any(re.search(r'\bkTeam\b', mask[a:b]) for a, b in srcscan._split(mask, m.end(), end - 1)[:2]):
+            found.append((m.start(), code[m.start():end]))
+    return found
+
+
 @test
 def team_changes_go_through_set_team() -> None:
     """No plugin writes an object's team (+0x314, kTeam) itself: the game's team manager finds the object's set by
     it, and a raw write leaves the object in its old team's set after it is freed (the crash at the next
     mission's start, seats.h SetObjectTeam). Every change goes through SetObjectTeam (the game's SetTeam)."""
-    raw = re.compile(r'Put\s*<[^>]*>\s*\([^;]*\bkTeam\s*[,)]')
     found = []
     for top in ('src', 'autoturret', 'common'):
         for folder, _, files in os.walk(os.path.join(ROOT, top)):
@@ -230,12 +243,16 @@ def team_changes_go_through_set_team() -> None:
                 if name.endswith(('.cpp', '.h', '.inc')):
                     rel = os.path.relpath(os.path.join(folder, name), ROOT).replace(os.sep, '/')
                     text = src(rel)
-                    found += [f'{rel}: {m.group(0)}' for m in raw.finditer(text) if not in_team_field(rel, text, m.start())]
+                    if 'kTeam' in text:
+                        found += [f'{rel}: {call}' for at, call in raw_team_writes(text)
+                                  if not in_team_field(rel, srcscan.code(text), at)]
     assert not found, 'raw team writes (use SetObjectTeam):\n' + '\n'.join(found)
     for write in ('Put<std::int32_t>(v,kTeam,own);',
                   'Put<int>(const_cast<void*>(ref.obj),edf::kTeam,team);',
                   'Put<int>(object+kTeam,0,team);'):
-        assert raw.search(write), f'the pattern no longer sees a raw write: {write}'
+        assert raw_team_writes(write), f'the pattern no longer sees a raw write: {write}'
+    # a damage record's team, read off the one who hits (src/melee_damage.h)
+    assert not raw_team_writes('Put<std::int32_t>(gdi,0x24,At<std::int32_t>(owner,kTeam));')
 
 
 @test
@@ -7320,7 +7337,10 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp', 'close_combat.cpp']), f'a new key reader: make it give way to the map ({readers})'
+    fist = srcscan.function(src('src/close_combat.cpp'), 'Key')
+    assert re.match(r'\{\s*if\(MapHoldsKeys\(\)\)return false;', fist) and src('src/close_combat.cpp').count('edf::AsyncKey(') == fist.count('edf::AsyncKey(') == 1, \
+        "the walkers' melee key gives way to the map"
     vent = srcscan.function(src('src/wind_runtime.cpp'), 'HearOne')
     assert srcscan.has(vent, 'const int key=wind::CanopyKey(Cfg().windCanopyKey,armed,offline,pilot,cockpit);')
     assert srcscan.has(vent, 'm.canopy.Update(i==0 && VentPressed(key),[]() noexcept {return !MapHoldsKeys() && !GamePaused();})')
@@ -7905,8 +7925,10 @@ def npc_ai_asks_less() -> None:
     assert srcscan.has(navh, 'bool GroundNavigateDeferred(const npc::navigation::State& state) noexcept;')
     prompt = body(crew, 'void __fastcall PromptHook(void* functor,void* object) {')
     assert 'const auto vtable=At<const void*>(object,0);' in prompt and 'ClassOfVtable(vtable)<0' in prompt
-    assert 'ClassOf(object)' not in prompt and prompt.count('IsJet(object)') == 2 and         prompt.count('body506 && IsJet(object)') == 1 and prompt.count('body506 && ((IsJet(object)') == 1,         'the ride prompt: IsJet asked of a 506 alone'
-    assert prompt.count('IsSub(object)') == 1 and '|| IsSub(object))))return;' in prompt, 'the ride prompt: IsSub asked of a 506 alone'
+    assert 'ClassOf(object)' not in prompt and prompt.count('IsJet(object)') == 1 and \
+        'const bool jet=body506 && IsJet(object);' in prompt and 'const bool allowed=jet && PlayerJetBoardable(object);' in prompt, 'the ride prompt: IsJet asked of a 506 alone'
+    assert prompt.count('IsSub(object)') == 1 and \
+        'if(ClassOfVtable(vtable)<0 || (jet && !allowed) || (body506 && IsSub(object)))return;' in prompt, 'the ride prompt: IsSub asked of a 506 alone'
     assert srcscan.has(memh, 'void PrefetchReadableSpans(const ReadSpan* spans,int n) noexcept;')
     assert srcscan.has(mem, 'void PrefetchReadableSpans(const ReadSpan* spans,int n) noexcept {') and 'class PrefetchBatch' in mem
     for test in ('npc_core_check', 'common_host_check'):
