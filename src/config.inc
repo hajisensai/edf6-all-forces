@@ -125,6 +125,7 @@
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
     bool overloadNoCatchUp=true;    // avoid the 3-tick catch-up spiral under sustained simulation overload: clamp to 1 step/frame while overloaded, keep normal catch-up for isolated spikes (frame_rate_logic.h OverloadPace); live
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
+    bool simLod=true;               // Update distant idle unit poses and wheel contacts every two or three steps.
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
@@ -858,6 +859,7 @@
     n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
     n.overloadNoCatchUp=ReadBool(L"OverloadNoCatchUp",n.overloadNoCatchUp);
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
+    n.simLod=ReadBool(L"SimLod",n.simLod);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));

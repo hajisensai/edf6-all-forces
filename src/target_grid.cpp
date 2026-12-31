@@ -51,6 +51,8 @@ target_grid::Index index;
 target_grid::Members members;
 TeamSetListener teamListener{};
 bool gridInstalled=false;
+ObjectUpdateFilter updateFilter=nullptr;
+bool updatesHooked=false;
 std::vector<const void*> pendingUpdates;
 // In the mixed range battle there were about three picks per step. Building all teams
 // costs more than those few native walks. Start a grid immediately after a busy step,
@@ -256,7 +258,7 @@ std::uintptr_t __fastcall UpdateObject(void* o,void* arg,UpdateFn update) {
         sample=(randomState>>28)==0;
         if(sample)QueryPerformanceCounter(&start);
     }
-    { const Depth depth;r=update(o,arg); }
+    { const Depth depth;r=updateFilter ? updateFilter(o,arg,update) : update(o,arg); }
     if(sample){QueryPerformanceCounter(&finish);SampleUpdate(update,finish.QuadPart-start.QuadPart);}
     if(index.MayMoveCell(o)) {
         if(pendingUpdates.size()<8192) {
@@ -309,6 +311,12 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }
 }  // namespace
 
+bool SetObjectUpdateFilter(ObjectUpdateFilter filter) noexcept {
+    if(!updatesHooked)return false;
+    updateFilter=filter;
+    return true;
+}
+
 bool TargetGridInstalled() noexcept { return gridInstalled; }
 void SetTeamSetListener(const TeamSetListener& listener) noexcept { teamListener=listener; }
 
@@ -347,7 +355,7 @@ bool InstallTargetGrid() noexcept {
         Log("TARGETGRID soldier search call not redirected: its walk stays stock");search=false;
     }
     gridInstalled=ok;
-    if(ok){Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
+    if(ok){updatesHooked=true;Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
     const bool undone=Undo(done,n);
     Log("TARGETGRID hooks not all in (%u): off%s",n,undone ? "" : ", NOT all put back");
     return false;

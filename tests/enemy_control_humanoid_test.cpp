@@ -6,6 +6,11 @@
 #include "../src/memory.h"
 namespace crew { unsigned char* image=nullptr; }
 #include "../src/enemy_control_humanoid.cpp"
+namespace crew::simlod {
+unsigned notifications=0;
+const void* shooter=nullptr;
+void NoteFire(const void* owner) noexcept {++notifications;shooter=owner;}
+}
 namespace {
 int checks=0,failed=0;unsigned fired[5]{};bool failInput=false,foreignCall=false,busyWeapon=false,clearLeaseDuringInput=false;
 alignas(16) unsigned char body[0x2000]{},other[0x2000]{},weak[32]{},weapons[5][0x1800]{},controls[5][32]{},rows[5][16]{};
@@ -78,8 +83,14 @@ int main() {
     Check(fired[0]==0 && fired[1]==0 && fired[2]==1 && fired[3]==0 && fired[4]==1,"only the chosen third gun fires; native passive shield path remains untouched");
     Check(At<const void*>(body,0x1120)==rows && At<std::size_t>(body,0x1130)==5,"selection never edits the equipment vector or its native network indices");
     Call(0);Check(fired[0]==1,"outside the controlled input call every native weapon dispatch is unchanged");
+    Check(simlod::notifications==2 && simlod::shooter==body,"controlled and autonomous fire notify the owner");
+    weaponHooks[1].next=+[](void*){return false;};
+    Call(1);
+    Check(simlod::notifications==2,"failed native fire does not renew combat protection");
+    weaponHooks[1].next=fake[1];
     foreignCall=true;RunHumanoidInput(lease,input,nullptr,nullptr,0);foreignCall=false;
     Check(fired[0]==2 && fired[2]==1,"another body's weapon is never filtered by this player's scoped selection");
+    Check(simlod::notifications==3 && simlod::shooter==other,"foreign weapon reports its own owner");
     RunHumanoidInput(lease,input,nullptr,nullptr,~0ULL);
     Check(fired[0]==3 && fired[1]==1 && fired[2]==2 && fired[3]==1,"generic salvo retains all four native fire calls");
     Put<LONG>(controls[1],8,0);Check(HumanoidWeaponCount(lease)==3 && HumanoidWeaponIndex(lease,1,&index) && index==2,"broken arm is skipped without renumbering another gun's native slot");

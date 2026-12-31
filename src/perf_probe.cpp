@@ -29,6 +29,7 @@
 #include "edf/step_prefetch.h"
 #include "net_counters.h"
 #include "object_update_mt.h"
+#include "sim_lod.h"
 #include "scene_pool.h"
 #include "havok_mt.h"
 #include "team_wake.h"
@@ -1852,6 +1853,7 @@ void Report(unsigned frames) noexcept {
     ReportWorldTasks(tickMs);
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);
+    simlod::Report(frames);
     ReportScenePool(frames);
     ReportTeamWake(frames);
     ReportBulletBlocks(frames);

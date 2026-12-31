@@ -22,6 +22,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "sim_lod.h"
 #include "unit_stats_logic.h"
 #include "objref.h"
 #include "mech_worm.h"
@@ -542,6 +543,7 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
                 closecombat::fists.Hit(a.attacker,obj);
             closecombat::runes.Hit(a.attacker,obj);
         }
+        if(!b.dead && change>0.0f)simlod::NoteDamage(a.attacker,obj);
         NoteWasted(obj,a,b);
         if(Cfg().enabled)NoteTactical(obj,a,b);
     }
@@ -550,6 +552,8 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
     unsigned char* const round=spawnNext(mgr,matrix,factory,param);
+    if(round && Cfg().perfProbe && Readable(round,kRoundOwnerCtrl+8))
+        simlod::NoteRound(At<const void*>(round,kRoundOwner),At<const void*>(round,kRoundOwnerCtrl));
     if(round && worm::Active())worm::Shot(round);
     const bool ammoOn=AmmoBallisticsActive();
     if(round && param && (On() || Cfg().unitStats || VehiclerLogisticsWanted() || ammoOn)) {

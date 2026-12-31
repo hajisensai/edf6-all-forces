@@ -1,4 +1,5 @@
 #include "enemy_control_humanoid.h"
+#include "sim_lod.h"
 #include "enemy_control_types.h"
 #include "edf_layout.h"
 #include "bay_rounds.h"
@@ -78,7 +79,11 @@ bool Allowed(const void* weapon) noexcept {
 }
 bool Dispatch(void* weapon,unsigned index) noexcept {
     const auto next=weaponHooks[index].next;
-    return next && Allowed(weapon) ? next(weapon) : false;
+    if(!next || !Allowed(weapon))return false;
+    const auto* owner=At<const void*>(weapon,kWeaponOwner);
+    if(!next(weapon))return false;
+    simlod::NoteFire(owner);
+    return true;
 }
 bool __fastcall BasicFire(void* self) { return Dispatch(self,0); }
 bool __fastcall HeavyFire(void* self) { return Dispatch(self,1); }

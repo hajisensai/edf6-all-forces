@@ -718,7 +718,7 @@ inline bool Unchanged(const Stock& s,const Action& a,BodyStats& stats) noexcept 
 // re-reading the owner for unlock. The only fused native getters are
 // the verified pure ones in Unchanged. No temporary heap allocation.
 using NodeWrite=void(*)(void*,void*,const void*);
-inline void Immediate(const Stock& s,unsigned char* c,NodeWrite setNode,BodyStats& stats) noexcept {
+inline void Immediate(const Stock& s,unsigned char* c,NodeWrite setNode,BodyStats& stats,float dt) noexcept {
     s.lock(At<void*>(At<const void*>(c,kCOwner),0x58));
     auto* const parts=At<unsigned char*>(c,kCParts);
     const auto count=At<std::uint64_t>(c,kCPartCount);
@@ -737,7 +737,7 @@ inline void Immediate(const Stock& s,unsigned char* c,NodeWrite setNode,BodyStat
             s.matrixToTransform(a.m,m);
             a.part=p;
             a.target=At<void*>(p,kPartBody);
-            if(!Unchanged<true>(s,a,stats))s.bodySetTransform(At<void*>(p,kPartBody),a.m,s.stepDt);
+            if(!Unchanged<true>(s,a,stats))s.bodySetTransform(At<void*>(p,kPartBody),a.m,dt);
         } else setNode(c+kCCompound,At<void*>(p,kPartNode),m);
     }
     s.compoundUpdate(c+kCCompound);
@@ -849,7 +849,7 @@ inline bool UpdateDetachedStaticBody(const Stock& s,unsigned char* world18,unsig
 // `skipCommitted`: true when the parallel detached-body pass already wrote committed actions/nodes.
 template<bool SkipCommitted=false>
 inline void Commit(const Stock& s,unsigned char* c,const Result& r,BodyStats& stats,
-                   bool allActionsDone=false,bool allNodesDone=false) noexcept {
+                   bool allActionsDone,bool allNodesDone,float dt) noexcept {
     const bool prepared=r.rotationCsr && r.rotationCsr==RotationControls(s);
     bool skipLock=false,skipActions=false,skipNodes=false;
     if constexpr(SkipCommitted) {
@@ -869,10 +869,10 @@ inline void Commit(const Stock& s,unsigned char* c,const Result& r,BodyStats& st
                 if(prepared) {
                     // MoveTo still handles both the active-body velocity
                     // path and the detached-body world transform in order.
-                    s.bodyMove(a.target,a.m+12,a.rotation,s.stepDt);
+                    s.bodyMove(a.target,a.m+12,a.rotation,dt);
                     ++stats.prepared;
                 } else {
-                    s.bodySetTransform(a.target,a.m,s.stepDt);
+                    s.bodySetTransform(a.target,a.m,dt);
                     ++stats.native;
                 }
             } else {
@@ -1038,6 +1038,7 @@ struct PendingSet {
 
 // ---- 引擎 ----
 struct Stats {
+    unsigned spanDirect=0;
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
     unsigned batteries=0,attachments=0,preparedNodes=0,parallelFlushes=0;
     std::atomic<unsigned> parallelNodes{0};
@@ -1053,7 +1054,7 @@ struct Stats {
     long long commitTicks=0,waitTicks=0;
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
-        registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
+        spanDirect=registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
         batteries=attachments=preparedNodes=parallelFlushes=0;parallelNodes.store(0,std::memory_order_relaxed);
         bodies={};syncBodies={};
         vehicleCalls=fortressCalls=0;
@@ -1162,11 +1163,12 @@ struct PoseCommitAudit {
 };
 
 struct Engine {
+    unsigned span=1;
     static constexpr unsigned kMaxTasks=2048,kMaxThreads=8,kCommitChunk=16,kParallelMinNodes=1024,kParallelMinTasks=64;
     static constexpr std::size_t kArenaBytes=std::size_t{24}<<20,kShadowArenaBytes=std::size_t{2}<<20;
     struct alignas(64) Task {
         unsigned char* c;
-        unsigned mxcsr;
+        unsigned mxcsr,span;
         std::atomic<unsigned> done;
 #ifdef OBJMT_TEST
         DWORD ranOn;
@@ -1670,25 +1672,37 @@ struct Engine {
         Flush(Reason::kWindowEnd);
         open=false;
         active.store(false,std::memory_order_release);
+        span=1;
     }
     bool OnGameThread() const noexcept {return GetCurrentThreadId()==gameThread;}
     bool IsPending(const void* c) const noexcept {return pending && pendingSet->Contains(c);}
 
+    void Direct(unsigned char* c,unsigned steps) noexcept {
+        if(steps<=1 || At<std::uint64_t>(c,kCPartCount)>kMaxParts){stock.bonesToProxies(c);return;}
+        ++stats.spanDirect;
+        Immediate(stock,c,stock.setNodeMatrix,stats.bodies,stock.stepDt*static_cast<float>(steps));
+    }
+
     void Register(unsigned char* c,bool capture=false) noexcept {
-        if(!open || inFlush || !OnGameThread()){++stats.inlineCalls;stock.bonesToProxies(c);return;}
+        if(!open || inFlush || !OnGameThread()){
+            ++stats.inlineCalls;
+            if(OnGameThread())Direct(c,span);
+            else stock.bonesToProxies(c);
+            return;
+        }
         if(audit.enabled)audit.Boundary(stats);
         if(pending>=kMaxTasks || arena.used.load(std::memory_order_relaxed)>kArenaBytes/4*3) {
             Flush(Reason::kCapacity);
-            if(!open){++stats.inlineCalls;stock.bonesToProxies(c);return;}
+            if(!open){++stats.inlineCalls;Direct(c,span);return;}
         }
         if(!pendingSet->Insert(c)) {
             Flush(Reason::kDuplicate);
-            if(!open){++stats.inlineCalls;stock.bonesToProxies(c);return;}
+            if(!open){++stats.inlineCalls;Direct(c,span);return;}
             pendingSet->Insert(c);
         }
         const unsigned index=pending;
         Task& t=tasks[index];
-        t.c=c;t.mxcsr=_mm_getcsr();t.done.store(0,std::memory_order_relaxed);t.r.status=kRunning;t.shadow=nullptr;
+        t.c=c;t.span=span;t.mxcsr=_mm_getcsr();t.done.store(0,std::memory_order_relaxed);t.r.status=kRunning;t.shadow=nullptr;
         t.captured=capture;t.shadowFailed=false;t.claimed=false;t.tailDone=false;
         if(capture) {
             const auto status=Freeze(t);
@@ -1700,7 +1714,7 @@ struct Engine {
                 ++stats.captureFallback;
                 if(status==kFault){++stats.faults;disabled=true;open=false;}
                 else ++stats.overflows;
-                stock.bonesToProxies(c);
+                Direct(c,span);
                 return;
             }
             ++stats.captures;
@@ -1834,7 +1848,7 @@ struct Engine {
         if(t.r.status!=kOk) {
             ++stats.handedBack;
             if(t.r.status==kFault){++stats.faults;disabled=true;open=false;}else ++stats.overflows;
-            stock.bonesToProxies(t.c);   // 交回原版现算（经 0x6ED82D 的闸门：inFlush，直接放行）
+            Direct(t.c,t.span);   // 交回原版现算（经 0x6ED82D 的闸门：inFlush，直接放行）
             return;
         }
         if(t.shadowFailed || (!shadowChecked && t.shadow && !CheckShadow(t))) {
@@ -1842,13 +1856,14 @@ struct Engine {
             // untrusted worker output. Drain this slot in native order.
             ++stats.handedBack;
             disabled=true;open=false;
-            stock.bonesToProxies(t.c);
+            Direct(t.c,t.span);
             return;
         }
         stats.preparedNodes+=t.r.nodeCount;
         if(t.tailDone){++stats.committed;return;}
-        if(parallelDone)Commit<true>(stock,t.c,t.r,stats.bodies,t.allActionsDone,t.allNodesDone);
-        else Commit<false>(stock,t.c,t.r,stats.bodies);
+        const float dt=stock.stepDt*static_cast<float>(t.span);
+        if(parallelDone)Commit<true>(stock,t.c,t.r,stats.bodies,t.allActionsDone,t.allNodesDone,dt);
+        else Commit<false>(stock,t.c,t.r,stats.bodies,false,false,dt);
         ++stats.committed;
     }
     bool NativeParts(const Result& result) const noexcept {

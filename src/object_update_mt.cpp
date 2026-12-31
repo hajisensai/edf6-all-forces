@@ -25,6 +25,7 @@ using namespace objmt;
 
 Engine engine;
 bool installed=false;
+ObjectPoseSites poseSites{};
 const unsigned char* installedPoseGate=nullptr;
 const unsigned char* installedQueryGates[objmt::kQueryCount]{};
 // 过滤层表（[[image+0x20B2970]+8]+0x24，32 个 uint32）：每次开窗读一份；读不到时任何查询都 flush。
@@ -125,7 +126,7 @@ void SyncContainer(unsigned char* c) noexcept {
     const auto setter=reinterpret_cast<NodeWrite>(site+5+edf::At<std::int32_t>(site,1));
     if constexpr(Vehicle)++engine.stats.vehicleCalls;
     else ++engine.stats.fortressCalls;
-    Immediate(engine.stock,c,setter,engine.stats.syncBodies);
+    Immediate(engine.stock,c,setter,engine.stats.syncBodies,engine.stock.stepDt);
 }
 // The normal sync path has no pose observation branch.
 template<bool Vehicle>
@@ -307,6 +308,7 @@ bool InstallObjectUpdateMultithread() noexcept {
     };
     const bool humanoid=models && capture(kRegisterHumanoid);
     const bool piece=humanoid && capture(kRegisterPiece);
+    poseSites=ObjectPoseSites::From(human,humanoid,piece);
     const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
     const bool basicAnim=Original(kBasicAnimPath) && capture(kRegisterBasicAnim);
     const bool ufo507=Original(kUfo507Path) && capture(kRegisterUfo507);
@@ -344,6 +346,9 @@ bool InstallObjectUpdateMultithread() noexcept {
 }
 
 bool ObjectUpdateWorkersReady() noexcept { return installed && !engine.disabled; }
+ObjectPoseSites ReadyObjectPoseSites() noexcept {
+    return ObjectUpdateWorkersReady()?poseSites:ObjectPoseSites{};
+}
 bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept {
     const auto* site=image+objmt::kPoseGate;
     if(!ObjectUpdateWorkersReady() || !installedPoseGate || !edf::Readable(site,sizeof original) ||
@@ -374,6 +379,10 @@ bool ObjectQueryWindowIdle() noexcept {
     return !installed || (!engine.pending && !engine.inFlush && !engine.open);
 }
 
+void SetObjectUpdateSpan(unsigned steps) noexcept {
+    engine.span=steps>=1 && steps<=3?steps:1;
+}
+
 void FlushObjectUpdates() noexcept {
     if(installed && engine.pending && engine.OnGameThread())Flush(Reason::kPlugin);
 }
@@ -400,9 +409,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
             static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
     if((Cfg().perfCombat || Cfg().perfProbe) && s.registered)
-        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u watched=%u",
+        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u watched=%u spanDirect=%u",
             s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct,
-            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame,s.watched);
+            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame,s.watched,s.spanDirect);
     if((Cfg().perfCombat || Cfg().perfProbe) && (s.vehicleCalls || s.fortressCalls))
         Log("PERF SYNCPOSE vehicles=%u fortresses=%u stockReads=%u",s.vehicleCalls,s.fortressCalls,s.syncBodies.direct);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {

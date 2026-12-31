@@ -12,6 +12,8 @@ const Config& Cfg() noexcept { return config; }
 void Log(const char*,...) noexcept {}
 ULONGLONG GameMs() noexcept { return 1000; }
 bool CameraRay(float*,float*) noexcept { return false; }
+const void* ride=nullptr;
+bool KnownVehicle(const void* o) noexcept {return ride==o;}
 // Score's per-weapon facts (FactsOf): the frame and the store answer are the test's, the lookups counted.
 ULONGLONG frameNow=1;
 ULONGLONG GameFrame() noexcept { return frameNow; }
@@ -32,6 +34,11 @@ constexpr std::size_t kRemoteEntry=0xC88,kRemoteCtrl=0xC90,kRemoteProgress=0xC98
 const unsigned char cancelHead[]={0x40,0x53,0x48,0x81,0xEC,0x40,0x06,0x00,0x00,0x48,0x8B,0x05,0xF8,0x9E,0x95,0x01};
 alignas(16) unsigned char weapon[0xD00]{},remote[0xD00]{},listHead[0x28]{},lockNode[0x28]{},target[0x60]{},locked[0x60]{},ctrl[0x10]{};
 int checks=0,cancelCalls=0,dropCalls=0,clearCalls=0;
+ObjRef collected[8]{};
+unsigned collectedCount=0;
+void Collect(const void* o,const void* c) noexcept {
+    if(collectedCount<8)collected[collectedCount++]={o,c};
+}
 
 struct ShotSeen { unsigned index; std::int32_t cursor,burstLeft; };
 ShotSeen shots[300];
@@ -109,6 +116,38 @@ int main() {
     Put<const void*>(lockNode,kNodeEntry,locked);Put<const void*>(lockNode,kNodeCtrl,ctrl);
     Put<std::int32_t>(ctrl,8,1);
     Put<const void*>(weapon,kLocking,target);Put<const void*>(weapon,kLockingCtrl,ctrl);
+    {
+        alignas(16) unsigned char human[0x2000]{},vehicle[0x700]{},seat[kSeatStride]{},holder[32]{},mounted[0xD00]{};
+        unsigned char second[0x28]{},entries[4][0x30]{},objects[4][0x40]{},blocks[5][16]{};
+        for(auto& block:blocks)Put<int>(block,8,1);
+        for(unsigned i=0;i<4;++i){
+            Put<void*>(objects[i],kSelfCtrl,blocks[i]);
+            Put<void*>(entries[i],kEntryObject,objects[i]);
+        }
+        unsigned char* equipment[]={nullptr,weapon};
+        Put<void*>(human,0x1950,equipment);Put<std::uint64_t>(human,0x1960,2);
+        Put<void*>(weapon,kLocking,entries[2]);
+        Put<void*>(weapon,kLockList,listHead);Put<std::uint64_t>(weapon,kLockCount,2);
+        Put<void*>(lockNode,kNodeEntry,entries[0]);Put<void*>(lockNode,0,second);
+        Put<void*>(second,kNodeEntry,entries[1]);Put<void*>(second,kNodeCtrl,ctrl);Put<void*>(second,0,listHead);
+        ride=vehicle;
+        Put<void*>(human,kHumanVehicleCtrl-8,vehicle);Put<void*>(human,kHumanVehicleCtrl,blocks[4]);
+        Put<void*>(vehicle,kSelfCtrl,blocks[4]);Put<void*>(vehicle,kSeats,seat);Put<std::uint64_t>(vehicle,kSeatCount,1);
+        unsigned char* holders[]={holder};
+        Put<void*>(seat,kSeatWeapons,holders);Put<std::uint64_t>(seat,kSeatWeaponCount,1);
+        Put<void*>(holder,kHolderWeapon,mounted);
+        Put<void*>(mounted,kLocking,entries[3]);Put<void*>(mounted,kLockingCtrl,ctrl);
+        Check(!VisitPlayerLocks(human,&Collect,1) && !collectedCount,"a short scan cannot silently discard later locks");
+        Check(VisitPlayerLocks(human,&Collect,8),"all lock lists fit");
+        Check(collectedCount==4,"all completed, pending and mounted locks");
+        for(unsigned i=0;i<4;++i)Check(collected[i].Is(objects[i]),"target identity includes object control");
+        Put<int>(blocks[1],8,0);Put<int>(blocks[4],8,0);
+        collectedCount=0;Check(VisitPlayerLocks(human,&Collect,8),"expired identities do not block a scan");
+        Check(collectedCount==2 && collected[0].Is(objects[0]) && collected[1].Is(objects[2]),"expired object and ride ignored");
+        ride=nullptr;
+        Put<void*>(weapon,kLocking,target);Put<std::uint64_t>(weapon,kLockCount,1);
+        Put<void*>(lockNode,kNodeEntry,locked);Put<void*>(lockNode,0,listHead);
+    }
     Put<float>(weapon,kLockProgress,12.0f);Put<std::uint32_t>(weapon,kLockFailed,7);
     Put<float>(weapon,kSoundTimer,19.0f);
     Put<const void*>(remote,kRemoteEntry,target);Put<const void*>(remote,kRemoteCtrl,ctrl);

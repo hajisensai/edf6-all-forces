@@ -420,6 +420,92 @@ void ForwardNode(void* compound,void* node,const void* matrix) {
     reinterpret_cast<NodeWrite>(image+kSetNodeMatrix)(compound,node,matrix);
 }
 
+void SpanWrites(World& w) {
+    const auto stock=ResolveStock(image);
+    for(unsigned n:{2u,3u,0u}){
+        const auto steps=[n](unsigned i){return n?n:1+i%3;};
+        const auto reference=WithNativeReader(w);
+        BodyStats stats{};
+        calls.clear();
+        unsigned index=0;
+        for(auto* c:reference.containers){
+            auto route=stock;
+            route.stepDt*=static_cast<float>(steps(index++));
+            Immediate(route,c,route.setNodeMatrix,stats,route.stepDt);
+        }
+        CHECK(velocityCalls>0,"span reference must exercise velocity writes");
+        const auto ref=Take(w);
+        for(bool capture:{false,true})for(unsigned workers:{0u,8u}){
+            Engine e;
+            CHECK(e.Init(image,workers),"span init");
+            const auto l=WithNativeReader(w);
+            calls.clear();
+            e.Open();
+            index=0;
+            for(auto* c:l.containers){
+                e.span=steps(index++);
+                e.Register(c,capture);
+            }
+            e.Close();
+            CHECK(Same(ref,Take(w),"proxy velocity"),
+                  "span %s workers=%u capture=%d",n==0?"mixed":n==2?"2":"3",workers,capture);
+            CHECK(e.span==1 && e.stats.committed==index && !e.stats.spanDirect && !e.stats.handedBack,
+                  "span close and commit");
+            e.Shutdown();
+        }
+    }
+    enum class Route { duplicate,capacity,outside,foreign,freeze };
+    for(auto path:{Route::duplicate,Route::capacity,Route::outside,Route::foreign,Route::freeze}){
+        const bool drain=path==Route::duplicate || path==Route::capacity;
+        const auto reference=WithNativeReader(w);
+        BodyStats stats{};
+        calls.clear();
+        if(path==Route::foreign)stock.bonesToProxies(reference.containers[0]);
+        else{
+            Immediate(stock,reference.containers[0],stock.setNodeMatrix,stats,stock.stepDt*3.f);
+            if(drain)Immediate(stock,reference.containers[path==Route::capacity?1:0],stock.setNodeMatrix,stats,stock.stepDt*3.f);
+        }
+        const auto ref=Take(w);
+        const auto l=WithNativeReader(w);
+        Engine e;
+        CHECK(e.Init(image,0),"direct init");
+        calls.clear();
+        e.Open();
+        if(path==Route::outside)e.Close();
+        e.span=3;
+        if(drain){
+            // Force hand-back while Register drains the previous batch.
+            e.Register(l.containers[0]);
+            unsigned claimed=0;
+            CHECK(e.TryClaim(claimed) && claimed==0,"span drain claim");
+            e.Run(claimed);
+            e.tasks[0].shadowFailed=true;
+            if(path==Route::capacity)e.arena.used.store(Engine::kArenaBytes);
+            e.Register(l.containers[path==Route::capacity?1:0]);
+            const auto why=path==Route::capacity?Reason::kCapacity:Reason::kDuplicate;
+            CHECK(e.stats.flushes[static_cast<unsigned>(why)]==1 && e.stats.handedBack==1,"span drain");
+        }else if(path==Route::foreign){
+            struct Context {Engine* e;unsigned char* c;} ctx{&e,l.containers[0]};
+            HANDLE thread=CreateThread(nullptr,0,[](void* p)->DWORD{
+                auto& x=*static_cast<Context*>(p);
+                x.e->Register(x.c);
+                return 0;
+            },&ctx,0,nullptr);
+            WaitForSingleObject(thread,INFINITE);
+            CloseHandle(thread);
+        }else if(path==Route::freeze){
+            e.arena.size=0;
+            e.Register(l.containers[0],true);
+            CHECK(e.stats.captureFallback==1,"freeze fallback");
+        }else e.Register(l.containers[0]);
+        e.Close();
+        CHECK(e.stats.spanDirect==(drain?2u:path==Route::foreign?0u:1u) && e.span==1,
+              "span direct count %u route %u",e.stats.spanDirect,static_cast<unsigned>(path));
+        CHECK(Same(ref,Take(w),"span direct"),"direct route %u",static_cast<unsigned>(path));
+        e.Shutdown();
+    }
+}
+
 void ImmediateBodies(World& w) {
     const auto stock=ResolveStock(image);
     const auto saved=_mm_getcsr();
@@ -433,7 +519,7 @@ void ImmediateBodies(World& w) {
         const auto same=setup();
         calls.clear();nodeCalls=0;
         BodyStats stats{};
-        for(auto* c:same.containers)Immediate(stock,c,&ForwardNode,stats);
+        for(auto* c:same.containers)Immediate(stock,c,&ForwardNode,stats,stock.stepDt);
         CHECK(nodeCalls && Same(ref,Take(w),"synchronous body stream"),"synchronous stream changed at MXCSR %x",controls);
         CHECK(native ? stats.direct!=0 : stats.direct==0,"foreign motion reader not preserved");
     }
@@ -467,7 +553,7 @@ void ImmediateBodies(World& w) {
     const auto ref=Take(w);
     c=prepare();
     BodyStats stats{};
-    calls.clear();Immediate(stock,c,stock.setNodeMatrix,stats);
+    calls.clear();Immediate(stock,c,stock.setNodeMatrix,stats,stock.stepDt);
     CHECK(!nextBind && velocityCalls==2 && Same(ref,Take(w),"write before next bind"),
           "next body must see a binding changed by the preceding callback");
     std::puts("synchronous vehicle/fortress: live bindings, original velocity and node writes, 3 MXCSR controls");
@@ -1191,7 +1277,7 @@ void CommitTiming(World& w) {
     auto run=[&](const Stock& route) {
         BodyStats report{};
         calls.clear();
-        for(unsigned i=0;i<e.pending;++i)Commit(route,e.tasks[i].c,e.tasks[i].r,report);
+        for(unsigned i=0;i<e.pending;++i)Commit(route,e.tasks[i].c,e.tasks[i].r,report,false,false,route.stepDt);
         return report;
     };
     run(wrappers);
@@ -1835,6 +1921,7 @@ int main(int argc,char** argv) {
     Equivalence(w);
     NativeReader(w);
     ImmediateBodies(w);
+    SpanWrites(w);
     SmallPoseWake(w);
     SleepInterleavings(w);
     WatchedPoses(w);

@@ -18,6 +18,8 @@
 //    (IsPlayer), or a vehicle, one of whose seats has it among its holders (seat +0xC8, count +0xD8, the weapon at
 //    holder +0x10) with the player in it (docs/re/lockon-re.md §5).
 #include "lockon.h"
+#include "vhud.h"
+#include "objref.h"
 #include "soldier_factory.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -121,14 +123,17 @@ bool IsSoldier(const unsigned char* o) noexcept {
     return soldier::IsZwVtable(vt);   // classes 4 / 5 (their own vtables, src/soldier_factory.h)
 }
 
-bool SeatHolds(unsigned char* seat,const unsigned char* w) noexcept {
+template<class F> bool AnySeatWeapon(unsigned char* seat,F test) noexcept {
     if(!Readable(seat,kSeatWeaponCount+8))return false;
     const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
     const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
     if(count>16 || !Readable(holders,count*8))return false;
     for(std::uint64_t i=0;i<count;++i)
-        if(Readable(holders[i],kHolderWeapon+8) && At<const unsigned char*>(holders[i],kHolderWeapon)==w)return true;
+        if(Readable(holders[i],kHolderWeapon+8) && test(At<const unsigned char*>(holders[i],kHolderWeapon)))return true;
     return false;
+}
+bool SeatHolds(unsigned char* seat,const unsigned char* w) noexcept {
+    return AnySeatWeapon(seat,[w](const unsigned char* weapon){return weapon==w;});
 }
 
 // The camera's view ray for this frame's picks (CameraRay inverts the view-projection: once a frame, not per candidate).
@@ -351,13 +356,16 @@ int WeaponLock(const unsigned char* w,float* point,float* progress) noexcept {
     return 0;
 }
 
+static const void* CompletedTarget(const unsigned char* node) noexcept {
+    if(!Live(At<const unsigned char*>(node,kNodeCtrl)))return nullptr;
+    const auto entry=At<const unsigned char*>(node,kNodeEntry);
+    return Readable(entry,kEntryObject+8)?At<const void*>(entry,kEntryObject):nullptr;
+}
 const void* WeaponLockObject(const unsigned char* w) noexcept {
     if(!w || !Readable(w+kLockList,0x48))return nullptr;
     const void* got=nullptr;
     EachLock(w,[&](const unsigned char* node) {
-        if(got || !Live(At<const unsigned char*>(node,kNodeCtrl)))return;
-        const auto entry=At<const unsigned char*>(node,kNodeEntry);
-        if(Readable(entry,kEntryObject+8))got=At<const void*>(entry,kEntryObject);
+        if(!got)got=CompletedTarget(node);
     });
     return got;
 }
@@ -367,6 +375,34 @@ const void* WeaponLockingObject(const unsigned char* w) noexcept {
     const auto entry=At<const unsigned char*>(w,kLocking);
     if(entry && Live(At<const unsigned char*>(w,kLockingCtrl)) && Readable(entry,kEntryObject+8))return At<const void*>(entry,kEntryObject);
     return nullptr;
+}
+
+bool VisitPlayerLocks(const unsigned char* human,LockVisitor visit,unsigned limit) noexcept {
+    constexpr std::size_t weapons=0x1950,weaponCount=0x1960;
+    if(!stepobj::Reads(human,weaponCount+8))return false;
+    const auto target=[visit](const void* object){
+        if(!object || !stepobj::Reads(object,kSelfCtrl+8))return;
+        const auto ref=ObjRef::Of(object);
+        if(objref::Exists(ref))visit(object,ref.ctrl);
+    };
+    const auto scan=[&](const unsigned char* w){
+        if(!w || !Readable(w+kLockList,0x20))return false;
+        const auto count=At<std::uint64_t>(w,kLockCount);
+        if(count>limit)return true;
+        if(count)EachLock(w,[&](const unsigned char* node){target(CompletedTarget(node));},limit);
+        if(At<const void*>(w,kLocking))target(WeaponLockingObject(w));
+        return false;
+    };
+    const auto list=At<const unsigned char* const*>(human,weapons);
+    const auto n=At<std::uint64_t>(human,weaponCount);
+    if(n>16 || (n && !Readable(list,n*8)))return false;
+    for(std::uint64_t i=0;i<n;++i)if(scan(list[i]))return false;
+    const auto vehicle=At<unsigned char*>(human,kHumanVehicleCtrl-8);
+    const auto ctrl=At<const void*>(human,kHumanVehicleCtrl);
+    if(!objref::Exists({vehicle,ctrl}) || !KnownVehicle(vehicle))return true;
+    const unsigned seats=SeatCount(vehicle);
+    for(unsigned i=0;i<seats;++i)if(AnySeatWeapon(SeatAt(vehicle,i),scan))return false;
+    return true;
 }
 
 void ClearWeaponLock(unsigned char* w) noexcept {

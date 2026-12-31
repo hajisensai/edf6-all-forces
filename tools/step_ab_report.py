@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path
 
 # ini StepAb's bits in order (src/step_ab_logic.h kKinds) and each item's own switch; None: not on this branch yet
-ITEMS = {'crowdPose': 'CrowdPose', 'enlist': None, 'ball': None, 'distant': None, 'teamWake': 'TeamWakeFast',
+ITEMS = {'crowdPose': 'CrowdPose', 'enlist': None, 'ball': None, 'distant': 'SimLod', 'teamWake': 'TeamWakeFast',
          'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': 'UnitDecideMT',
          'seats': 'UnitDecideMT', 'sound': 'SoundAsync', 'units': 'UnitDecideMT', 'slot5': 'Slot5Work'}
 FRAME_ITEMS = ('sound',)   # work after the steps too, once a frame: judged by the step's saving + the frame's, spread over the steps

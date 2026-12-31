@@ -59,6 +59,7 @@
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
 #include "distant_pose.h"
+#include "sim_lod.h"
 #include "creep_probe.h"
 #include "soldier_factory.h"
 #include "fp_view.h"
@@ -717,6 +718,7 @@ void Restore() noexcept {
 void SceneOver() noexcept {
 #if defined(EDF6VehicleCrew_EXPORTS)
     distant::Reset();
+    simlod::Reset();
 #endif
     if(!on)return;
     if(!posed.empty())RestoreAll();

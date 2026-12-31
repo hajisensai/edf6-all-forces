@@ -42,6 +42,7 @@
 #include "damagestats.h"
 #include "mapcmd.h"
 #include "npcai.h"
+#include "sim_lod.h"
 #include "fleet_escort.h"
 #include "qmark.h"
 #include "playarea.h"
@@ -6052,7 +6053,7 @@ void AimIndependentSecondary(unsigned char* v,unsigned index,NpcShotTarget& curr
         Put<float>(seat,0x2E4,saved[2]);Put<float>(seat,0x2E0,saved[3]);
     }
     Put<float>(seat,0x2E0,secondary);
-    FireIndependentSecondary(v,index,weapon);
+    if(FireIndependentSecondary(v,index,weapon))simlod::NoteFire(v);
 }
 // A seat's crew against `target` (the driver's seat 0 and the gunners' alike): the main gun or store NpcPayloadSelect
 // picks, laid and fired by the native seat aim (AimSelectedGunner); nullptr when none would hurt it (with no target: the
@@ -6072,7 +6073,7 @@ void CrewOwnWeapons(unsigned char* v,unsigned index,NpcShotTarget& current,float
     const void* target=current.object;
     AimIndependentSecondary(v,index,current,distance,primaryAim);
     SeatTurretsTrain(v,index,target);   // a gunner seat's own turret turns to it (seat_turret.h)
-    NpcOwnWeaponsFire(v,index,target,&FriendInLine);
+    if(NpcOwnWeaponsFire(v,index,target,&FriendInLine))simlod::NoteFire(v);
 }
 }  // namespace
 bool GunnerAirTarget(const void* target) noexcept {
@@ -6143,7 +6144,12 @@ void __fastcall DriverPayloadAim(unsigned char* v,int index,const void* target) 
     // null-target call, 0x6617DB) until it is hurt.
     if(ok && index==0 && target && UnitHoldsFire(v))target=nullptr;
     if(!driverPayloadReady || !ok || index!=0 || native!=reinterpret_cast<SeatFireFn>(image+kSeatFire) || !RealPayloadDriver(v)) {
-        native(v,index,target);return;
+        native(v,index,target);
+        if(index==0 && SeatCount(v)){
+            const auto seat=SeatAt(v,0);
+            if(At<float>(seat,0x2E4)>0.f || At<float>(seat,0x2E0)>0.f)simlod::NoteFire(v);
+        }
+        return;
     }
     __try {
         ReleaseDriverPayload(v,true);
@@ -6160,6 +6166,7 @@ void __fastcall DriverPayloadAim(unsigned char* v,int index,const void* target) 
         }
         if(target)CrewOwnWeapons(v,0,current,distance,weapon!=nullptr);
         RememberDriverPayload(v);
+        if(At<float>(seat,0x2E4)>0.f || At<float>(seat,0x2E0)>0.f)simlod::NoteFire(v);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         // The selected-list helper restores its temporary pointer in __finally.
         if(SeatCount(v)){Put<float>(SeatAt(v,0),0x2E4,0.0f);Put<float>(SeatAt(v,0),0x2E0,0.0f);}
@@ -6380,6 +6387,7 @@ void NpcGunnersInput(unsigned char* v) noexcept {
             } else reinterpret_cast<SeatFireFn>(image+kSeatFire)(v,static_cast<int>(i),p.best);
             RememberGunnerInputs(v,i,seat);
             step=At<float>(seat,0x2E4)!=0.0f || At<float>(seat,0x2E0)!=0.0f ? GunnerStep::trigger : GunnerStep::noShot;
+            if(step==GunnerStep::trigger)simlod::NoteFire(v);
         }
     }
 }

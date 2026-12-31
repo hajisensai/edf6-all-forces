@@ -45,6 +45,7 @@
 // tick-side copy over a drawn pose found, the hit reaction's (0x571E40), waits for the end fence (frame_rate_tick_pose.cpp).
 #include "frame_rate_view.h"
 #include "distant_pose.h"
+#include "sim_lod.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "frame_model_probe.h"
 #include "config.h"
@@ -407,6 +408,13 @@ void ProjectStart() noexcept {
         if(c.cut || !eyes.Add(c.cur,c.curFov)){eyes.count=0;break;}
     }
     distant::Begin(eyes,alphaNow);
+    const Camera* single=nullptr;
+    for(const Camera& c:cameras)if(c.camera && c.havePrev && c.age<=1){
+        if(single){single=nullptr;break;}
+        single=&c;
+    }
+    if(single && !single->cut)simlod::SeeView(single->cur,single->curFov);
+    else simlod::SeeView(nullptr,0.f);
 #endif
 }
 

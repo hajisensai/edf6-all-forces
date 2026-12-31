@@ -14,6 +14,7 @@
 #include "native_body_math.h"
 #include "native_bone_update.h"
 #include "target_grid.h"
+#include "sim_lod.h"
 #include "lock_walk.h"
 #include "team_wake.h"
 #include "bullet_blocks.h"
@@ -210,6 +211,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
+    M(kSimLod,"sim lod",nullptr) \
     M(kLockWalk,"lock walk",kLoadOnly) \
     M(kTeamWake,"team wake",kLoadOnly) \
     M(kBulletBlocks,"bullet blocks",kLoadOnly) \
@@ -513,6 +515,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
+    {IP::kBeforeAppInit,Id::kSimLod,&Install<&simlod::Install>},   // Needs both slot-5 calls owned by target grid.
     {IP::kBeforeAppInit,Id::kLockWalk,&Install<&InstallLockWalk>},
     {IP::kBeforeAppInit,Id::kTeamWake,&Install<&InstallTeamWake>},
     {IP::kBeforeAppInit,Id::kBulletBlocks,&Install<&InstallBulletBlocks>},
@@ -703,6 +706,7 @@ constexpr ResetEntry kResets[]={
         if(!EnemyControlNativePvpReset())Log("ENEMY CONTROL pending native ownership restore retained across mission reset");}},
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
     {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
+    {RP::kMissionState,Id::kSimLod,&Call<&simlod::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
