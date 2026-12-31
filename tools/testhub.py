@@ -1256,23 +1256,136 @@ def _origin(r: dict) -> str:
 
 CALLS_TITLE = '[d3d-calls] D3D11 调用记录 '
 CALLS_ZIP_MAX = 8 << 20
-_CALLS_MEMBER = re.compile(r'calls-([0-9a-f]{16})-\d{2,3}\.json', re.ASCII)
+_CALLS_MEMBER = re.compile(r'calls-([0-9a-f]{16})-([0-9]{2,3})\.json')
 _CALLS_ARCHIVE = re.compile(r'd3d-calls-([0-9a-f]{16})\.zip')
 _CALLS_MONTH = re.compile(r'[0-9]{4}-(?:0[1-9]|1[0-2])')
-_CALLS_KEYS = frozenset('format plugin build edf session segment phase content mission final seconds frames '
-                        'mode sampleInterval tscHz emptyTicks health presentThread modules rows'.split())
+_CALLS_MODULES = """
+edf6.exe edf.dll edf6vehiclecrew.dll edf6autoturret.dll edf6autopilot.dll edf6landbattleship.dll
+edf6coop.dll edfmodloader.dll dinput8.dll winmm.dll kernel32.dll kernelbase.dll ntdll.dll user32.dll
+gdi32.dll gdi32full.dll win32u.dll ucrtbase.dll combase.dll d3d11.dll dxgi.dll d3d12.dll d3d12core.dll
+d3d10warp.dll d3d11on12.dll d3dcompiler_47.dll nvwgf2umx.dll nvldumdx.dll nvapi64.dll nvd3dumx.dll
+atidxx64.dll atiumd64.dll amdxx64.dll amdxc64.dll amdihk64.dll igd10iumd64.dll igd12umd64.dll
+igdumdim64.dll igc64.dll steam_api64.dll steamclient64.dll gameoverlayrenderer64.dll
+""".split()
+_CALLS_MODULE = re.compile(r'(?:' + '|'.join(map(re.escape, _CALLS_MODULES)) + r'|other-[1-9][0-9]{0,4}\.dll)',
+                           re.ASCII | re.IGNORECASE)
+
+# The offline uploader also ships in the installer. Keep it independent of the analysis CLI.
+# d3d_calls_record_test checks these tables against the recorder, including slot order.
+_CALLS_DEVICE = """
+QueryInterface AddRef Release CreateBuffer CreateTexture1D CreateTexture2D CreateTexture3D CreateShaderResourceView CreateUnorderedAccessView
+CreateRenderTargetView CreateDepthStencilView CreateInputLayout CreateVertexShader CreateGeometryShader CreateGeometryShaderWithStreamOutput
+CreatePixelShader CreateHullShader CreateDomainShader CreateComputeShader CreateClassLinkage CreateBlendState CreateDepthStencilState
+CreateRasterizerState CreateSamplerState CreateQuery CreatePredicate CreateCounter CreateDeferredContext OpenSharedResource CheckFormatSupport
+CheckMultisampleQualityLevels CheckCounterInfo CheckCounter CheckFeatureSupport GetPrivateData SetPrivateData SetPrivateDataInterface GetFeatureLevel
+GetCreationFlags GetDeviceRemovedReason GetImmediateContext SetExceptionMode GetExceptionMode GetImmediateContext1 CreateDeferredContext1
+CreateBlendState1 CreateRasterizerState1 CreateDeviceContextState OpenSharedResource1 OpenSharedResourceByName GetImmediateContext2
+CreateDeferredContext2 GetResourceTiling CheckMultisampleQualityLevels1 CreateTexture2D1 CreateTexture3D1 CreateRasterizerState2
+CreateShaderResourceView1 CreateUnorderedAccessView1 CreateRenderTargetView1 CreateQuery1 GetImmediateContext3 CreateDeferredContext3
+WriteToSubresource ReadFromSubresource RegisterDeviceRemovedEvent UnregisterDeviceRemoved OpenSharedFence CreateFence
+""".split()
+_CALLS_CONTEXT = """
+QueryInterface AddRef Release GetDevice GetPrivateData SetPrivateData SetPrivateDataInterface VSSetConstantBuffers PSSetShaderResources PSSetShader
+PSSetSamplers VSSetShader DrawIndexed Draw Map Unmap PSSetConstantBuffers IASetInputLayout IASetVertexBuffers IASetIndexBuffer DrawIndexedInstanced
+DrawInstanced GSSetConstantBuffers GSSetShader IASetPrimitiveTopology VSSetShaderResources VSSetSamplers Begin End GetData SetPredication
+GSSetShaderResources GSSetSamplers OMSetRenderTargets OMSetRenderTargetsAndUnorderedAccessViews OMSetBlendState OMSetDepthStencilState SOSetTargets
+DrawAuto DrawIndexedInstancedIndirect DrawInstancedIndirect Dispatch DispatchIndirect RSSetState RSSetViewports RSSetScissorRects
+CopySubresourceRegion CopyResource UpdateSubresource CopyStructureCount ClearRenderTargetView ClearUnorderedAccessViewUint
+ClearUnorderedAccessViewFloat ClearDepthStencilView GenerateMips SetResourceMinLOD GetResourceMinLOD ResolveSubresource ExecuteCommandList
+HSSetShaderResources HSSetShader HSSetSamplers HSSetConstantBuffers DSSetShaderResources DSSetShader DSSetSamplers DSSetConstantBuffers
+CSSetShaderResources CSSetUnorderedAccessViews CSSetShader CSSetSamplers CSSetConstantBuffers VSGetConstantBuffers PSGetShaderResources PSGetShader
+PSGetSamplers VSGetShader PSGetConstantBuffers IAGetInputLayout IAGetVertexBuffers IAGetIndexBuffer GSGetConstantBuffers GSGetShader
+IAGetPrimitiveTopology VSGetShaderResources VSGetSamplers GetPredication GSGetShaderResources GSGetSamplers OMGetRenderTargets
+OMGetRenderTargetsAndUnorderedAccessViews OMGetBlendState OMGetDepthStencilState SOGetTargets RSGetState RSGetViewports RSGetScissorRects
+HSGetShaderResources HSGetShader HSGetSamplers HSGetConstantBuffers DSGetShaderResources DSGetShader DSGetSamplers DSGetConstantBuffers
+CSGetShaderResources CSGetUnorderedAccessViews CSGetShader CSGetSamplers CSGetConstantBuffers ClearState Flush GetType GetContextFlags
+FinishCommandList CopySubresourceRegion1 UpdateSubresource1 DiscardResource DiscardView VSSetConstantBuffers1 HSSetConstantBuffers1
+DSSetConstantBuffers1 GSSetConstantBuffers1 PSSetConstantBuffers1 CSSetConstantBuffers1 VSGetConstantBuffers1 HSGetConstantBuffers1
+DSGetConstantBuffers1 GSGetConstantBuffers1 PSGetConstantBuffers1 CSGetConstantBuffers1 SwapDeviceContextState ClearView DiscardView1
+UpdateTileMappings CopyTileMappings CopyTiles UpdateTiles ResizeTilePool TiledResourceBarrier IsAnnotationEnabled SetMarkerInt BeginEventInt EndEvent
+Flush1 SetHardwareProtectionState GetHardwareProtectionState Signal Wait
+""".split()
+_CALLS_METHODS = {('device', name) for name in _CALLS_DEVICE} | {('context', name) for name in _CALLS_CONTEXT}
 
 
-_CALLS_TEXT = re.compile(r'[^\\/:@\x00-\x1f\x7f]{0,128}')
+def _calls_int(low: int, high: int):
+    return lambda value: type(value) is int and low <= value <= high
 
 
-def _calls_text(value: object) -> bool:
-    """Every name in a record is a short plain one: no path, address or log line hides at any depth."""
-    if isinstance(value, str):
-        return _CALLS_TEXT.fullmatch(value) is not None
-    if isinstance(value, dict):
-        return all(_calls_text(k) and _calls_text(v) for k, v in value.items())
-    return not isinstance(value, list) or all(map(_calls_text, value))
+def _calls_string(pattern: str):
+    match = re.compile(pattern, re.ASCII).fullmatch
+    return lambda value: isinstance(value, str) and match(value) is not None
+
+
+def _calls_array(limit, *fields):
+    def valid(items):
+        return (isinstance(items, list) and len(items) <= limit
+                and all(isinstance(row, list) and len(row) == len(fields)
+                        and all(check(v) for check, v in zip(fields, row)) for row in items))
+    return valid
+
+
+def _calls_object(**fields):
+    def valid(obj):
+        return (isinstance(obj, dict) and obj.keys() == fields.keys()
+                and all(check(obj[k]) for k, check in fields.items()))
+    return valid
+
+
+# Format 1. Bound even the 64-bit counters to plausible session values below a Steam ID.
+_CALLS_COUNT = _calls_int(0, 10**12)
+_CALLS_TICKS = _calls_int(0, 2**53 - 1)  # over a month at 3 GHz
+_CALLS_U32 = _calls_int(0, 0xffffffff)
+_CALLS_RECORD = _calls_object(
+    format=_calls_int(1, 1), plugin=_calls_string(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}'),
+    build=_calls_string(r'(?:unknown|[0-9a-f]{10,16}(?:\+dirty)?)'),
+    edf=_calls_string('678CCB46'), session=_calls_string('[0-9a-f]{16}'), segment=_calls_int(1, 256),
+    phase=_calls_string('boot|mission|menu'), content=_calls_int(-1, 0x7fffffff), mission=_calls_int(-1, 0x7fffffff),
+    final=lambda v: type(v) is bool, seconds=lambda v: type(v) in (int, float) and 0 <= v <= 31 * 86400,
+    frames=_CALLS_U32, mode=_calls_int(1, 2), sampleInterval=_calls_int(64, 64),
+    tscHz=_calls_int(0, 20_000_000_000), emptyTicks=_CALLS_U32, presentThread=_calls_int(-1, 63),
+    health=_calls_object(
+        deviceVersion=_calls_int(0, 5), contextVersion=_calls_int(0, 4), presentHook=lambda v: type(v) is bool,
+        vptrLost=_CALLS_COUNT, lostThreads=_CALLS_COUNT, lostRows=_CALLS_COUNT, unresolvedFrames=_CALLS_COUNT,
+        missedSegments=_calls_int(0, 256), droppedRows=_calls_int(0, 64 * 4096 - 16384), droppedCalls=_CALLS_COUNT,
+        lost=_calls_array(len(_CALLS_METHODS), _calls_string('device|context'), _calls_string('[A-Za-z0-9]+'),
+                          _calls_int(1, 10**12))),
+    modules=_calls_array(65535, lambda v: isinstance(v, str) and _CALLS_MODULE.fullmatch(v),
+                         _calls_string('[0-9A-F]{8}')),
+    rows=_calls_array(16384, _calls_int(0, 63), _calls_string('device|context'), _calls_string('[A-Za-z0-9]+'),
+                      _calls_int(-1, 65534), _CALLS_U32, _calls_int(-3, 65534), _CALLS_U32,
+                      _calls_int(1, 10**12), _CALLS_COUNT, _CALLS_TICKS, _CALLS_TICKS),
+)
+
+
+def _calls_valid(record, match) -> bool:
+    if (not _CALLS_RECORD(record) or record['session'] != match[1] or match[2] != f"{record['segment']:02}"
+            or (record['phase'] != 'mission' and (record['content'] != -1 or record['mission'] != -1))):
+        return False
+    timed = record['mode'] == 2
+    if timed != bool(record['tscHz']) or (not timed and record['emptyTicks']):
+        return False
+    modules = record['modules']
+    if any(name.lower() == 'edf.dll' and stamp != record['edf'] for name, stamp in modules):
+        return False
+    if any((kind, method) not in _CALLS_METHODS for kind, method, _ in record['health']['lost']):
+        return False
+    for row in record['rows']:
+        if ((row[1], row[2]) not in _CALLS_METHODS or max(row[3], row[5]) >= len(modules)
+                or (row[5] < -1 and row[6]) or (not timed and any(row[8:]))):
+            return False
+    return True
+
+
+def _calls_unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate key')
+    return obj
+
+
+def _calls_constant(token: str):
+    raise ValueError('non-finite number')
 
 
 def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
@@ -1288,19 +1401,15 @@ def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
             session = match[1]
             data = path.read_bytes()
             try:
-                record = json.loads(data.decode('utf-8'))
-                plain = _calls_text(record)
+                record = json.loads(data.decode('utf-8'), object_pairs_hook=_calls_unique,
+                                    parse_constant=_calls_constant)
             except (ValueError, RecursionError) as e:
                 raise HubError('invalid record JSON') from e
-            if (not isinstance(record, dict) or type(record.get('format')) is not int or record['format'] != 1
-                    or record.keys() - _CALLS_KEYS or record.get('session', session) != session):
+            if not _calls_valid(record, match):
                 raise HubError('invalid record format or fields')
-            if not plain:
-                raise HubError('text other than a plain name in the record')
-            version = record.get('plugin', '')
-            if not isinstance(version, str):
-                raise HubError('invalid plugin version')
-            archive.writestr(zipfile.ZipInfo(path.name, (1980, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
+            version = record['plugin']
+            payload = json.dumps(record, allow_nan=False, separators=(',', ':'), sort_keys=True).encode('utf-8')
+            archive.writestr(zipfile.ZipInfo(path.name, (1980, 1, 1, 0, 0, 0)), payload, zipfile.ZIP_DEFLATED)
             if buf.tell() > CALLS_ZIP_MAX:
                 raise HubError('ZIP exceeds 8 MiB')
     if not session:
@@ -1336,6 +1445,13 @@ def _calls_heading(report: dict) -> str:
     return (report.get('note') or '').partition('\n')[0].removesuffix('\r')
 
 
+def _own_calls_report(hub: Hub, report: dict) -> bool:
+    if report.get('author') != hub.user or report.get('machine_id'):
+        return False
+    heading = _calls_heading(report)
+    return heading.startswith(CALLS_TITLE) and _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]) is not None
+
+
 def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
     try:
         name, data, version = _pack_calls(paths)
@@ -1346,7 +1462,7 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
             raise HubError('not a developer account')
         reports = state['reports']
         rid = min((int(r['id']) for r in reports
-                   if r['author'] == hub.user and _calls_heading(r) == title), default=None)
+                   if _own_calls_report(hub, r) and _calls_heading(r) == title), default=None)
         if rid is None:
             body, ctype = _multipart({'result': 'info', 'note': title + '\n每个附件是一局自动测试的调用记录。',
                                       'version': version, 'source': 'web'}, [])
@@ -1416,11 +1532,9 @@ def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
     root.mkdir(parents=True, exist_ok=True)
     files, bad = [], []
     for report in _calls_request(hub, '/api/reports?since=0')['reports']:
-        heading = _calls_heading(report)
-        # Anyone can send a player report (machine_id) under this title.
-        if report.get('machine_id') or not heading.startswith(CALLS_TITLE) or not _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]):
+        if not _own_calls_report(hub, report):
             continue
-        if month is not None and heading != CALLS_TITLE + month:
+        if month is not None and _calls_heading(report) != CALLS_TITLE + month:
             continue
         for entry in report['files']:
             match = _CALLS_ARCHIVE.fullmatch(entry['name'])
@@ -1459,7 +1573,7 @@ def _pull(hub: Hub, since: int, out: str) -> None:
     rs = hub.get_json(f'/api/reports?since={since}')['reports']
     skipped = 0
     for r in rs:
-        if not r.get('machine_id') and _calls_heading(r).startswith(CALLS_TITLE):
+        if _own_calls_report(hub, r):
             skipped += 1
             continue
         d = os.path.join(out, f'report-{r["id"]}')
