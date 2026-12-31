@@ -17,7 +17,11 @@ constexpr unsigned kSites[]={
     0x2724AE,0x22FE46,0x108728,0x10874C,0x2823DA,
     0x1241EC,0x124214,0x236C8C,0x236CB4,0x543F5C,0x543F84,0x115E6C5,0x115E6E9
 };
-struct alignas(64) Bucket { SLIST_HEADER head; };
+// Different classes and worker counters must not share a cache line.
+struct alignas(64) Bucket {
+    SLIST_HEADER head;
+    unsigned char padding[64-sizeof(SLIST_HEADER)];
+};
 Bucket buckets[std::size(kClasses)]{};
 std::uint8_t pageClass[kArena/kPage]{};
 unsigned char* base=nullptr;
@@ -33,6 +37,7 @@ using Count=unsigned long long;
 struct alignas(64) Counters {
     std::atomic<Count> takes{0},gives{0},fallbacks{0};
     Counters* next=nullptr;
+    unsigned char padding[64-3*sizeof(std::atomic<Count>)-sizeof(Counters*)];
 };
 std::atomic<Counters*> workers{nullptr};
 Counters* Register() noexcept {
