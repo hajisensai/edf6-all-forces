@@ -233,7 +233,7 @@ void SurfaceTrace(const Actor& a,Phase before) noexcept {
         gpufx::shapes::Spawn(crack);
     }
     if(Cfg().terrainDestruction) {
-        if(entry || breach)TerrainMeltAt(pos,width,width*.72f,true,false,hard && r.hard);
+        if(entry || breach)TerrainMeltAt(pos,width,width*.72f,true,false,hard && r.hard,true);
         // Each stamp overlaps the previous one. Editing grid samples is
         // independent of the draw rate; no per-frame mesh rebuild for dust.
         else if(r.phase==Phase::moving && r.phaseStep%8==0)TerrainMeltAt(pos,4.6f,.64f,false,true,hard && r.hard);

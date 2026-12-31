@@ -38,6 +38,8 @@ bool StreamWorldPlacedAt(double wx,double wz) noexcept;
 bool StreamWorldForecastHeight(float localX,float localZ,float& currentY) noexcept;
 bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY,int& surface) noexcept;
 bool StreamWorldRouteReady(const float* local,bool* blockReady=nullptr) noexcept;
+// Lock-free: a ground ray may already hold the streaming lock.
+bool StreamWorldParkedBody(std::uint32_t body) noexcept;
 bool StreamWorldNativeRoute(const float* local) noexcept;
 namespace streamworld::fringe { class Landscape; }
 std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading() noexcept;
@@ -77,7 +79,7 @@ bool StreamWorldTakesBlasts() noexcept;
 bool StreamWorldDugGround(float x,float z,float* height) noexcept;
 bool StreamWorldDugIn(float lowX,float lowZ,float highX,float highZ) noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
-void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge=false) noexcept;
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool reuse) noexcept;
 // The bursting shells taken over past the physics window (docs/re/streamworld-re.md §11.14) whose time to land has come: their
 // if the impact is now live, restore native area damage, otherwise settle unloaded props and ground.
 // The host alone resolves impacts, and `dig` controls terrain and remote prop changes. Game thread.

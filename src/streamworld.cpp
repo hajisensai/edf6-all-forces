@@ -313,6 +313,18 @@ unsigned char* poolFmex[sw::kFleetPoolSlots]={};
 // These hold the game's render buffers: on the heap for good, so that the process's end runs no release into a gone renderer.
 std::vector<Retired>& retired=*new std::vector<Retired>;
 std::array<Block,sw::kFleetPoolSlots>& blocks=*new std::array<Block,sw::kFleetPoolSlots>;
+// GroundHit can run inside the streaming lock. Publish just the parked IDs for that path.
+constexpr std::uint32_t kNoParkedBody=0xFFFFFFFFu;
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+std::atomic<std::uint32_t> parkedBody[sw::kFleetPoolSlots];
+[[maybe_unused]] const bool parkedInitialized=[] {
+    for(auto& id:parkedBody)id.store(kNoParkedBody,std::memory_order_relaxed);
+    return true;
+}();
+void NoteParked(int slot) noexcept {   // writer holds lock
+    const Block& b=blocks[slot];
+    parkedBody[slot].store(b.resolved && !b.live ? b.bodyId : kNoParkedBody,std::memory_order_release);
+}
 // Writer holds the streaming lock when publishing. Readers confirm the
 // current slot and key under that lock. Recycled slots and hash collisions
 // only cost a scan, and never make stale geometry appear to be live.
@@ -851,6 +863,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     b.body=bodies[0];b.bodyId=id;b.rootShape=rootShape;b.shape=shape;b.storage=storage;
     b.leaves=std::move(leaves);
     b.resolved=true;
+    NoteParked(slot);
     return true;
 }
 
@@ -958,6 +971,7 @@ bool Publish(int slot,Built& built) noexcept {
     } else ++rebuiltCount;
     b.rayLift=static_cast<float>(build.heightShift);b.bodyY=y;
     b.live=true;b.at=build.key;
+    NoteParked(slot);
     b.pendingGeometry.Published();
     liveHint[HintIndex(b.at)]=static_cast<unsigned char>(slot);
     return true;
@@ -993,6 +1007,7 @@ void Park(int slot) noexcept {
     }
     if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);   // streamworld_props.cpp's merge point
     b.live=false;
+    NoteParked(slot);
 }
 void FreeRetired(bool all) noexcept {
     const ULONGLONG now=GameFrame();
@@ -1134,7 +1149,11 @@ void PutBackAll(const char* why) noexcept {
     for(int s=0;s<poolCount;++s)
         if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
     DropJobs();
-    for(Block& b:blocks){b.ready.reset();b.live=false;}
+    for(int slot=0;slot<sw::kFleetPoolSlots;++slot) {
+        Block& b=blocks[slot];
+        b.ready.reset();b.live=false;
+        NoteParked(slot);
+    }
     FarForget();
     for(sw::Slot& s:planSlots)s=sw::Slot{};
     if(parked || phase==Phase::kLive)Log("STREAMWORLD %s: %d blocks parked",why,parked);
@@ -1960,9 +1979,9 @@ void Status() noexcept {
     }
 }
 // A dig made here: the host's (offline too) numbered and sent to the room, its seq; a guest's asked of its host (0).
-std::uint32_t DigAt(double x,double z,double radius,double depth,bool ridge=false) noexcept {
+std::uint32_t DigAt(double x,double z,double radius,double depth,std::uint8_t shape=0) noexcept {
     if(sw::fringe::WhollyNative(landscape.get(),x,z,radius))return 0;
-    return room.Dig(ridge ? sw::kRidge : std::uint8_t{0},x,z,radius,depth);
+    return room.Dig(shape,x,z,radius,depth);
 }
 #include "streamworld_journey.inc"
 void Begin(const sw::ProbeRequest& r) noexcept {
@@ -4407,6 +4426,11 @@ bool StreamWorldPlacedAt(double wx,double wz) noexcept {
     ReleaseSRWLockShared(&lock);
     return result;
 }
+bool StreamWorldParkedBody(std::uint32_t body) noexcept {
+    if(!livePhase.load(std::memory_order_acquire) || body==kNoParkedBody)return false;
+    for(const auto& id:parkedBody)if(id.load(std::memory_order_acquire)==body)return true;
+    return false;
+}
 bool StreamWorldRouteReady(const float* local,bool* blockReady) noexcept {
     if(blockReady)*blockReady=false;
     if(!local || !std::isfinite(local[0]+local[2]) || !livePhase.load(std::memory_order_acquire))return true;
@@ -4770,6 +4794,7 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         if(b.resolved)for(Leaf& l:b.leaves)Unpublish(l);
         const std::uint32_t gen=b.gen+1;
         b=Block{};
+        NoteParked(k);
         b.gen=gen;
         planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
         if(k>=GroundSlots()){farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;}
@@ -4935,11 +4960,14 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
     ReleaseSRWLockExclusive(&lock);
 }
 
-void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge) noexcept {
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool reuse) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(StreamedBlastAt(wx,wy,wz,radius))DigAt(wx,wz,radius,depth,ridge);
+        if(StreamedBlastAt(wx,wy,wz,radius)) {
+            const std::uint8_t shape=ridge ? sw::kRidge : static_cast<std::uint8_t>((opening ? sw::kOpening : 0)|(reuse ? sw::kReuse : 0));
+            DigAt(wx,wz,radius,depth,shape);
+        }
     }
     ReleaseSRWLockExclusive(&lock);
 }
@@ -5141,7 +5169,12 @@ void ResetStreamWorld() noexcept {
     PutBackAll("mission start");
     FreeRetired(true);
     entered.clear();
-    for(Block& b:blocks)if(b.resolved){b.resolved=false;b.assigned=0;}
+    for(int slot=0;slot<sw::kFleetPoolSlots;++slot) {
+        Block& b=blocks[slot];
+        if(!b.resolved)continue;
+        b.resolved=false;b.assigned=0;
+        NoteParked(slot);
+    }
     priorDigs.clear();
     edits=std::make_shared<sw::GroundState>();
     // the host's next run (its digs numbered from 1 under it, announced by the next tick's hash round); a guest's table
@@ -5196,6 +5229,7 @@ void StreamWorldSceneOver() noexcept {
     for(int k=0;k<poolCount;++k) {
         const std::uint32_t gen=blocks[k].gen+1;
         blocks[k]=Block{};
+        NoteParked(k);
         blocks[k].gen=gen;
         poolFmex[k]=nullptr;
     }

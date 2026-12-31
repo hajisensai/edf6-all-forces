@@ -154,6 +154,13 @@ pub fn run(r: &Repo) -> Res {
     r.need(observers == ["crew.cpp"] && crew.code.matches("frameClock.Observe(").count() == 1, format!("the frame clock is observed by SeeFrame only: {observers:?}"))?;
     let see = files(&|n, t| !n.ends_with(".h") && not_after(re!(r"SeeFrame\("), t, qualified).iter().any(|m| !t[m.end()..].starts_with("const void*)")));
     known(r, &see, SEE_FRAME, "SeeFrame is called from tick hooks only (new caller: check its driver)")?;
+    // The soldier pre-update observes the step through SupportActorFrame, before it reads the step.
+    let map = get("map.cpp")?;
+    let human = map.body_re(re!(r"\bbool\s+__fastcall\s+MapHumanFrame\s*\("));
+    let observed = re!(r"\bSupportActorFrame\s*\(\s*human\s*\)\s*;").find(human);
+    let read = re!(r"\bGameFrame\s*\(").find(human);
+    r.need(matches!((observed, read), (Some(a), Some(b)) if a.end() <= b.start()),
+           "map.cpp: MapHumanFrame observes the step (SupportActorFrame) before reading it")?;
     for (file, name, head) in [("crew.cpp", "SharedFrameTick", re!(r"void SharedFrameTick\(\) noexcept \{")),
                                ("support_dispatch.cpp", "SupportDispatchTick", re!(r"void SupportDispatchTick\(\) noexcept \{")),
                                ("pvp.cpp", "PvpFrame", re!(r"void PvpFrame\(\) noexcept \{"))] {
@@ -188,6 +195,22 @@ pub fn run(r: &Repo) -> Res {
     // edf41net.cpp is the EDF4.1 kind itself (its Send over object_net::Send): its senders are the classes listed above
     let native = files(&|n, t| n != "edf41net.cpp" && re!(r"(?:object_net|edf41net)::Send\(").is_match(t));
     known(r, &native, NATIVE_SENDERS, "native object senders are the reviewed ones")?;
+    // The same file composes poses for rendering. Keep the network send on the vehicle tick.
+    let combat = get("close_combat.cpp")?;
+    let pose = combat.body_re(re!(r"\bvoid\s+SendPose\s*\("));
+    let draw = combat.body_re(re!(r"\bvoid\s+ComposeForDraw\s*\("));
+    let input = crew.body_re(re!(r"\bvoid\s+__fastcall\s+InputHook\s*\("));
+    let sends = re!(r"\b(?:object_net|edf41net)::Send\s*\(");
+    r.need(sends.find_iter(&combat.mask).count() == 1 && sends.is_match(pose)
+           && input.contains("closecombat::WalkerFrame(v)") && !draw.is_empty()
+           && !re!(r"\b(?:SendPose|WalkerFrame|BargaFrame|NixFrame)\s*\(").is_match(draw),
+           "close_combat.cpp: SendPose from the vehicle tick only, never ComposeForDraw")?;
+    // An input pass can repeat within a frame (dt 0): elapsed stays 0 then, so it cannot say that a swing has just begun.
+    let frame = combat.body_re(re!(r"\bvoid\s+WalkerFrame\s*\("));
+    r.need(re!(r"if\s*\(\s*w\.swung\s*\)\s*\{\s*w\.swung\s*=\s*false\s*;").is_match(frame)
+           && !re!(r"elapsed\s*==\s*0").is_match(frame)
+           && re!(r"\bSendPose\s*\(").find_iter(&combat.mask).count() == 4,
+           "close_combat.cpp: a swing's start is told once (Walker::swung), not while elapsed is 0")?;
 
     // --- 4. Periodic traffic is paced by time or by logic frames, not by calls ---
     let pn = get("plugin_net.cpp")?;

@@ -12911,6 +12911,14 @@
    ],
    "scripts": []
   },
+  "streamworld_parked_guard": {
+   "labels": [
+    "guards",
+    "plugin-air",
+    "plugin-core"
+   ],
+   "scripts": []
+  },
   "streamworld_pressure": {
    "labels": [
     "plugin-core",

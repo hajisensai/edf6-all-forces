@@ -87,7 +87,7 @@ bool Agree(const Machine& a,const Machine& b) {
 int main() {
     // the wire
     {
-        static_assert(terraindig::net::kVersion==9,"TDIG v9");
+        static_assert(terraindig::net::kVersion==10,"TDIG v10");
         Event e;e.seq=7;e.shape=2;e.x=-1234.5;e.z=987.25;e.radius=12.0;e.depth=3.5;
         const Bytes b=EncodeEvent(RunKey{kData,42},e);
         CHECK(b.size()==kEventMessage && IsStreamKind(b.data(),b.size()));
@@ -108,6 +108,14 @@ int main() {
         CHECK(!Decode(d.data(),d.size(),m));
         Bytes old=b;old[4]=8;
         CHECK(!IsStreamKind(old.data(),old.size()) && !Decode(old.data(),old.size(),m));
+        old[4]=9;
+        CHECK(!IsStreamKind(old.data(),old.size()) && !Decode(old.data(),old.size(),m));
+        for(int shape:{8,9,10,11,13,16}) {
+            Event cut=e;cut.shape=static_cast<std::uint8_t>(shape);
+            const auto wire=EncodeEvent(RunKey{kData,42},cut);
+            if(shape==9 || shape==13)CHECK(Decode(wire.data(),wire.size(),m) && m.event.shape==shape);
+            else CHECK(!Decode(wire.data(),wire.size(),m));
+        }
         // a table of 60 events: three parts, the last short; an empty one is one part
         Edits t;
         for(std::uint32_t i=1;i<=60;++i){Event x;x.seq=i;x.x=i*10.0;x.z=-5.0*i;x.radius=8.0;x.depth=2.0;t.Apply(x);}
@@ -437,6 +445,18 @@ int main() {
         CHECK(g.game.Dig(x,z)>0 && Agree(h,g));
         h.room.Dig(2,x,z,12.,3.5);h.room.HashRound();Deliver();
         CHECK(g.game.Dig(x,z)>0 && Agree(h,g));
+        machines.clear();
+    }
+    // Repeated ant breaches survive a guest request, host broadcast and late join with the same shape.
+    {
+        Machine h(1,true),g(2,false),late(3,false);
+        h.peers={2};machines={&h,&g,&late};
+        h.room.Start(83);g.room.Start(0);Deliver();
+        CHECK(h.room.Dig(kOpening|kReuse,10.,20.,4.4,3.)==1);Deliver();
+        g.room.Dig(5|kReuse,10.,20.,4.4,3.);Deliver();
+        CHECK(Agree(h,g) && g.game.Count()==2 && g.game.Dig(10.,20.)==3.);
+        h.peers={2,3};late.room.Start(0);h.room.Joined(3);Deliver();
+        CHECK(Agree(h,late) && late.game.Dig(10.,20.)==3.);
         machines.clear();
     }
     // Host and guest change to a different mixed city. The same pool

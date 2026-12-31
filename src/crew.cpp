@@ -80,6 +80,7 @@
 #include "memory.h"
 #include "online_authority.h"
 #include "playarea.h"
+#include "streamworld.h"
 #include "sazabi_sound.h"
 #include "sazabi.h"
 #include "seat_turret.h"
@@ -1023,6 +1024,7 @@ UnderWatch underWatch[256]{};
 underground::State playerRecover{};
 underground::State vehicleRecover{};
 ULONGLONG playerRecoverProbeMs=0,vehicleRecoverProbeMs=0;
+ULONGLONG playerRecoverFailMs=0;
 OriginShiftHook undergroundOriginShift([](const float* off) noexcept {
     underground::ShiftOrigin(playerRecover,off);
     underground::ShiftOrigin(vehicleRecover,off);
@@ -1043,6 +1045,7 @@ underground::Sample SampleUnderground(const unsigned char* obj,bool isHuman,ULON
     underground::Sample s{};
     const float* p=reinterpret_cast<const float*>(obj+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return s;
+    if(!StreamWorldRouteReady(p))return s;   // an unpublished floor cannot rule out a bridge or a cave
     s.object=obj;
     s.pos[0]=p[0];s.pos[1]=p[1];s.pos[2]=p[2];
     s.valid=true;
@@ -1096,7 +1099,12 @@ void WatchUnder(const unsigned char* object,const char* what,const unsigned char
     UnderWatch& w=WatchOf(object);
     if(w.ms && ms-w.ms<kUnderEveryMs)return;   // two rays an object a kUnderEveryMs, not a frame
     float top=0.0f;
-    const bool under=UnderTerrain(p,&top);
+    bool under=UnderTerrain(p,&top);
+    if(w.under && !under) {
+        // Falling beyond the overhead ray's reach does not mean the object came back up.
+        const float below=GroundClearance(p);
+        under=!(below!=kNoGround && below<=kUnderFloor);
+    }
     const float dt=w.ms && ms>w.ms ? static_cast<float>(ms-w.ms)*0.001f : 0.0f,vy=dt>0.0f ? (p[1]-w.y)/dt : 0.0f;
     if(under!=w.under && ms-w.loggedAt>=kUnderLogMs) {
         w.loggedAt=ms;
@@ -1126,6 +1134,11 @@ void UnderPlayer() noexcept {
     if(RecoverHuman(human,d.target))
         Log("UNDERGROUND RECOVER player %p (%s) (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",human,mode,
             sample.pos[0],sample.pos[1],sample.pos[2],d.target[0],d.target[1],d.target[2]);
+    else if(!playerRecoverFailMs || ms<playerRecoverFailMs || ms-playerRecoverFailMs>=kUnderLogMs) {
+        playerRecoverFailMs=ms;
+        Log("UNDERGROUND RECOVER FAILED player %p (%s) (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",human,mode,
+            sample.pos[0],sample.pos[1],sample.pos[2],d.target[0],d.target[1],d.target[2]);
+    }
 }
 
 // The player off a vehicle onto the floor (ground_snap.h Correct): from the frame they are on foot, kExitWatchMs in which the
@@ -1382,6 +1395,7 @@ void UnderReset() noexcept {
     underground::Reset(playerRecover);
     underground::Reset(vehicleRecover);
     playerRecoverProbeMs=vehicleRecoverProbeMs=0;
+    playerRecoverFailMs=0;
 }   // the last mission's objects: their addresses may be the new ones
 void ExitGroundWatchTick() noexcept { ExitGroundTick(); }
 }  // namespace frame
