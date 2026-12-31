@@ -5240,9 +5240,9 @@ def ini_sections_match_windows() -> None:
 # ---------------------------------------------------------------- interrupted runs
 
 
-def _mods_only_maps(mmu):  # make_map_underlay
-    """make_map_underlay.Maps of a stand-in game with no Chunk02.cpk: Mods/MAP alone, no stock maps."""
-    class ModsOnly(mmu.Maps):
+def _mods_only_maps(module, name: str = 'Maps'):
+    """make_map_underlay.Maps (or rootcpk.MapOverlay) of a stand-in game with no Chunk02.cpk: Mods/MAP alone, no stock maps."""
+    class ModsOnly(getattr(module, name)):
         def __init__(self, root: str) -> None:
             self.root = root
             self.mods = os.path.join(root, 'Mods', 'MAP')
@@ -5943,6 +5943,7 @@ def pack_install_upgrade_uninstall() -> None:
             # maps to read; their ledger install / release and the texture pool run for real
             mmu = importlib.import_module('make_map_underlay')
             enter(patched(mmu, Maps=_mods_only_maps(mmu)))
+            enter(patched(rootcpk, MapOverlay=_mods_only_maps(rootcpk, 'MapOverlay')))   # the routes' (tools/nav_geometry.py)
             enter(patched(importlib.import_module('make_destruct_data'), plan=lambda game: ([], [])))
             # two real places and their packs of objects, through every step over Mods/MAP and out again
             places = RealPlaces(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='edf6vc-places-'))), stack)
