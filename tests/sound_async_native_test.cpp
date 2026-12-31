@@ -86,7 +86,7 @@ Bytes Targets() {
 
 Bytes Protected() {
     Bytes result;
-    for (unsigned at:{0x7A8A20,0x7A8CD0,0x7AF4BC,0x7AF4E6,0x705950,0x7ACEE0,0x7ACF98,0x7AEE60}) {
+    for (unsigned at:{0x7A8A20,0x7A8CD0,0x7AF4BC,0x7AF4E6,0x705950,0x7ACEE0,0x7ACF98,0x7AEE60,0x7AD8B6}) {
         const int n=at==0x7A8A20 || at==0x7A8CD0 ? 12 : at==0x7AF4BC || at==0x7AF4E6 || at==0x705950 ? 7 : 5;
         result.insert(result.end(),image+at,image+at+n);
     }
@@ -98,7 +98,8 @@ void Rejected() {
     Put<void*>(image,kSystem,image);
     Check(!InstallSoundAsync() && Targets()==original,"late install leaves every target intact");
     Put<void*>(image,kSystem,nullptr);
-    constexpr auto at=kSites[46].at+1;
+    static_assert(std::size(kSites)==48);
+    constexpr auto at=kSites[std::size(kSites)-1].at+1;
     const auto saved=At<std::int32_t>(image,at);
     const auto other=saved+1;
     Write(at,&other,sizeof other);
@@ -163,6 +164,12 @@ struct Fixture {
         Put(packages[2],0,2);
     }
     std::size_t Size() const { return At<std::size_t>(system,0x48); }
+    std::uint32_t NewCategory(const Handle& h) const {
+        const auto head=At<void*>(system,0x40);
+        const auto node=At<void*>(head,0);
+        Check(node!=head && h.instance && At<void*>(node,0x18)==h.instance,"new instance at list front");
+        return At<std::uint32_t>(h.instance,0x20);
+    }
     bool Contains(void* instance) const {
         auto head=At<void*>(system,0x40);
         auto node=At<void*>(head,0);
@@ -212,6 +219,8 @@ struct Recorder {
     Trace trace;
     std::set<unsigned> ended;
     unsigned next=1000,failed=0;
+    unsigned cueQueries=0;
+    int categoryMod=7,failCue=-1;
     bool async=false,fail=false,block=false,destroyed=false;
     std::size_t total=0;
     bool LiveId(unsigned id) const { return id>=1000 && id<next && !ended.count(id); }
@@ -298,9 +307,11 @@ I64 __fastcall Time(unsigned id) {
 }
 int __fastcall CueInfo(void* bank,int i,void* out) {
     Lock lock(mutex);
-    rec.Sync({0xFEE4A4,-1,Bank(bank),i});
-    Put(out,0x20,static_cast<std::uint16_t>(i%7));
-    return 1;
+    rec.Thread(false);
+    Check(Bank(bank)!=1,"cue lookup on an ACB");
+    ++rec.cueQueries;
+    Put(out,0x20,static_cast<std::uint16_t>(i%rec.categoryMod));
+    return i!=rec.failCue;
 }
 void __fastcall WaveInfo(void* bank,int i,int* a,int* b) {
     Lock lock(mutex);
@@ -429,6 +440,9 @@ struct State {
 struct Run {
     Trace trace;
     std::vector<State> states;
+    std::vector<std::uint32_t> categories;
+    std::set<std::pair<int,unsigned>> cues;
+    unsigned cueQueries=0;
     unsigned failures=0,resumed=0;
 };
 
@@ -463,6 +477,13 @@ void Compare(const Run& original,const Run& actual) {
     Compare(original.trace.sync,actual.trace.sync,"sync");
     Compare(original.trace.time,actual.trace.time,"time");
     Check(original.failures==actual.failures,"same failures");
+    if (!original.failures) {
+        Check(!original.categories.empty() && original.categories.size()==actual.categories.size(),"same cue count");
+        for (std::size_t i=0;i<original.categories.size();++i)
+            Check(original.categories[i]==actual.categories[i],"same instance category");
+    }
+    Check(actual.cueQueries>0 && actual.cueQueries<=original.cueQueries,"bounded cue queries");
+    Check(actual.cueQueries>=actual.cues.size(),"cold lookup for every distinct bank and cue");
     Check(original.resumed==actual.resumed,"same nonzero music offsets");
     Check(original.states.size()==actual.states.size(),"same step count");
     for (std::size_t i=0;i<actual.states.size();++i) {
@@ -508,31 +529,26 @@ Run Scenario(unsigned seed,bool inject,bool async) {
                 p.mode=static_cast<int>(rng.Pick(3));
                 p.priority=static_cast<int>(rng.Pick(10))-1;
             }
-            std::size_t begin,sync;
+            std::size_t begin;
             unsigned next;
             {
                 Lock lock(mutex);
                 begin=rec.trace.playback.size();
-                sync=rec.trace.sync.size();
                 next=rec.next;
                 rec.fail=inject && rng.Pick(100)<5;
             }
             state.result=Play(bank,target,p,action<18 ? &pos : nullptr);
+            if (state.result && bank!=1) {
+                run.categories.push_back(f.NewCategory(target));
+                run.cues.emplace(bank,p.cue);
+            }
             if (async) engine->Drain();
             {
                 Lock lock(mutex);
                 rec.fail=false;
                 if (!music) issued[slot]=rec.next!=next ? next : 0;
                 state.failed=rec.failed!=run.failures;
-                if (state.failed) {
-                    ++run.failures;
-                    if (async && bank!=1) {
-                        auto& rows=rec.trace.sync;
-                        Check(rows.size()==sync+1 && rows.back()==Row{0xFEE4A4,-1,bank,p.cue},
-                              "exact extra cue lookup for this failed start");
-                        rows.pop_back();
-                    }
-                }
+                if (state.failed) ++run.failures;
                 if (music && p.startMs>0) {
                     ++run.resumed;
                     const auto& rows=rec.trace.playback;
@@ -577,10 +593,51 @@ Run Scenario(unsigned seed,bool inject,bool async) {
     if (async) Check(engine->Read().startFailed-prior==run.failures,"every failed start accounted for");
     Lock lock(mutex);
     run.trace=std::move(rec.trace);
-    std::printf("%s seed=%u steps=%zu playback=%zu sync=%zu time=%zu resumed=%u failedStarts=%u\n",
+    run.cueQueries=rec.cueQueries;
+    std::printf("%s seed=%u steps=%zu playback=%zu sync=%zu time=%zu resumed=%u failedStarts=%u categories=%zu distinct=%zu queries=%u\n",
                 async ? "async" : "stock",seed,run.states.size(),run.trace.playback.size(),
-                run.trace.sync.size(),run.trace.time.size(),run.resumed,run.failures);
+                run.trace.sync.size(),run.trace.time.size(),run.resumed,run.failures,
+                run.categories.size(),run.cues.size(),run.cueQueries);
     return run;
+}
+
+void RepeatedCues(bool async) {
+    Begin(async);
+    // The random scenarios only use cue numbers below 200 on ACBs.
+    const auto round=[] {
+        for (unsigned i=0;i<16;++i) {
+            Params p{200+i};
+            Check(Play(0,f.handles[i],p),"repeated cue start");
+        }
+    };
+    const auto before=rec.cueQueries;
+    round();
+    const auto warm=rec.cueQueries;
+    Check(warm-before==16,"sixteen cold cue queries");
+    for (int i=0;i<20;++i) round();
+    Check(rec.cueQueries-warm==(async ? 0u : 16u*20),"only stock repeats the cue queries");
+    std::printf("%s repeated cues cold=%u repeats=%u\n",async ? "async" : "stock",warm-before,rec.cueQueries-warm);
+    // Finish marks only the playback IDs already issued by the recorder as ended.
+    if (async) engine->Drain();
+    Finish(async);
+}
+
+void CueLookups() {
+    Begin(true);
+    Params p{216};
+    const auto before=rec.cueQueries;
+    for (int i=0;i<2;++i) {
+        Check(Play(0,f.handles[i],p),"same cue start");
+        Check(f.NewCategory(f.handles[i])==p.cue%7,"same category on both instances");
+    }
+    Check(rec.cueQueries-before<=1,"consecutive starts reuse the category");
+    p.cue=217;
+    rec.failCue=217;
+    const auto warm=rec.cueQueries;
+    for (int i=2;i<4;++i) Check(Play(0,f.handles[i],p),"start despite failed cue query");
+    Check(rec.cueQueries-warm==2,"failed cue queries are never cached");
+    engine->Drain();
+    Finish(true);
 }
 
 void Blocked() {
@@ -667,6 +724,17 @@ void Unload(int bank) {
     Finish(true);
     CheckBoundary(bank==0 ? 0xFF024C : 0xFED32C,bank);
 }
+void ReloadACB() {
+    Begin(true);
+    rec.categoryMod=5;
+    Params p{5};
+    const auto before=rec.cueQueries;
+    Check(Play(0,f.handles[0],p),"start after ACB address reuse");
+    Check(rec.cueQueries-before==1,"reused ACB address needs a fresh query");
+    Check(f.NewCategory(f.handles[0])==0,"category from the new ACB");
+    engine->Drain();
+    Finish(true);
+}
 void Shutdown() {
     Burst(0);
     Native<void(*)(void*)>(0x7ADD80)(f.system);
@@ -705,6 +773,7 @@ int wmain(int argc,wchar_t** argv) {
     constexpr unsigned seeds[]={1729,9031};
     const auto first=Scenario(seeds[0],false,false);
     const auto second=Scenario(seeds[1],true,false);
+    RepeatedCues(false);
     Write(0xFE24DC,status.data(),status.size());
     Write(0x102151C,parameter.data(),parameter.size());
     Check(InstallSoundAsync() && !opened,"install without starting the thread");
@@ -716,10 +785,15 @@ int wmain(int argc,wchar_t** argv) {
     PauseHook(1000,1);
     Check(!opened,"queries and controls do not start a thread");
     Compare(first,Scenario(seeds[0],false,true));
+    // Both fixtures reuse the same addresses, but each scenario measures cold misses.
+    ClearCueCategories(nullptr);
     Compare(second,Scenario(seeds[1],true,true));
+    RepeatedCues(true);
+    CueLookups();
     Blocked();
     VR();
     Unload(0);
+    ReloadACB();
     Unload(1);
     Shutdown();
     std::printf("sound_async_native checks=%u failures=0\n",checks.load());

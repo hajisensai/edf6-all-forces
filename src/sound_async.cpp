@@ -100,6 +100,44 @@ void __fastcall CueHook(void* p,void* acb,int cue) noexcept {
     if (Active() && Shared(p)) engine->SetCue(p,acb,cue);
     else stockCri.setCue(p,acb,cue);
 }
+
+struct CueCategory { void* acb; int cue; std::uint16_t category; };
+CueCategory cueCategories[4096]{};
+SRWLOCK cueLock=SRWLOCK_INIT;
+
+int __fastcall CueInfoHook(void* acb,int cue,void* out) noexcept {
+    const auto query=Native<int(__fastcall*)(void*,int,void*)>(0xFEE4A4);
+    if (!Active() || !acb || !out) return query(acb,cue,out);
+
+    const auto key=(reinterpret_cast<std::uintptr_t>(acb)>>4) ^ (static_cast<unsigned>(cue)*0x9E3779B1u);
+    auto& slot=cueCategories[key & (std::size(cueCategories)-1)];
+    AcquireSRWLockShared(&cueLock);
+    const auto cached=slot;
+    ReleaseSRWLockShared(&cueLock);
+    if (cached.acb==acb && cached.cue==cue) {
+        // Only the caller at 0x7AAE49 consumes just this field.
+        Put(out,0x20,cached.category);
+        return 1;
+    }
+
+    // The game serializes starts with bank unloads, so CRI needs no cache lock.
+    const int result=query(acb,cue,out);
+    if (result) {
+        const auto category=At<std::uint16_t>(out,0x20);
+        AcquireSRWLockExclusive(&cueLock);
+        slot={acb,cue,category};
+        ReleaseSRWLockExclusive(&cueLock);
+    }
+    return result;
+}
+
+void ClearCueCategories(void* acb) noexcept {
+    AcquireSRWLockExclusive(&cueLock);
+    for (auto& slot:cueCategories)
+        if (!acb || slot.acb==acb) slot={};
+    ReleaseSRWLockExclusive(&cueLock);
+}
+
 void __fastcall WaveHook(void* p,void* awb,int wave) noexcept {
     if (Active() && Shared(p)) engine->SetWave(p,awb,wave);
     else stockCri.setWave(p,awb,wave);
@@ -158,6 +196,7 @@ void __fastcall MixerHook(int index,const char* name,float level) noexcept {
 }
 template<unsigned Address> void __fastcall UnloadHook(void* resource) noexcept {
     if (opened.load()) engine->Drain();
+    if constexpr (Address==0xFF024C) ClearCueCategories(resource);
     Native<void(__fastcall*)(void*)>(Address)(resource);
 }
 void __fastcall CloseHook(void* listeners) noexcept {
@@ -165,6 +204,7 @@ void __fastcall CloseHook(void* listeners) noexcept {
         LogSoundAsync();
         engine->Close();
     }
+    ClearCueCategories(nullptr);
     Native<void(__fastcall*)(void*)>(0x7AEA00)(listeners);
 }
 void __fastcall FrameHook(void* system,float dt) noexcept {
@@ -200,6 +240,7 @@ constexpr Site kSites[]={
     {0x7AAF6F,0xFE7B50,AddressOf<IntHook<IntSet::kSampleRate>>},
     {0x7AAE15,0xFE693C,AddressOf<CueHook>},
     {0x7AAE1E,0xFE81AC,AddressOf<StartHook>},
+    {0x7AAE49,0xFEE4A4,AddressOf<CueInfoHook>},
     {0x7AAFA3,0xFE81AC,AddressOf<StartHook>},
     {0x7AAFBA,0xFE81AC,AddressOf<StartHook>},
     {0x7AF664,0xFE60E0,AddressOf<BusHook<BusSet::kLevel>>},
@@ -224,7 +265,7 @@ constexpr Site kSites[]={
     {0x7ADE71,0x7AEA00,AddressOf<CloseHook>},
     {0x705957,0x7AF3E0,AddressOf<FrameHook>}
 };
-static_assert(std::size(kSites)==47);
+static_assert(std::size(kSites)==48);
 
 struct EntrySite { unsigned at; void* (*hook)() noexcept; };
 constexpr EntrySite kEntries[]={
@@ -280,7 +321,7 @@ bool InstallSoundAsync() noexcept {
     }
     engine=new soundasync::Engine(stockCri);
     armed.store(true);
-    Log("SOUNDASYNC installed: 47 sites, 3 entries");
+    Log("SOUNDASYNC installed: 48 sites, 3 entries");
     return true;
 }
 
