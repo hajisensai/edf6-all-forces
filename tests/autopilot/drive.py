@@ -205,9 +205,29 @@ def game_window() -> int | None:
 
 
 def hide(hwnd: int) -> None:
-    """Off screen past the right of the desktop, at the bottom of the z-order, without activating it."""
+    """Off screen past the right of the desktop, at the bottom of the z-order, without activating it.
+    With EDF6_LIVE_VISIBLE (a laptop whose owner wants to watch) on screen and above the others instead."""
+    if os.environ.get('EDF6_LIVE_VISIBLE'):
+        # HWND_TOPMOST as a whole pointer: a plain -1 is passed as 32 bits, which is no window (it then stays covered).
+        if not user32.SetWindowPos(wt.HWND(hwnd), wt.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0010):
+            print(f'the game window could not be put in front: error {ctypes.get_last_error()}')
+        return
     left = user32.GetSystemMetrics(76) + user32.GetSystemMetrics(78) + 200   # SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN
     user32.SetWindowPos(hwnd, 1, left, 0, 0, 0, 0x0001 | 0x0010)   # HWND_BOTTOM, SWP_NOSIZE | SWP_NOACTIVATE
+
+
+def where(hwnd: int) -> str:
+    """Where the game's window is, measured: off screen, or what the screen shows at the middle of it."""
+    box = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(box))
+    if box.left >= user32.GetSystemMetrics(76) + user32.GetSystemMetrics(78):
+        return 'off screen'
+    at = wt.POINT((box.left + box.right) // 2, (box.top + box.bottom) // 2)
+    user32.WindowFromPoint.restype, user32.WindowFromPoint.argtypes = wt.HWND, [wt.POINT]
+    user32.GetAncestor.restype, user32.GetAncestor.argtypes = wt.HWND, [wt.HWND, wt.UINT]
+    top = user32.GetAncestor(user32.WindowFromPoint(at), 2)   # GA_ROOT
+    return (f'on screen ({box.left}, {box.top}, {box.right}, {box.bottom}), '
+            + ('in front' if top == hwnd else f'covered at its middle by window {top or 0:#x}'))
 
 
 class DesktopWatch:
@@ -780,8 +800,9 @@ priority = ''   # what the game last started was found at, read back from it (a 
 
 
 def wanted_class() -> int:
-    """The game's priority class: below normal, or by --normal-priority normal, never above it."""
-    return 0x4000 if BELOW_NORMAL else 0x20
+    """The game's priority class: below normal, or by --normal-priority (EDF6_NORMAL_PRIORITY: a laptop nobody uses,
+    tools/remote_live_agent.py) normal, never above it."""
+    return 0x4000 if BELOW_NORMAL and not os.environ.get('EDF6_NORMAL_PRIORITY') else 0x20
 
 
 def set_priority(started: gamelaunch.Game) -> str:
@@ -811,7 +832,7 @@ def launch(game: str) -> gamelaunch.Game:
     global priority
     priority = set_priority(started)
     print(f'EDF6.exe {started.pid} at {priority} priority')
-    print('window', hex(started.hwnd), f'off screen (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
+    print('window', hex(started.hwnd), f'{where(started.hwnd)} (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
     return started
 
 
