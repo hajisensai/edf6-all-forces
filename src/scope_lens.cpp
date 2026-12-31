@@ -5,6 +5,8 @@
 #include "scene.h"
 #include "infantryscope.h"
 #include "scope_lens.h"
+#include "render_record.h"
+#include "picture_shadow.h"
 #include "scope_pip.h"
 #include "camcorder_logic.h"
 #include "memory.h"
@@ -171,12 +173,18 @@ int lensLastSide=0;
 unsigned char* System() noexcept {
     return systemRef ? *systemRef : nullptr;
 }
+// V+34 is relative to the current recording's System. Device creation
+// and camera-list membership, in contrast, belong to the true owner.
+unsigned char* Recording() noexcept {
+    auto* const copy=static_cast<unsigned char*>(picture::ShadowSystem());
+    return copy ? copy : System();
+}
 unsigned char* Slot(unsigned char* system,unsigned i) noexcept { return system+kSlots+i*kSlot; }
 // The slot whose rect `rect` is (0x1197B43: system+0x504+i*0x188), else -1.
 int SlotOf(unsigned char* system,const int* rect) noexcept {
     if(!system || !rect)return -1;
-    const auto offset=reinterpret_cast<const unsigned char*>(rect)-(system+kSlots+kSlotRect);
-    if(offset<0 || offset%static_cast<std::ptrdiff_t>(kSlot)!=0)return -1;
+    const auto offset=reinterpret_cast<std::uintptr_t>(rect)-reinterpret_cast<std::uintptr_t>(system+kSlots+kSlotRect);
+    if(offset%kSlot)return -1;
     const auto i=offset/static_cast<std::ptrdiff_t>(kSlot);
     return i<4 ? static_cast<int>(i) : -1;
 }
@@ -202,10 +210,34 @@ void Refuse(const char* why) noexcept {
             "no camera picture-in-picture this mission",why);
 }
 bool LensCurrent(unsigned char* system) noexcept {
-    return lens.object && CurrentOf(Slot(system,kLensViewport))==lens.object;
+    return system && lens.object && picture::CameraId(CurrentOf(Slot(system,kLensViewport)))==lens.object;
+}
+bool SelectLens(unsigned char* system) noexcept {
+    auto* const slot=Slot(system,kLensViewport);
+    void* const alias=picture::BindLens(lens.object,lens.control);
+    if(!alias)return false;
+    if(!LensCurrent(system)) {
+        // 1193FA0 can call the camera's activation method. It must
+        // still see the original camera and its actual weak owner.
+        SetCurrent(slot,lens);
+        if(alias!=lens.object)Put<void*>(slot,kSlotCurrent,alias);
+    }
+    return true;
 }
 void TakeOff(unsigned char* system) noexcept {
-    if(LensCurrent(system))SetCurrent(Slot(system,kLensViewport),Weak{});
+    if(!LensCurrent(system))return;
+    auto* const slot=Slot(system,kLensViewport);
+    auto* const owner=System();
+    if(system!=owner && LensCurrent(owner)) {
+        // The stock join made the real lens current before binding.
+        // The shadow borrowed that weak reference, so release it once
+        // from the owning slot and clear the non-owning alias only.
+        SetCurrent(Slot(owner,kLensViewport),Weak{});
+        Put<Weak>(slot,kSlotCurrent,Weak{});
+    } else {
+        if(system!=owner)Put<void*>(slot,kSlotCurrent,lens.object);
+        SetCurrent(slot,Weak{});
+    }
 }
 bool RectIs(const unsigned char* slot,const int* rect) noexcept {
     return std::memcmp(slot+kSlotRect,rect,4*sizeof(int))==0;
@@ -268,8 +300,7 @@ bool ArmPip(unsigned char* system,const Weak& follow) noexcept {
     int rect[4];
     if(!camcorder::PixelRect(camcorder::Share{pipNow.share[0],pipNow.share[1],pipNow.share[2],pipNow.share[3]},w,h,rect))return false;
     rect[0]+=mainRect[0];rect[1]+=mainRect[1];
-    if(!Ensure(system,rect,follow))return false;
-    if(!LensCurrent(system))SetCurrent(Slot(system,kLensViewport),lens);
+    if(!Ensure(System(),rect,follow) || !SelectLens(system))return false;
     pipArmed=true;
     return true;
 }
@@ -279,13 +310,14 @@ void ArmFor(unsigned char* system,unsigned char* camera) noexcept {
     mainCamera=camera;
     const float scopeFov=wantFov.load(std::memory_order_acquire);
     const bool want=installed.load(std::memory_order_acquire) && !refused.load(std::memory_order_acquire) &&
-                    camera && wantCamera.load(std::memory_order_acquire)==camera &&
+                    camera && wantCamera.load(std::memory_order_acquire)==picture::CameraId(camera) &&
                     stepfresh::Fresh(wantAt.load(std::memory_order_acquire)) && !GamePaused() && scopeFov>0.0f;
     unsigned char* const main=Slot(system,0);
     const float w=static_cast<float>(At<int>(main,kSlotWidth)),h=static_cast<float>(At<int>(main,kSlotHeight));
     const float r=scopepip::LensRadius(w,h);
     const int s=scopepip::LensViewSide(r);
-    const Weak follow{At<void*>(main,kSlotCurrent),At<void*>(main,kSlotCurrent+8)};
+    auto* const source=Slot(System(),0);
+    const Weak follow{At<void*>(source,kSlotCurrent),At<void*>(source,kSlotCurrent+8)};
     // The frame wider than the scope (the camera step left it unmagnified): a lens to draw. The stock zoom's frame: none.
     const bool wide=scopepip::Magnification(scopepip::YScale(At<float>(camera,kCamFov)),scopeFov)>=scopepip::kLeast;
     const bool lensWanted=want && w>0.0f && h>0.0f && s>0 && wide;
@@ -294,10 +326,10 @@ void ArmFor(unsigned char* system,unsigned char* camera) noexcept {
         TakeOff(system);return;
     }
     const int rect[4]={At<int>(main,kSlotWidth),At<int>(main,kSlotHeight),s,s};
-    if(!Ensure(system,rect,follow)){TakeOff(system);return;}
+    if(!Ensure(System(),rect,follow)){TakeOff(system);return;}
     lensFov=scopepip::LensViewFov(h,r,scopeFov);
     if(!(lensFov>0.0f)){TakeOff(system);return;}
-    if(!LensCurrent(system))SetCurrent(Slot(system,kLensViewport),lens);
+    if(!SelectLens(system)){TakeOff(system);return;}
     armed=true;
     side.store(s,std::memory_order_release);
 }
@@ -354,11 +386,11 @@ void __fastcall ProjectHook(void* camera,const int* rect) {
     if(!installed.load(std::memory_order_relaxed)){project(camera,rect);return;}
     alignas(16) int localRect[4]{};
     __try {
-        unsigned char* const system=System();
+        unsigned char* const system=Recording();
         const int i=SlotOf(system,rect);
         slotNow=i;
         if(i==0){Forget();slotNow=0;ArmFor(system,static_cast<unsigned char*>(camera));}
-        else if(i==static_cast<int>(kLensViewport) && lens.object && camera==lens.object) {
+        else if(i==static_cast<int>(kLensViewport) && lens.object && picture::CameraId(camera)==lens.object) {
             lensSlot=true;
             if(pipArmed && mainCamera)AimPip(static_cast<unsigned char*>(camera));   // its own place on the screen
             else {
@@ -388,12 +420,13 @@ template<Tail T> void __fastcall TailHook(void* a,void* b,void* c,void* d) {
 }
 
 void __fastcall SubmitHook(void* commandContext) {
+    if(renderrecord::FrontHalf()){submit(commandContext);return;}
     __try {
         lensLast=armed && lensSlot;lensLastSide=lensLast ? Side() : 0;
         const bool show=pipArmed && lensSlot;
         pipShown.store(show,std::memory_order_release);
         if(show && beforeHud)RecordCommand(&PipCommand);
-        if(unsigned char* const system=System())TakeOff(system);
+        if(unsigned char* const system=Recording())TakeOff(system);
         Forget();
     } __except(EXCEPTION_EXECUTE_HANDLER) { pipShown.store(false,std::memory_order_release);lensLast=false;Forget(); }
     submit(commandContext);

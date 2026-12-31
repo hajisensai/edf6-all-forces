@@ -116,6 +116,8 @@
 #include "wheel_probe.h"
 #include "scene_pool.h"
 #include "snapshot_probe.h"
+#include "picture_modes.h"
+#include "picture_shadow.h"
 #include "floatgun.h"
 #include "firstperson.h"
 #include "thermal.h"
@@ -213,6 +215,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
+    M(kPicture,"picture recording",nullptr) \
     M(kSnapshotProbe,"snapshot measurement",nullptr) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
@@ -513,6 +516,7 @@ constexpr InstallEntry kInstalls[]={
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
     // the flip model only behind the developer switch FrameRateFlip). Not with EDF6VR (it paces frames itself).
     {IP::kBeforeAppInit,Id::kFrameRate,&Install<&InstallFrameRate>},
+    {IP::kBeforeAppInit,Id::kPicture,&Install<&picture::Install>},
     {IP::kBeforeAppInit,Id::kNativePerformance,[](const LoadContext&) noexcept {
         if(!Cfg().enabled)return;
         Log("BONES subtree composition: %u/3 native callers redirected",InstallNativeBoneUpdate());
@@ -719,6 +723,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kSimLod,&Call<&simlod::Reset>},
     {RP::kMissionState,Id::kAirframeShape,&Call<&airframe::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
+    {RP::kMissionState,Id::kPicture,&Call<&picture::DropShadow>},
     {RP::kMissionState,Id::kSnapshotProbe,&Call<&snapshot::ResetProbe>},
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
