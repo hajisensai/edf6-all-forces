@@ -970,7 +970,8 @@
     "plugin-core",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -11942,6 +11943,40 @@
    ],
    "scripts": []
   },
+  "sound_async_core": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-sound"
+   ],
+   "scripts": []
+  },
+  "sound_async_guard": {
+   "labels": [
+    "autoturret-tools",
+    "guards",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "sound_async_native": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "sound_engine_check": {
    "labels": [
     "plugin-native",
@@ -12071,7 +12106,6 @@
   "step_ab_report": {
    "labels": [
     "plugin-core",
-    "plugin-native",
     "pylib-model",
     "test-data",
     "testrange",
