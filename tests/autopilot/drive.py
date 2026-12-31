@@ -460,7 +460,7 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
     if new and os.path.lexists(path):
         raise FileExistsError(path)
     os.makedirs(placed_dir(game), exist_ok=True)
-    original = _sha(path)
+    original = None if new else _sha(path)
     kept = None
     if original is not None:
         kept = dest.replace('/', '__').replace('\\', '__')
@@ -471,18 +471,37 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
     while up and not os.path.isdir(os.path.join(game, 'Mods', up)):
         made.insert(0, up)
         up = os.path.dirname(up)
-    # The entry (with its kept name) is on disk before the copy: no file in placed_dir is ever unrecorded. An entry
-    # whose copy or payload never came is harmless to restore_placed (the file still holds its original).
+    # Record the unique sibling before creating it: restore can remove even a half-written file after a kill.
+    temp = f'{NAME}.{os.urandom(16).hex()}.tmp'
+    staged = os.path.join(os.path.dirname(path), temp)
+    digest = hashlib.sha256(payload).hexdigest()
     entries.append({'dest': dest, 'kept': kept, 'original_sha256': original,
-                    'payload_sha256': hashlib.sha256(payload).hexdigest(), 'made_dirs': made})
+                    'payload_sha256': digest, 'made_dirs': made, 'temp': temp})
     _write_manifest(game, entries)
+    created = False
     try:
         if kept:
             shutil.copy2(path, os.path.join(placed_dir(game), kept))   # bytes and mtime
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        f = open(path, 'xb' if new else 'wb')
+        with open(staged, 'xb') as f:
+            created = True
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        if _sha(staged) != digest:
+            raise OSError(f'{dest}: staged payload digest mismatch')
+        if original is not None:
+            os.replace(staged, path)
+        else:
+            os.rename(staged, path)   # Windows: fails atomically if another file arrived meanwhile
     except BaseException:
-        # nothing of the payload written: this placement never happened (its copy and its entry taken back)
+        # An exclusive create that failed never owned the sibling. Never remove the destination here.
+        if created:
+            if os.path.lexists(staged):
+                os.remove(staged)
+            elif _sha(path) != original:
+                # Interrupted just after the rename: restore still needs the entry and the backup.
+                raise
         if kept and os.path.lexists(os.path.join(placed_dir(game), kept)):
             os.remove(os.path.join(placed_dir(game), kept))
         _unmake(game, entries.pop())
@@ -490,8 +509,6 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
         if not entries and not os.listdir(placed_dir(game)):
             os.rmdir(placed_dir(game))
         raise
-    with f:   # a write failing from here on leaves the entry: restore_placed puts the original back
-        f.write(payload)
     print('placed', dest, 'over the original' if original is not None else '(new)')
 
 
@@ -545,6 +562,12 @@ def restore_placed(game: str) -> bool:
     left = []
     for e in reversed(_manifest(game)):
         path = os.path.join(game, 'Mods', e['dest'])
+        if 'temp' in e:
+            if not re.fullmatch(rf'{re.escape(NAME)}\.[0-9a-f]{{32}}\.tmp', e['temp']):
+                raise ValueError(f"invalid placement temporary name: {e['temp']!r}")
+            staged = os.path.join(os.path.dirname(path), e['temp'])
+            if os.path.lexists(staged):
+                os.remove(staged)
         kept = os.path.join(placed_dir(game), e['kept']) if e['kept'] else None
         now = _sha(path)
         if now in (e['payload_sha256'], e.get('previous_sha256', '')) and now != e['original_sha256']:
@@ -695,10 +718,11 @@ class Gate:
         self.pid: int | None = None              # the EDF6.exe the run itself started: the only one its `during` may end
 
     def end(self, state: int, then: Callable[[], None] | None = None) -> None:
-        """At least `state` from now on, and `then` (the quit command) done under the same lock."""
+        """Advance under the lock. Only the first OPEN -> QUITTING sends the quit command."""
         with self.lock:
+            previous = self.state
             self.state = max(self.state, state)
-            if then:
+            if previous == Gate.OPEN and state == Gate.QUITTING and then is not None:
                 then()
 
     def writing(self, release: bool = False):  # noqa: ANN201 - a context manager holding the lock
