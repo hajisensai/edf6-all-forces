@@ -44,7 +44,7 @@ int wmain(int argc,wchar_t** argv) {
     plugintest::FreshDir(dir);
     const auto crew=plugintest::CopyInto(argv[1],dir),turret=plugintest::CopyInto(argv[2],dir);
     const auto ini=plugintest::CopyInto(argv[3],dir);
-    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"}})
+    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"},{L"SceneOcclusion",L"3"}})
         Check(WritePrivateProfileStringW(L"VehicleCrew",key,value,ini.c_str())!=0,"the test's own ini");
     const auto profile=dir/L"profile";
     fs::create_directories(profile);
@@ -89,6 +89,12 @@ int wmain(int argc,wchar_t** argv) {
         return image[site]==0xE8 && thunk[0]==0x48 && thunk[1]==0xB8 && plugintest::OwnerOf(target)==module;
     };
     Check(owned(0x1199696),"the step's end");
+    Check(owned(0x11A309B) && owned(0x11E2589),"frame sync and the opaque pass");
+    Has(log,"GPUFX dynamic clustered point lights EDF+11E2589 -> EDF+112C860: hooked");
+    if(measuring) {
+        HasNot(log,"OCCL inactive");
+        HasNot(log,"OCCL skipped: callbacks occupied");
+    }
     Check(owned(0x705946) && owned(0x705957),"volume smoothing and the sound frame");
     Check(owned(0x1198FF9)==measuring && (!measuring || owned(0xA0FC48)),"the step's start and the physics sleep");
     if(measuring)Has(log,"HOOK perf Havok collide construct=1 dispatch=2/2 sleep=1");   // chained over the sleep, not refused

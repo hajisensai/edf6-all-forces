@@ -3,12 +3,30 @@
 #endif
 #include "scene_draw/occlusion_shader.cpp"
 #include "scene_draw/occlusion.cpp"
+#include "frame_rate.cpp"
+#include "gpufx/lights_install.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
 
 namespace crew {
+unsigned char* image=nullptr;
+// Link the actual frame_rate.cpp; the sync path must never enter other frame modules.
+unsigned unexpectedCalls=0;
+namespace framerateview {
+bool Install() noexcept {++unexpectedCalls;return {};}
+void BeginFrame(std::uint32_t,float) noexcept {++unexpectedCalls;}
+void TakeCounts(unsigned&,unsigned&,unsigned&,unsigned&,unsigned&) noexcept {++unexpectedCalls;}
+}
+void frameobjects::TakeCounts(Counts&) noexcept {++unexpectedCalls;}
+void tickpose::TakeCounts(unsigned&,unsigned&,unsigned&,unsigned&) noexcept {++unexpectedCalls;}
+bool InstallSwapFlip(bool) noexcept {++unexpectedCalls;return {};}
+void SwapFlipUseWaitable(unsigned) noexcept {++unexpectedCalls;}
+void SwapFlipWait() noexcept {++unexpectedCalls;}
+PresentStats SwapFlipPresentStats() noexcept {++unexpectedCalls;return {};}
+bool FramePacingTickWaitInstalled() noexcept {++unexpectedCalls;return {};}
+void SetFramePacingGate(GateWaitFn) noexcept {++unexpectedCalls;}
 namespace scenedraw {
 ID3D11Device* rendererDevice=nullptr;
 ID3D11Device* ViewDevice() noexcept {return rendererDevice;}
@@ -78,9 +96,9 @@ void Logic(float sign,bool reversed) {
     CHECK(Distance(NAN,c)==kSky);
     const float clear=reversed ? 0.f : 1.f,wall=Depth(c,50);
     auto p=MakeGrid(c,64,64);
-    float image[64][67];
-    auto fill=[&](float z) {for(auto& row:image)std::fill_n(row,67,z);};
-    auto build=[&]() {Build(p,image[0],sizeof(image[0]));CHECK(p.valid);};
+    float gridDepth[64][67];
+    auto fill=[&](float z) {for(auto& row:gridDepth)std::fill_n(row,67,z);};
+    auto build=[&]() {Build(p,gridDepth[0],sizeof(gridDepth[0]));CHECK(p.valid);};
     auto hidden=[&](float x,float d,float r=3.f) {
         const float centre[]{x,0,sign*d};
         return Hidden(p,centre,r);
@@ -99,13 +117,13 @@ void Logic(float sign,bool reversed) {
     CHECK(!hidden(0,100,5000));
     CHECK(!hidden(NAN,100));
     CHECK(!hidden(0,INFINITY));
-    for(auto& row:image)std::fill_n(row+32,32,clear);
+    for(auto& row:gridDepth)std::fill_n(row+32,32,clear);
     build();
     CHECK(hidden(-25,100));
     CHECK(!hidden(25,100));
     CHECK(!hidden(0,100));
     fill(wall);
-    image[32][32]=clear;
+    gridDepth[32][32]=clear;
     build();
     CHECK(!hidden(0,100));
     fill(clear);
@@ -228,9 +246,31 @@ struct Commander {
     void end(void* key) {NoteViewEdge(key,data(),false);}
 };
 
+unsigned submits=0;
+SyncSubmitFn installedSync=nullptr;
+void Submit(void* renderer,unsigned vsync) {
+    CHECK(renderer==&submits && vsync==1);
+    ++submits;
+}
+
+void EndFrame() {
+    const auto before=sceneFrame.load();
+    const auto sent=submits;
+    installedSync(&submits,1);
+    CHECK(sceneFrame.load()==before+1 && submits==sent+1);
+}
+
 void Install() {
-    sceneFrame.store(1);
-    NoteFrameEnd();
+    CHECK(!sceneFrame.load() && InstallSync() && sceneFrame.load()==1);
+    auto* call=crew::image+kSyncCall;
+    std::int32_t relative;
+    std::memcpy(&relative,call+1,sizeof(relative));
+    installedSync=reinterpret_cast<SyncSubmitFn>(call+5+relative);
+    // Only the final game submission is replaced in the private image.
+    auto* submit=crew::image+kSyncSubmit;
+    auto* thunk=edf::AllocateNearThunk(submit,reinterpret_cast<void*>(&Submit));
+    CHECK(thunk && edf::RedirectToThunk(submit,submit,5,thunk,edf::Branch::kJump));
+    EndFrame();
     onCollected.store([](void*,unsigned char*) noexcept {});
     InstallOcclusion();
     CHECK(logs==1 && !viewEdges[0].load() && !onOpaque.load());
@@ -251,7 +291,9 @@ void Install() {
     settings.gpuFx=true;
     RefreshOcclusion();
     CHECK(!Ready(settings) && inactiveLogs==1);  // no opaque producer installed at load
-    opaqueInstalled.store(true);
+    CHECK(!opaqueInstalled.load());
+    CHECK(gpufx::InstallLights([](void*,void*,const void*) {}));
+    CHECK(opaqueInstalled.load());
     RefreshOcclusion();
     CHECK(Ready(settings));
     settings.frameRateCap=0;
@@ -495,7 +537,7 @@ void Verify(Warp& w,unsigned width,unsigned height,unsigned left,unsigned top,un
         for(unsigned x=0;x<cols;++x)CHECK(row[x]==expected[y*cols+x]);
     }
     w.context->Unmap(pending->texture.Get(),0);
-    NoteFrameEnd();
+    EndFrame();
     owner.begin(&owner);
     CHECK(h->pyramid.valid && h->built==h->frame-1 && !pending->pending);
     CHECK(h->pyramid.tileX==static_cast<float>(dx)/(2*tile) && h->pyramid.tileY==static_cast<float>(dy)/(2*tile));
@@ -549,7 +591,7 @@ void HistoryLifetime(Warp& w) {
     CHECK(!culled() && copy->pending==first);
     a.end(&a);
     for(int i=0;i<3;++i) {
-        NoteFrameEnd();
+        EndFrame();
         b.begin(&b);
         b.end(&b);
     }
@@ -561,7 +603,7 @@ void HistoryLifetime(Warp& w) {
     // Hold the newer copy aside to isolate expiration of the built pyramid.
     const Slot pending=*copy;
     copy->pending=0;
-    NoteFrameEnd();
+    EndFrame();
     b.begin(&b);
     b.end(&b);
     a.begin(&a);
@@ -569,7 +611,7 @@ void HistoryLifetime(Warp& w) {
     *copy=pending;
     a.end(&a);
     settings.frameRateCap=0;
-    for(int i=0;i<3;++i)NoteFrameEnd();  // no view edges during this hot switch
+    for(int i=0;i<3;++i)EndFrame();  // no view edges during this hot switch
     settings.frameRateCap=170;
     a.begin(&a);
     CHECK(!culled() && !copy->pending && !h->pyramid.valid);
@@ -606,7 +648,7 @@ void MovingOccluder(unsigned hz,unsigned lag,float distance) {
     ResetOcclusion();
     unsigned run=0,peak=0,hidden=0,visible=0;
     for(int f=-10;f<=10;++f) {
-        NoteFrameEnd();
+        EndFrame();
         owner.begin(&owner);
         auto* h=Current(owner.view());
         CHECK(h);
@@ -667,7 +709,7 @@ void CameraMotion(Warp& w,Motion motion,const char* name) {
         camera.view[12]=-eyeX;
         camera.view[14]=-eyeZ;
         edf::Put(owner.view(),0x20,camera);
-        NoteFrameEnd();
+        EndFrame();
         owner.begin(&owner);
         auto* h=Current(owner.view());
         CHECK(h);
@@ -759,7 +801,7 @@ int main(int argc,char** argv) {
     const auto* base=reinterpret_cast<const unsigned char*>(module);
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     CHECK(nt->FileHeader.TimeDateStamp==0x678CCB46 && nt->FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64);
-    CHECK(FreeLibrary(module));
+    crew::image=reinterpret_cast<unsigned char*>(module);
     for(float sign:{1.f,-1.f})for(bool reverse:{false,true}) {
         Logic(sign,reverse);
         NearPlane(sign,reverse);
@@ -767,6 +809,8 @@ int main(int argc,char** argv) {
     }
     Install();
     Devices();
+    CHECK(!unexpectedCalls);
+    CHECK(FreeLibrary(module));
     std::printf("scene_occlusion: %u checks passed\n",checks);
     return 0;
 }
