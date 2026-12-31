@@ -317,6 +317,23 @@ void Resleep() {
     testRosters.Erased(w.Row(),&w.Obj(1));
 }
 
+// A manager rebuilt at the old addresses: same row, sentinel and node, but the node holds another object.
+void RecycledNode() {
+    World w(Mode::fast,2);
+    Message m;
+    testRosters.Reset();
+    for(int i:{0,1})w.Obj(i).Table(exceptional.data());
+    w.Add(0);
+    w.Send(m);
+    auto* node=Rd<unsigned char*>(Rd<void*>(w.Row(),0),0);
+    CHECK(Rd<void*>(node,target_grid::kNodeValue)==&w.Obj(0));
+    Write(node,target_grid::kNodeValue,&w.Obj(1));
+    testRosters.Inserted(w.Row(),&w.Obj(1));
+    visits.clear();
+    w.Send(m);
+    CHECK(visits==std::vector<int>{1});
+}
+
 // Rebind leaves and the root so even a copy retaining its original sentinel is exercised.
 void SwapRoots(World& a,World& b) {
     auto* x=Rd<unsigned char*>(a.Row(),0);
@@ -609,6 +626,7 @@ int main(int argc,char** argv) {
     Mutations();
     ReplaceTrees();
     Resleep();
+    RecycledNode();
     Differential(500);
     std::array<unsigned char,14> jump{0xFF,0x25};
     Write(jump.data(),6,&Activate);
@@ -617,6 +635,12 @@ int main(int argc,char** argv) {
     Differential(32,table);
     CHECK(rosters.stats.checked>0 && !rosters.stats.mismatched && misses==1);
     ReportTeamWake(1);
+    CHECK(rosters.stats.checked>0);
+    World w(Mode::plugin,0);
+    Write(image,0x20B2978,w.mgr);
+    ReportTeamWake(1);
+    Write<void*>(image,0x20B2978,nullptr);
+    CHECK(!rosters.stats.broadcasts && !rosters.stats.checked && w.Lock()->RecursionCount==0);
     std::printf("team wake: %llu checks passed, one intentional shadow mismatch\n",checks);
     return 0;
 }

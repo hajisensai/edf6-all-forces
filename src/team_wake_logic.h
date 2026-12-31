@@ -142,14 +142,15 @@ private:
         ++r.version;
         if(!r.built)return nullptr;
         const auto size=Rd<std::uint64_t>(row,target_grid::kRowSize);
-        if(r.head!=Rd<const void*>(row,target_grid::kRowHead) ||
-           (size==r.size ? !r.Current(generation_) : (insert ? size!=r.size+1 : size+1!=r.size))) {
+        // An unchanged count proves nothing: a new manager at recycled addresses can put another object
+        // in the very node this roster was built from. Node addresses alone must not vouch for its members.
+        if(r.head!=Rd<const void*>(row,target_grid::kRowHead) || (insert ? size!=r.size+1 : size+1!=r.size)) {
             r.built=false;
             return nullptr;
         }
         // A whole-tree copy of equal size may precede this notification. Do not bless unrelated
         // endpoint changes when Sync records the new size. Only read nodes from the live tree.
-        if(size!=r.size && r.size && size) {
+        if(r.size && size) {
             const auto* first=Rd<const void*>(r.head,target_grid::kNodeLeft);
             const auto* last=Rd<const void*>(r.head,target_grid::kNodeRight);
             if((first!=r.first && last!=r.last) ||

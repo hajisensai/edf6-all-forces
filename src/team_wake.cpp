@@ -8,6 +8,7 @@
 #include "edf/patch.h"
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace crew {
 namespace teamwake {
@@ -222,11 +223,18 @@ bool InstallTeamWake() noexcept {
 
 void ReportTeamWake(unsigned frames) noexcept {
     using namespace teamwake;
-    const auto s=rosters.stats;
-    const double ms=std::chrono::duration<double,std::milli>(elapsed).count();
-    rosters.stats={};
-    elapsed={};
-    if(!stockNext || !frames || !Cfg().perfProbe)return;
+    void* const mgr=stockNext ? Rd<void*>(image,0x20B2978) : nullptr;
+    if(!mgr)return;
+    Stats s;
+    Clock::duration spent{};
+    {
+        // Broadcasts count under the manager lock, from any thread.
+        ManagerLock guard(mgr);
+        s=std::exchange(rosters.stats,{});
+        spent=std::exchange(elapsed,{});
+    }
+    if(!frames || !Cfg().perfProbe)return;
+    const double ms=std::chrono::duration<double,std::milli>(spent).count();
     Log("PERF TEAMWAKE %u frames: broadcasts %llu, members %llu, visited %llu, rebuilds %llu, "
         "shadow checked/mismatched %llu/%llu, wall %.4f ms/frame",
         frames,s.broadcasts,s.members,s.visited,s.rebuilds,s.checked,s.mismatched,ms/frames);
