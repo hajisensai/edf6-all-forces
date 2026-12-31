@@ -33,6 +33,7 @@
 #include "bullet_expand_cull.h"
 #include "particle_throttle.h"
 #include "perf_hud.h"
+#include "perf_standard.h"
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 
@@ -1221,7 +1222,7 @@ void Max(std::atomic<long long>& m,long long v) noexcept {
     while(v>was && !m.compare_exchange_weak(was,v,std::memory_order_relaxed)){}
 }
 
-void CloseFrame(LONGLONG now) noexcept {
+std::uint32_t CloseFrame(LONGLONG now) noexcept {   // the steps the frame took
     const double ms=static_cast<double>(now-cur.begin)*tickMs;
     const SceneStep s=SceneStepNow();
     const std::uint32_t steps=s.scene && s.scene==cur.scene ? s.count-cur.step : 0u;
@@ -1304,6 +1305,7 @@ void CloseFrame(LONGLONG now) noexcept {
             static_cast<double>(e.process-cur.cpu.process)/wall,
             all>0.0 ? static_cast<double>(e.busy-cur.cpu.busy)/all*cores : 0.0,cores);
     }
+    return steps;
 }
 
 void TryPresentHook() noexcept;
@@ -1342,7 +1344,9 @@ void __fastcall InputHook(void* input) {
        primerwatchdata::histories.Expired(Cfg().debug && Cfg().perfCombat,stepfresh::Now()))
         primerwatchdata::Reset();
     perfhud::FrameMarked(now);
-    if(cur.open)CloseFrame(now);
+    unsigned stepped=0;
+    if(cur.open)stepped=CloseFrame(now);
+    if(perfstandard::on)perfstandard::Frame(stepped);
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
     cur.startCycles=cycles;
@@ -1359,14 +1363,18 @@ void __fastcall InputHook(void* input) {
     if(split && !presentTried)TryPresentHook();
 }
 void __fastcall UpdateHook(void* system,float dt,std::uint32_t steps) {
+    if(perfstandard::on)perfstandard::UpdateBegin();
     const LONGLONG t=Qpc();
     nextUpdate(system,dt,steps);
     cur.update+=Qpc()-t;
+    if(perfstandard::on)perfstandard::UpdateEnd();
 }
 void __fastcall DrawHook(void* system,std::uint8_t a,std::uint8_t b) {
+    if(perfstandard::on)perfstandard::DrawBegin();
     const LONGLONG t=Qpc();
     nextDraw(system,a,b);
     cur.draw+=Qpc()-t;
+    if(perfstandard::on)perfstandard::DrawEnd();
 }
 void* __fastcall ResolveHook(void* a,void* b,void* c,void* d) {
     const LONGLONG t=Qpc();
@@ -1440,6 +1448,7 @@ void ReportCommands(unsigned frames) noexcept {
 }
 
 void* __fastcall FenceHook(void* a,void* b,void* c,void* d) {
+    if(perfstandard::on)perfstandard::Fence();
     if(!cur.fenceBegin && cur.startCycles) {
         const auto cycles=threadcpu::Cycles();
         if(cycles>cur.startCycles)cur.preFenceCycles=cycles-cur.startCycles;
@@ -1535,6 +1544,7 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
         ringTail.store(tail+1,std::memory_order_release);
     }
     presentInbox.Push(t,done,q.own,q.stepped);
+    if(perfstandard::on)perfstandard::Presented();
     return hr;
 }
 
@@ -1615,7 +1625,10 @@ template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
     long long begin=0,end=0;
     std::memcpy(&begin,p+0x10,sizeof(begin));std::memcpy(&end,p+0x18,sizeof(end));
     perfhud::ScopeEnded(I,end-begin);
-    if constexpr(I<perfhud::kStepScopes)cur.phase[I]+=end-begin;
+    if constexpr(I<perfhud::kStepScopes) {
+        cur.phase[I]+=end-begin;
+        if(perfstandard::on)perfstandard::PhaseEnd(I);
+    }
     // These boundaries are active with and without diagnostic logging.
     // No frame or step waits for the speculative OS query.
     if constexpr(I==perfhud::kSafe || I==perfhud::kRender)edf::FinishStepPrefetch();
@@ -1730,6 +1743,7 @@ void Install() noexcept {
     }
     Log("HOOK perf split=%d submits=%u/%zu meshes=%u/%zu (PerfProbe=1: the frame's parts, the draw counts)",whole,subs,
         std::size(kSubmitCalls),mesh,std::size(kMeshCalls));
+    if(whole && inputScopes)perfstandard::Start();   // the PERF STD rows: every boundary they count between is in
     bool commands=false;
     if(edf::Matches(image,kCommandReadCall-10,kCommandLoopSig,sizeof(kCommandLoopSig)))
         edf::RedirectCall(image+kCommandReadCall,image+kCommandRead,reinterpret_cast<void*>(&ReadCommand),commands);
