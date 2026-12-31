@@ -5,6 +5,7 @@
 #include "picture_shadow.h"
 #include "frame_rate.h"
 #include "config.h"
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
@@ -13,6 +14,8 @@ crew::Config config;
 crew::renderrecord::Halves slots{};
 bool timing=true,fence=true;
 unsigned owners=0,patches=0,failed=0,checks=0,errors=0,windowCount=0;
+unsigned unsupported=0;
+char notice[256]{};
 int systemObject=0,pictureObject=1;
 crew::picture::Shadow state=crew::picture::Shadow::kOk;
 void Check(bool ok,const char* reason) {
@@ -27,6 +30,13 @@ const Config& Cfg() noexcept {return config;}
 bool RecordDriverReady() noexcept {return timing;}
 void Log(const char* message,...) noexcept {
     if(std::strstr(message,"PICTURE refused"))++errors;
+    if(std::strstr(message,"PICTURE unavailable ")) {
+        std::va_list args;
+        va_start(args,message);
+        std::vsnprintf(notice,sizeof(notice),message,args);
+        va_end(args);
+        ++unsupported;
+    }
 }
 namespace renderrecord {
 bool Install() noexcept {++owners;return true;}
@@ -34,6 +44,9 @@ bool InstallSplit(Halves parts) noexcept {slots=parts;return true;}
 }
 namespace picture {
 unsigned poseInstalls=0,poseResets=0;
+unsigned cameraInstalls=0,cameraResets=0;
+bool InstallCameras() noexcept {++cameraInstalls;return poseInstalls==1;}
+void ResetCameras() noexcept {++cameraResets;}
 bool InstallPoses() noexcept {++poseInstalls;return true;}
 void ResetPoses() noexcept {++poseResets;}
 bool InstallShadow() noexcept {return fence;}
@@ -53,10 +66,67 @@ bool PrepareRecording(renderrecord::Draw& first,renderrecord::Draw& last) noexce
 } // namespace picture
 } // namespace crew
 
+namespace {
+void TestUnavailable() {
+    using namespace crew::picture;
+    const auto saved=config;
+    const auto first=unsupported;
+    config.splitRecord=0;config.snapshotPoses=0;config.splitRing=1;
+    Latch();Latch();
+    Check(!Now().Bits() && !slots.enabled() && Installed(),"unavailable ring does not arm its prerequisites");
+    Check(unsupported==first+1 && !std::strcmp(notice,
+          "PICTURE unavailable reason=unsupported requested=040 required=041 active=000 missing=040"),
+          "report a rejected request even without a mode transition, once");
+    config.splitRecord=1;
+    Latch();Latch();
+    Check(Now().Bits()==1 && slots.enabled() && unsupported==first+2 &&
+          std::strstr(notice,"requested=041 required=041 active=001 missing=040"),
+          "a rejected ring leaves independently requested recording on");
+    config.snapshotPoses=1;
+    Latch();
+    Check(Now().Bits()==3 && unsupported==first+3 && std::strstr(notice,"active=003 missing=040"),
+          "a rejected ring preserves independent poses");
+    config.splitRing=0;config.splitApp=1;
+    Latch();
+    Check(Now().Bits()==3 && unsupported==first+4 &&
+          std::strstr(notice,"requested=083 required=0FF active=003"),"application halves need the ring");
+    config.splitApp=0;config.pictureThread=1;
+    Latch();
+    Check(Now().Bits()==3 && unsupported==first+5 &&
+          std::strstr(notice,"requested=103 required=1FF active=003"),"thread cannot be enabled independently");
+    config.pictureThread=0;
+    Latch();
+    Check(unsupported==first+5 && Now().Bits()==3,"supported requests do not warn");
+    config.pictureThread=1;
+    Latch();
+    Check(unsupported==first+6,"re-request after clearing must warn again");
+    ResetWindow();
+    Latch();
+    Check(unsupported==first+7,"new scene gets an independent capability notice");
+    config.pictureThread=0;config.snapshotProbe=1;
+    Latch();
+    Check(unsupported==first+8 && Now().Bits()==1 &&
+          std::strstr(notice,"reason=snapshot_probe requested=003 required=003 active=001 missing=002"),
+          "the snapshot probe must not imply pose publication");
+    config=saved;
+    Latch();
+    Check(Installed() && slots.enabled(),"unavailable features do not permanently refuse the driver");
+}
+} // namespace
+
 int main(int argc,char** argv) {
     using namespace crew::picture;
     config.enabled=true;
     Check(!config.pictureSplit && !config.splitRecord && !Install() && !patches && !owners,"off by default");
+    Latch();
+    Check(!unsupported,"off by default is silent");
+    config.splitRing=1;
+    Latch();Latch();
+    Check(unsupported==1 && !std::strcmp(notice,
+          "PICTURE unavailable reason=not_installed requested=040 required=041 active=000 missing=041") &&
+          !patches && !owners,"late request without startup ownership");
+    config.splitRing=0;
+    Latch();
     config.pictureSplit=1;config.frameRateCap=0;
     Check(!Install() && !patches && !owners,"no frame gate");
     config.frameRateCap=170;
@@ -84,9 +154,15 @@ int main(int argc,char** argv) {
         config.snapshotPoses=1;
         Latch();
         Check(poseInstalls==1 && Now().poses && PosesLatched(),"late pose activation");
+        config.snapshotCamera=1;
+        Latch();
+        Check(cameraInstalls==1 && Now().camera && slots.privateProjection && slots.privateProjection(),
+              "private camera selected only after the pose listener");
         config.snapshotProbe=1;
         Latch();
         Check(!Now().poses && !PosesLatched() && poseResets && Now().record,"probe owns the only reader");
+        Check(!Now().camera && !slots.privateProjection() && cameraResets,"probe closes the camera window");
+        config.snapshotCamera=0;
         config.snapshotProbe=0;
         config.snapshotPoses=0;
         config.splitRecord=0;
@@ -95,6 +171,7 @@ int main(int argc,char** argv) {
         config.splitRecord=1;
         Latch();
         Check(slots.enabled(),"hot enable");
+        TestUnavailable();
         state=Shadow::kBroken;
         Check(!slots.window(&systemObject) && !Now().Bits(),"permanent stop after binding failure");
     }

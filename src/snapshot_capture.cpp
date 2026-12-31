@@ -384,7 +384,12 @@ bool CaptureStep(std::int64_t moment,Captured& out) {
     to.rows=w.Reserve<RootRow>(Section::Roots,rows);
     to.bones=w.Reserve<BoneRow>(Section::Poses,bones);
     Cameras(system,w);
-    if(!to.rows || !to.bones){main.Abandon();return false;}
+    auto* clock=w.Reserve<EnvironmentRow>(Section::Environment,1);
+    if(!to.rows || !to.bones || !clock){main.Abandon();return false;}
+    // The application advances this clock at 1198E1C only when these
+    // two masks have no bits in common. Keep the actual step's value.
+    clock->shaderTime=At<float>(system,0xCE4);
+    clock->paused=(At<std::uint32_t>(system,0xCD8)&At<std::uint32_t>(system,0xCDC))!=0;
     if(workers::ParallelFor(workers::Lane::Sim,static_cast<std::uint32_t>(n),12,&Copy,&to)){main.Abandon();return false;}
     SnapshotHeader h;
     h.tick=At<std::uint32_t>(system,kTick);

@@ -87,8 +87,11 @@ void ProjectHook(void* camera,const int* rect) {
     const bool first=recordOpen;
     recordOpen=false;
     void* const owner=drawingCopy ? const_cast<void*>(halves.identity(camera)) : camera;
+    // The sampler, gun shake and occlusion box turns must all see the
+    // same private image. No transient write through the simulation key.
+    const bool privateView=owner!=camera && halves.privateProjection && halves.privateProjection();
     for(const renderrecord::Project project:recordProjects)
-        if(project)project(owner,rect,first);
+        if(project)project(privateView ? camera : owner,rect,first);
     if(owner!=camera)halves.syncInputs(camera);
 }
 }  // namespace

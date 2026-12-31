@@ -119,6 +119,12 @@ void Basic() {
     auto* const layers=Get<Byte*>(copy,0x178);
     Check(layers && layers!=first.layers,"independent shadow cascades");
     c[0x220]=54;c[0x24]=33;c[0xB04]=12;
+    modes.camera=true;
+    copy[0x220]=72;copy[0x24]=41;copy[0xB04]=13;
+    CopyProjectionInputs(copy);
+    Check(copy[0x220]==72 && copy[0x24]==41 && copy[0xB04]==13 && c[0x220]==54 &&
+          c[0x24]==33 && c[0xB04]==12,"private projection cannot be overwritten from the step");
+    modes.camera=false;
     CopyProjectionInputs(copy);
     Check(copy[0x220]==54 && copy[0x24]==33 && copy[0xB04]==12,"callback inputs copied");
     copy[0x40]=1;copy[0x70]=2;copy[0xF1]=3;copy[0x1A0]=4;copy[0x190]=5;copy[0x200]=6;

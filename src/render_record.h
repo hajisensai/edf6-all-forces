@@ -44,6 +44,7 @@ struct Halves {
     void (*complete)() noexcept;
     const void* (*identity)(const void*) noexcept;
     void (*syncInputs)(void*) noexcept;
+    bool (*privateProjection)() noexcept=nullptr; // all projection turns use the same writable camera
 };
 bool InstallSplit(Halves parts) noexcept;
 bool FrontHalf() noexcept;

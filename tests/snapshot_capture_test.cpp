@@ -145,9 +145,15 @@ void Window() {
     World w;
     w.listed.push_back(Make(kInside));w.listed.push_back(Make(kInside));
     w.tick=18;w.Lay();w.Record(nullptr);
+    Put<unsigned>(w.system.get(),0xCD8,6);
+    Put<unsigned>(w.system.get(),0xCDC,2);
+    Put<float>(w.system.get(),0xCE4,12.125f);
     Captured c;
     Expect(Capture(2000,c) && c.models==2,"two owners in a new capture");
     const auto view=Main().AcquireLast(w.tick,.3f);
+    const auto* env=view?view.cur->Data<EnvironmentRow>(Section::Environment):nullptr;
+    Expect(env && view.cur->Rows(Section::Environment)==1 && env->paused && env->shaderTime==12.125f,
+           "capture publishes the clock and intersects the pause masks");
     RecordedPose rows[2]{};
     auto* const owner=w.listed[0]->memory.get();
     auto& model=*w.listed[0]->models[0];
