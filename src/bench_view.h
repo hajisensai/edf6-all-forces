@@ -6,7 +6,8 @@
 //  - "on eye=x,y,z look=x,y,z stand=x,z": the player put on the ground at `stand`, his armour kept full every step, put
 //    back when something throws him off; the camera held from eye to look (camcorder.h CamcorderScript).
 //  - "off": both let go.
-// No hit reaches him while it is on, so nothing hurts him or throws him off (BenchViewHolds). He is not made invincible:
+// No hit reaches him while it is on, so nothing hurts him or throws him off (BenchViewHolds), and no ant carries him away
+// (2026-12-31: seven seconds and 95 m in its jaws, whatever put him back). He is not made invincible:
 // the friends' and enemies' choice of targets leaves such objects out (wastedfire.cpp).
 // A line a second, "BENCHVIEW t= alive= hp= drift= pulls= off= shown= eyeoff= turn= running= enemies=": what the picture's
 // camera and the mission really were. The bench throws a step away whose lines are missing or wrong.

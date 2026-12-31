@@ -26,6 +26,11 @@ using namespace benchview;
 constexpr unsigned kMissionMgr=0x20B28A8,kIsRunning=0x1F68B0;
 const unsigned char kIsRunningSig[]={0x48,0x8B,0x49,0x40,0x48,0x85,0xC9,0x75,0x03,0x32,0xC0,0xC3,0xE9};
 constexpr ULONGLONG kBeatMs=1000;
+// GameObject +0x380 bit 1: may be seized. The ants' search for one to seize reads it (0x4E89E3) and so does the seizing
+// itself (slot 9's 0x54A530, 0x54A774: without it the message is refused and +0x39C stays); a human's constructor and his
+// return to his feet set it (0x56AA20, 0x572EDA), so it is cleared every step. The choice of targets reads bits 0 and 7.
+constexpr std::size_t kFlags=0x380;
+constexpr std::uint32_t kSeizable=2;
 
 struct Bench {
     Command cmd;
@@ -54,6 +59,8 @@ bool Stand(unsigned char* human) noexcept {
 void Stop(const char* why) noexcept {
     if(!live.exchange(false))return;
     benchHeld=nullptr;
+    if(unsigned char* const human=PlayerHuman();human && Readable(human,kFlags+4))
+        Put<std::uint32_t>(human,kFlags,At<std::uint32_t>(human,kFlags)|kSeizable);
     CamcorderScriptOff();
     Log("BENCHVIEW off: %s",why);
 }
@@ -90,6 +97,7 @@ void Tick() noexcept {
     benchHeld=human;
     const bool alive=human && Readable(human,kHp+4) && !human[kDead] && At<float>(human,kHp)>0.0f;
     if(alive) {
+        Put<std::uint32_t>(human,kFlags,At<std::uint32_t>(human,kFlags)&~kSeizable);
         const float most=At<float>(human,kHpMax);
         bench.lowest=(std::min)(bench.lowest,most>0.0f ? At<float>(human,kHp)/most : 0.0f);
         const float full=(std::max)(most,kHealth);
