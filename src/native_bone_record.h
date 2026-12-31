@@ -23,7 +23,12 @@ using Visit=void(__fastcall*)(Object);
 inline void Warm(Address at) noexcept {
     _mm_prefetch(reinterpret_cast<const char*>(at),_MM_HINT_T0);
 }
+// Who hears of every skeleton the walk's objects copy (native_bone_update.cpp SyncPose): snapshot_capture.cpp, only
+// while its measurement runs. `recording` is the object whose slot runs, kept only then. Owner thread.
+inline void(__fastcall* heard)(Object owner,Object skeleton) noexcept=nullptr;
+inline Object recording=nullptr;
 inline void Invoke(Object obj) {
+    if(heard)recording=obj;
     const auto* table=edf::At<const unsigned char*>(obj,0);
     edf::At<Visit>(table,0x18)(obj);
 }
@@ -157,6 +162,7 @@ inline void __fastcall Walk(Object const* first,Object const* end) {
         if(plan.measure)history->trial.Report(plan.warm,count,list,perfprobe::work::Now()-start);
     } __finally {
         active=prior;
+        recording=nullptr;
         if(owner)busy.clear(std::memory_order_release);
     }
 }

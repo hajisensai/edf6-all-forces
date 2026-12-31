@@ -16,6 +16,9 @@
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
     int d3dCalls=0;                 // developer: record the D3D11 calls to local files (src/d3d_calls): 1 counts, 2 also samples their time. Read once at the device creation
     int soundAsync=0;               // measurement only: 1 sound thread, 0 inline with the same playback tokens
+    int snapshotProbe=0;            // developer: the split of simulation and picture measured (snapshot_probe.h): 1 D1, 2 D2, 3 rounds of base, D1, D2; hooks only when not 0 at start
+    int snapshotProbeSeconds=45;    // developer: seconds a SnapshotProbe stage lasts
+    int snapshotProbeDelay=20;      // developer: seconds of the mission before SnapshotProbe begins
     int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
@@ -757,6 +760,9 @@
     n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
     n.d3dCalls=ReadInt(L"D3DCalls",static_cast<DWORD>(n.d3dCalls));
     n.soundAsync=ReadInt(L"SoundAsync",static_cast<DWORD>(n.soundAsync));
+    n.snapshotProbe=ReadInt(L"SnapshotProbe",static_cast<DWORD>(n.snapshotProbe));
+    n.snapshotProbeSeconds=ReadInt(L"SnapshotProbeSeconds",static_cast<DWORD>(n.snapshotProbeSeconds));
+    n.snapshotProbeDelay=ReadInt(L"SnapshotProbeDelay",static_cast<DWORD>(n.snapshotProbeDelay));
     n.sceneWorkers=ReadInt(L"SceneWorkers",static_cast<DWORD>(n.sceneWorkers));
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
@@ -1397,6 +1403,9 @@
     n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
     n.d3dCalls=static_cast<int>(FixInt("D3DCalls",n.d3dCalls,0,2));
     n.soundAsync=static_cast<int>(FixInt("SoundAsync",n.soundAsync,0,1));
+    n.snapshotProbe=static_cast<int>(FixInt("SnapshotProbe",n.snapshotProbe,0,3));
+    n.snapshotProbeSeconds=static_cast<int>(FixInt("SnapshotProbeSeconds",n.snapshotProbeSeconds,5,600));
+    n.snapshotProbeDelay=static_cast<int>(FixInt("SnapshotProbeDelay",n.snapshotProbeDelay,0,3600));
     n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
     n.preloadMode=static_cast<int>(FixInt("PreloadMode",n.preloadMode,0,2));
     n.crewDelayMs=FixInt("CrewDelayMs",static_cast<int>(n.crewDelayMs),0,600000);

@@ -728,6 +728,19 @@ src/smokecap.cpp	Slot	vp	mission	尾焰截帧工具在空测试场里用的开�
 src/smokecap.cpp	-	shotFrom,shotAim	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
 src/smokecap.cpp	-	skyOffset	vector	天空球顶点与机位之差，是偏移量；截帧开发工具
 src/smokecap.cpp	Sample	p	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
+src/snapshot.h	SnapshotHeader	origin	world	Absolute origin stamped at publication. Never shifted with local data.
+src/snapshot.h	RootRow	rot	vector	Orientation quaternion.
+src/snapshot.h	RootRow	pos	local	Frozen relative to the containing snapshot's origin.
+src/snapshot.h	RootRow	centre,radius	local	Culled against the camera of the same snapshot. Radius is a distance.
+src/snapshot.h	BoneRow	m	local	Immutable matrix in snapshot coordinates. BlendBone adjusts the previous row by the origin delta.
+src/snapshot.h	CameraRow	world	local	Immutable camera in snapshot coordinates. SetViews adjusts the previous camera by the origin delta.
+src/snapshot_capture.cpp	Last	pos,up,ahead	moved	Origin callback adds the offset to the last position. The other members are directions.
+src/snapshot_capture.cpp	-	origin	world	Cumulative inverse shift recorded in each new SnapshotHeader.
+src/snapshot_picture.h	Instance	world	frame	Output of this picture only. Cleared or regenerated on the next Make.
+src/snapshot_picture.h	Picture.Volume	eye,right,up,ahead,sideX,sideZ,topY,topZ,reach	frame	SetViews rebuilds the eye and planes each picture.
+src/snapshot_picture.h	Picture.Box	centre,radius	local	Make rebases the picture's cached boxes from sceneryOrigin_ into the current snapshot.
+src/snapshot_picture.h	Picture	alpha_,shift_	vector	Blend factor and displacement from previous snapshot to current.
+src/snapshot_picture.h	Picture	sceneryOrigin_	world	Absolute origin of the last picture's cached scenery.
 src/sortie_plan.h	RunSpec	x,z,half	vector	进场航向的单位向量与扫射线半长，不是位置
 src/sortie_plan.h	Line	at	moved	喷气机把航线存在 sortie.line / ferryLine 里跨帧飞，由 jet.cpp 的钩子移
 src/sortie_plan.h	Line	dir	vector	航线方向

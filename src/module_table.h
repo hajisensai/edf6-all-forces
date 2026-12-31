@@ -113,6 +113,7 @@
 #include "unit_stats.h"
 #include "wheel_probe.h"
 #include "scene_pool.h"
+#include "snapshot_probe.h"
 #include "floatgun.h"
 #include "firstperson.h"
 #include "thermal.h"
@@ -210,6 +211,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
+    M(kSnapshotProbe,"snapshot measurement",nullptr) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
     M(kSimLod,"sim lod",nullptr) \
@@ -686,6 +688,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kSceneMapPoses,&Install<&scenedraw::InstallMapPoses>},
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
+    {IP::kLast,Id::kSnapshotProbe,&Install<&snapshot::InstallProbe>},   // SnapshotProbe is off by default.
     {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
@@ -710,6 +713,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
     {RP::kMissionState,Id::kSimLod,&Call<&simlod::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
+    {RP::kMissionState,Id::kSnapshotProbe,&Call<&snapshot::ResetProbe>},
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
     {RP::kMissionState,Id::kGunShake,&Call<&ResetGunShake>},
