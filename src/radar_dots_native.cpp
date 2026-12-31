@@ -30,7 +30,7 @@ void __fastcall DotsHook(const unsigned char* hud,const unsigned char* ctx,const
     std::memcpy(&context,ctx+8,sizeof(context));
     if(!batch->Ready(context)) {
         static bool told=false;
-        if(!told){told=true;Log("RADAR dots: no batch on this device, drawn by the game");}
+        if(!told){told=true;Log("RADAR dots: no batch on this context, drawn by the game");}
         stock(hud,ctx,list,pose,colour,centre);
         return;
     }
@@ -42,7 +42,14 @@ void __fastcall DotsHook(const unsigned char* hud,const unsigned char* ctx,const
     std::memcpy(&frame.size,hud+0x8B4,4);
     const radar::Trig trig{reinterpret_cast<float(*)(float,float)>(image+kAtan2),
                            reinterpret_cast<float(*)(float)>(image+kSin),reinterpret_cast<float(*)(float)>(image+kCos)};
-    batch->Draw(frame,trig,list->data+4,static_cast<std::uint32_t>(list->count-1));
+    const std::uint64_t drawn=1+batch->Draw(frame,trig,list->data+4,static_cast<std::uint32_t>(list->count-1));
+    if(drawn>=list->count)return;
+    static bool told=false;
+    if(!told){told=true;Log("RADAR dots: %llu of %llu drawn by the game (raster state, viewport or memory)",list->count-drawn,list->count);}
+    List rest=*list;
+    rest.data+=4*drawn;
+    rest.count-=drawn;
+    stock(hud,ctx,&rest,pose,colour,centre);
 }
 }
 bool InstallRadarDots() noexcept {

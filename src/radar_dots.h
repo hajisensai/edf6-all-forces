@@ -11,7 +11,7 @@ struct alignas(16) Instance {
     float row[3][4];     // the quad's world matrix, transposed as the stock shader reads it
     float foot;          // the line's lower end; its upper end and x are row[1][3] and row[0][3]
     float half;          // half the quad's side, negative beyond the radar's range
-    float width,height;  // the viewport; a negative height: lines are quads (MultisampleEnable), else aliased
+    float width,height;  // the viewport
 };
 static_assert(sizeof(Instance)==64);
 

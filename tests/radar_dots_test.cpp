@@ -2,7 +2,7 @@
 // sample by sample. radar_dots_test [EDF.dll] [--hardware]
 //   no EDF.dll  the stock shaders are the two pairs below, rewritten from what the game's do
 //   EDF.dll     the game's own shader bytes, and its dot function run on the same dots: every matrix, rectangle and line
-//   --hardware  the same pictures on the default adapter, and the CPU time of both ways (printed, not judged)
+//   --hardware  the same pictures on the default adapter, and the CPU time of both ways (the time printed, not judged)
 #include "radar_dots_draw.h"
 #include "radar_dots_shader.h"
 #include <d3dcompiler.h>
@@ -53,6 +53,16 @@ struct Scene {
     bool tilted;        // a perspective HUD
     float fade;
     unsigned seed;
+    // The rest of what the game may have bound.
+    D3D11_CULL_MODE cull=D3D11_CULL_NONE;
+    bool counter=false;             // FrontCounterClockwise
+    float left=0,top=0;             // the viewport's corner; it reaches the target's far one
+    bool scissor=false,depth=false; // a rectangle across the picture; a depth plane through it, tested and not written
+    // The state the batch leaves to the game: none of the dots after the first is its.
+    bool Refused() const {
+        return lineQuads || (cull==D3D11_CULL_BACK && counter) || (cull==D3D11_CULL_FRONT && !counter) ||
+               left!=std::floor(left) || top!=std::floor(top);
+    }
 };
 constexpr Scene kScenes[]={
     {"plain",1280,720,8,false,350,false,false,0,1},{"crowd",1280,720,8,false,1641,true,false,0,2},
@@ -60,6 +70,15 @@ constexpr Scene kScenes[]={
     {"one sample",1280,720,1,false,350,true,false,0,5},{"tilted",1280,720,8,false,200,true,true,.0002f,6},
     {"tilted line quads",1280,720,8,true,200,true,true,0,7},{"one dot",640,360,8,false,1,true,false,0,8},
     {"two dots",640,360,8,false,2,true,false,0,9},
+    {"back culled",1280,720,8,false,350,true,false,0,10,D3D11_CULL_BACK},
+    {"back culled, tilted",1280,720,8,false,200,true,true,0,11,D3D11_CULL_BACK},
+    {"back culled, counter-clockwise",1280,720,8,false,350,true,false,0,12,D3D11_CULL_BACK,true},
+    {"front culled",1280,720,8,false,350,true,false,0,13,D3D11_CULL_FRONT},
+    {"right half",1280,720,8,false,350,true,false,0,14,D3D11_CULL_NONE,false,640,0},
+    {"far corner, cut",1920,1080,8,false,350,true,false,0,15,D3D11_CULL_BACK,false,1111,333,true},
+    {"between pixels",1280,720,8,false,350,true,false,0,16,D3D11_CULL_NONE,false,.5f,.25f},
+    {"odd size",1277,717,8,false,350,true,false,0,17,D3D11_CULL_NONE,false,0,0},
+    {"depth",1280,720,8,false,200,true,true,0,18,D3D11_CULL_NONE,false,0,0,false,true},
 };
 struct Input { std::vector<float> positions; float pose[16],centre[4]; float scale=0.6f,size=1.2f; };
 Input Make(const Scene& s) {
@@ -81,8 +100,7 @@ Input Make(const Scene& s) {
 const radar::Trig kTrig{[](float a,float b){return std::atan2(a,b);},[](float a){return std::sin(a);},[](float a){return std::cos(a);}};
 std::vector<radar::Instance> Instances(const Scene& s,const Input& in) {
     std::vector<radar::Instance> out(s.dots);
-    const float h=static_cast<float>(s.height);
-    radar::Build({in.pose,in.centre,in.scale,in.size,static_cast<float>(s.width),s.lineQuads ? -h : h},kTrig,in.positions.data(),s.dots,out.data());
+    radar::Build({in.pose,in.centre,in.scale,in.size,static_cast<float>(s.width),static_cast<float>(s.height)},kTrig,in.positions.data(),s.dots,out.data());
     return out;
 }
 
@@ -190,6 +208,8 @@ struct Rig {
         const D3D11_SAMPLER_DESC s{D3D11_FILTER_MIN_MAG_MIP_LINEAR,D3D11_TEXTURE_ADDRESS_CLAMP,D3D11_TEXTURE_ADDRESS_CLAMP,D3D11_TEXTURE_ADDRESS_CLAMP,0,1,D3D11_COMPARISON_NEVER,{},0,1000};
         HR(device->CreateSamplerState(&s,&filter));
         CHECK(batch.Ready(dc.Get()));
+        ComPtr<ID3D11DeviceContext> deferred;HR(device->CreateDeferredContext(0,&deferred));
+        CHECK(!batch.Ready(deferred.Get()) && !batch.Ready(nullptr) && batch.Ready(dc.Get()));
         return true;
     }
     static constexpr UINT kRing=1u<<20;
@@ -225,8 +245,10 @@ struct Rig {
         t.SampleDesc={1,0};HR(device->CreateTexture2D(&t,nullptr,&flat));HR(device->CreateRenderTargetView(flat.Get(),nullptr,&out));
         t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;HR(device->CreateTexture2D(&t,nullptr,&copy));
         const float ground[]={.2f,.3f,.4f,.5f};dc->ClearRenderTargetView(target.Get(),ground);
-        const D3D11_VIEWPORT view{0,0,static_cast<float>(s.width),static_cast<float>(s.height),0,1};dc->RSSetViewports(1,&view);
-        D3D11_RASTERIZER_DESC rd{D3D11_FILL_SOLID,D3D11_CULL_NONE};rd.DepthClipEnable=TRUE;rd.MultisampleEnable=s.lineQuads;
+        const D3D11_VIEWPORT view{s.left,s.top,static_cast<float>(s.width)-s.left,static_cast<float>(s.height)-s.top,0,1};dc->RSSetViewports(1,&view);
+        const LONG w=static_cast<LONG>(s.width),h=static_cast<LONG>(s.height);
+        const D3D11_RECT cut{w*5/8,h*2/5,w*7/8,h*4/5};dc->RSSetScissorRects(1,&cut);
+        D3D11_RASTERIZER_DESC rd{D3D11_FILL_SOLID,s.cull,s.counter};rd.DepthClipEnable=TRUE;rd.ScissorEnable=s.scissor;rd.MultisampleEnable=s.lineQuads;
         ComPtr<ID3D11RasterizerState> raster;HR(device->CreateRasterizerState(&rd,&raster));dc->RSSetState(raster.Get());
         D3D11_BLEND_DESC bd{};
         bd.RenderTarget[0]={TRUE,D3D11_BLEND_SRC_ALPHA,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,D3D11_BLEND_SRC_ALPHA,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,15};
@@ -243,14 +265,24 @@ struct Rig {
         ID3D11Buffer* constants[]={camera.Get(),world.Get()};
         dc->VSSetConstantBuffers(0,2,constants);dc->PSSetConstantBuffers(2,1,user.GetAddressOf());
         dc->PSSetShaderResources(0,1,icon[s.pattern].GetAddressOf());dc->PSSetSamplers(0,1,filter.GetAddressOf());
-        dc->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+        ComPtr<ID3D11Texture2D> deep;ComPtr<ID3D11DepthStencilView> plane;ComPtr<ID3D11DepthStencilState> behind;
+        if(s.depth) {
+            const D3D11_TEXTURE2D_DESC z{s.width,s.height,1,1,DXGI_FORMAT_D32_FLOAT,many,D3D11_USAGE_DEFAULT,D3D11_BIND_DEPTH_STENCIL};
+            HR(device->CreateTexture2D(&z,nullptr,&deep));HR(device->CreateDepthStencilView(deep.Get(),nullptr,&plane));
+            dc->ClearDepthStencilView(plane.Get(),D3D11_CLEAR_DEPTH,.99933f,0);
+            const D3D11_DEPTH_STENCIL_DESC test{TRUE,D3D11_DEPTH_WRITE_MASK_ZERO,D3D11_COMPARISON_LESS_EQUAL};
+            HR(device->CreateDepthStencilState(&test,&behind));dc->OMSetDepthStencilState(behind.Get(),0);
+        }
+        dc->OMSetRenderTargets(1,target.GetAddressOf(),plane.Get());
         const float colour[]={1,.25f,.6f,s.pattern ? .6f : 1.0f};
         if(stock)for(const auto& i:dots)Stock(i,colour);
         else {
             Stock(dots[0],colour);
-            batch.Draw({in.pose,in.centre,in.scale,in.size,0,0},kTrig,in.positions.data()+4,s.dots-1);
+            for(std::size_t k=1+batch.Draw({in.pose,in.centre,in.scale,in.size,0,0},kTrig,in.positions.data()+4,s.dots-1);k<dots.size();++k)Stock(dots[k],colour);
         }
         dc->RSSetState(nullptr);dc->OMSetBlendState(nullptr,nullptr,~0u);
+        const D3D11_VIEWPORT whole{0,0,static_cast<float>(s.width),static_cast<float>(s.height),0,1};dc->RSSetViewports(1,&whole);
+        dc->OMSetDepthStencilState(nullptr,0);
         std::vector<UINT> all;
         for(UINT k=0;k<s.samples;++k) {
             if(s.samples==1)dc->CopyResource(copy.Get(),drawn.Get());
@@ -290,8 +322,10 @@ void Pictures(bool warp,bool native) {
         const Difference d=Compare(stock,rig.Picture(s,in,dots,false));
         std::printf("%s %s %s: lit=%zu different=%zu peak=%d draws=%llu\n",warp ? "WARP" : "hardware",native ? "game shaders" : "rewritten shaders",
                     s.name,d.lit,d.samples,d.peak,rig.batch.Drawn()-before);
-        CHECK(d.lit>100 && rig.batch.Drawn()-before==(s.dots>1 ? 1u : 0u));
-        if(warp)CHECK(d.samples==0);
+        CHECK(d.lit>100 && rig.batch.Drawn()-before==(s.dots>1 && !s.Refused() ? 1u : 0u));
+        if(warp || (s.Refused() && !s.lineQuads))CHECK(d.samples==0);
+        // A GPU does not light the same samples twice for the same wide lines (RTX 5090: two stock pictures differ in
+        // hundreds), so there the count above is the check: every dot was the game's.
         else if(!s.lineQuads)CHECK(d.samples*1000<=d.lit && d.peak<=1);   // another maker's rounding of the fade
     }
     // The comparison sees a dot moved by a quarter of a pixel.
@@ -308,6 +342,8 @@ void Time(bool native) {
         const D3D11_TEXTURE2D_DESC t{1920,1080,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{8,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET};
         ComPtr<ID3D11Texture2D> image;ComPtr<ID3D11RenderTargetView> target;
         HR(rig.device->CreateTexture2D(&t,nullptr,&image));HR(rig.device->CreateRenderTargetView(image.Get(),nullptr,&target));
+        D3D11_RASTERIZER_DESC rd{D3D11_FILL_SOLID,D3D11_CULL_NONE};rd.DepthClipEnable=TRUE;
+        ComPtr<ID3D11RasterizerState> raster;HR(rig.device->CreateRasterizerState(&rd,&raster));rig.dc->RSSetState(raster.Get());
         const D3D11_VIEWPORT view{0,0,1920,1080,0,1};rig.dc->RSSetViewports(1,&view);rig.dc->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
         const float colour[4]={1,1,1,1};
         std::vector<double> stock,batched;
@@ -318,7 +354,7 @@ void Time(bool native) {
             for(unsigned group=0;group<6;++group) {   // the lists the radar has: six colours
                 const unsigned n=s.dots/6,at=group*n;
                 rig.Stock(dots[at],colour);
-                rig.batch.Draw({in.pose,in.centre,in.scale,in.size,0,0},kTrig,in.positions.data()+4*(at+1),n-1);
+                CHECK(rig.batch.Draw({in.pose,in.centre,in.scale,in.size,0,0},kTrig,in.positions.data()+4*(at+1),n-1)==n-1);
             }
             const double c=now();
             stock.push_back(b-a);batched.push_back(c-b);

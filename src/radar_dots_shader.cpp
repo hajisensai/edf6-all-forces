@@ -40,24 +40,17 @@ Point vertex(Dot d,uint id:SV_VertexID){
  float4 a,b;float fa,fb;
  Project(float3(d.r0.w,d.r1.w,0),a,fa);
  Project(float3(d.r0.w,d.extra.x,0),b,fb);
- float2 size=abs(d.extra.zw),pa=Pixel(a,size),pb=Pixel(b,size);
- float2 corner;float along;
- if(d.extra.w>0){
-  // MultisampleEnable off: the diamond-exit rule, whole pixels. The line is
-  // upright on screen, so it stays in one column and leaves one diamond a row.
-  float column=ceil(pa.x)-1,off=abs(pa.x-(column+.5));
-  bool down=pb.y>pa.y;
-  float top=down?ceil(pa.y-1+off):ceil(pb.y-off);
-  float bottom=down?ceil(pb.y-1+off):ceil(pa.y-off);
-  bottom=max(top,bottom);
-  corner=float2(column+(c&1?0:1),c&2?bottom:top);
-  along=pa.y==pb.y?0:(corner.y-pa.y)/(pb.y-pa.y);
- }else{
-  float2 way=pb-pa;float n=length(way);
-  float2 side=n>0?float2(way.y,-way.x)/n*.7:0;
-  along=c&2?1:0;
-  corner=(c&2?pb:pa)+(c&1?-side:side);
- }
+ float2 size=d.extra.zw,pa=Pixel(a,size),pb=Pixel(b,size);
+ // The diamond-exit rule, whole pixels. The line is upright on screen, so it
+ // stays in one column and leaves one diamond a row.
+ float column=ceil(pa.x)-1,off=abs(pa.x-(column+.5));
+ bool down=pb.y>pa.y;
+ float top=down?ceil(pa.y-1+off):ceil(pb.y-off);
+ float bottom=down?ceil(pb.y-1+off):ceil(pa.y-off);
+ bottom=max(top,bottom);
+ // Clockwise whichever end is up: a line is never culled, these two triangles could be.
+ float2 corner=float2(column+(c&1?1:0),c&2?bottom:top);
+ float along=pa.y==pb.y?0:(corner.y-pa.y)/(pb.y-pa.y);
  float w=lerp(a.w,b.w,along);
  o.at=float4((corner.x/size.x*2-1)*w,(1-corner.y/size.y*2)*w,lerp(a.z,b.z,along),w);
  o.uv=0;o.fade=lerp(fa,fb,along);
