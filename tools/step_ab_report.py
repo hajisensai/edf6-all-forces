@@ -19,8 +19,10 @@ from collections import Counter
 from pathlib import Path
 
 # ini StepAb's bits in order (src/step_ab_logic.h kKinds) and each item's own switch; None: not on this branch yet
+# (sound's is named already: built() asks the ini)
 ITEMS = {'crowdPose': 'CrowdPose', 'enlist': None, 'ball': None, 'distant': None, 'teamWake': 'TeamWakeFast',
-         'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': None, 'seats': None, 'sound': None}
+         'bulletBlocks': 'BulletBlocks', 'commitFold': 'ObjectCommitFold', 'wheels': None, 'seats': None, 'sound': 'SoundAsync'}
+FRAME_ITEMS = ('sound',)   # work after the steps too, once a frame: judged by the step's saving + the frame's, spread over the steps
 WINDOWS = ('ai', 'slot4', 'bullet', 'physics', 'slot5', 'rest')
 MIN_PAIRS = 10
 MIN_STEPS = 150        # of a segment's 180: the rest were steps of the paused game
@@ -38,6 +40,12 @@ T975 = (
 FIELDS = ('seg', 'on', 'steps', 'objects', 'cost', 'cpu', 'blocked', 'wall', 'from', 'to')
 ROW = re.compile(r'\bSTEPAB\s+' + r'\s+'.join(key + r'=(\w+(?:\.\d+)?)' for key in FIELDS) + r'(.*)')
 LEFT_OUT = re.compile(r'\bSTEPAB item (\w+): LEFT OUT, (.*)')
+
+
+def built(item, ini=None):
+    """Whether this checkout has the module of `item`: its switch is in the ini."""
+    text = ini if ini is not None else (Path(__file__).resolve().parents[1] / 'EDF6VehicleCrew.ini').read_text(encoding='utf-8-sig')
+    return bool(ITEMS[item]) and re.search(rf'^{ITEMS[item]}=', text, re.M) is not None
 
 
 def read(lines):
@@ -135,14 +143,22 @@ def report(lines, stops, pauses=()):
         def saved(key):
             return [(left[key] + right[key]) / 2 - on[key] for left, on, right in samples]
 
+        framed = all(row.get('frames') for sample in samples for row in sample)
         cost = saved('cost')
+        if item in FRAME_ITEMS and framed:
+            cost = [step + frame for step, frame in zip(cost, saved('framestep'))]
         mean, error = statistics.mean(cost), error95(cost, [on['seg'] for _, on, _ in samples])
         result = '' if stop is None else verdict(mean, error, n, stop)
         if faults and item == 'crowdPose' and result:
             result = '不明确'
+        if item in FRAME_ITEMS and not framed and result:
+            result = '不明确'   # the half after the steps was not timed
         results.append(result)
         text.append(f'{item}: saves {mean:.4f} 95% [{mean - error:.4f}, {mean + error:.4f}] pairs {n}, {line}' + (f': {result}' if result else ''))
         text.append('  ' + ' '.join(f'{k} {statistics.mean(saved(k)):.4f}' for k in (*WINDOWS, 'cpu', 'blocked', 'uncounted')))
+        if item in FRAME_ITEMS:
+            text.append(f'  step {statistics.mean(saved("cost")):.4f} + frames\' work {statistics.mean(saved("framestep")):.4f} a step '
+                        f'({statistics.mean(saved("frame")):.4f} a sound frame)' if framed else '  the frames\' work was not timed')
         notes = Counter()
         for _, on, _ in samples:
             notes.update(on['notes'])

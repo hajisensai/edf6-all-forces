@@ -16,6 +16,9 @@ struct Meter {
     std::uint64_t cycles=0;
     Cost windows[kWindows]{};         // of the step under way
     bool simulated=false;             // not a step of the paused game
+    bool framing=false;               // the last step counted: so does the frame's work after it
+    unsigned frames=0;                // of the segment: how often that work ran, and its cost
+    Cost frame{};
 };
 inline Meter meter;
 
@@ -40,6 +43,32 @@ inline void Mark(Window window) noexcept {
     m.cycles=cycles;
     m.wall=wall;
 }
+// Work of the frame outside its steps: the sound's (0x705946, 0x705957), which frames without a step do too. It is the
+// running segment's while the last step before it counted. Around the stretch on the game thread, never inside a step or
+// another one; `whole` on the one stretch every such frame has, which counts the frames.
+struct FrameWork {
+    explicit FrameWork(bool whole) noexcept : counted(meter.framing && !Measuring()) {
+        if(!counted)return;
+        meter.frames+=whole;
+        meter.waitMs=0;
+        meter.depth=0;
+        meter.thread.store(GetCurrentThreadId(),std::memory_order_relaxed);
+        wall=Ticks();
+        cycles=threadcpu::Cycles();
+    }
+    ~FrameWork() {
+        if(!counted)return;
+        const auto spent=threadcpu::Cycles()-cycles;
+        meter.frame.Add({meter.scale.Cpu(spent),meter.waitMs,meter.scale.Wall(Ticks()-wall)});
+        meter.thread.store(0,std::memory_order_relaxed);
+    }
+    FrameWork(const FrameWork&)=delete;
+    FrameWork& operator=(const FrameWork&)=delete;
+private:
+    bool counted;
+    long long wall=0;
+    std::uint64_t cycles=0;
+};
 // A stretch in which the game thread waits for workers. Nested ones count once.
 struct Blocked {
     Blocked() noexcept : counted(Measuring()) {

@@ -1262,7 +1262,7 @@ def options(argv: list[str]) -> tuple[str, dict]:
                 name, stop = step_ab_report.parse_stop(argv[i + 1])
             except ValueError as e:
                 raise SystemExit(f'--rotate {e}') from None
-            if not step_ab_report.ITEMS[name]:
+            if not step_ab_report.built(name):
                 raise SystemExit(f'--rotate {name}: its module is not in this build')
             opts['rotate'][name] = stop
             i += 2

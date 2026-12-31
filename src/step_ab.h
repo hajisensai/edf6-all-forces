@@ -7,14 +7,31 @@
 // A new item: a name and its settle steps in kKinds, Ready() where its module installed, and `cfg.key && On(item)` where
 // the switch is read. One with state of its own compares that value once a step and drains on a change (sound: its queue)
 // within its settle steps. wheels, seats and sound have no module on this branch yet.
+//
+// sound also works after the steps, every frame: its hook of 0x705957 opens with `const stepab::FrameWork w(true);` (the
+// volumes' 0x705946 has one in frame_rate.cpp), its waits for the sound thread take a Blocked, and Ready() comes only once
+// that thread runs; Unready() if it ends early, or both sides would be the stock path and still give a number.
 #include "step_ab_wait.h"
 #include "config.h"
 #include <cstddef>
 
 namespace crew::stepab {
-inline bool Config::*ready[kItems]{};
-// The module of `item` is installed; `key` switches it.
-inline void Ready(Item item,bool Config::*key) noexcept { ready[static_cast<unsigned>(item)]=key; }
+struct Switch {
+    bool Config::*flag=nullptr;
+    int Config::*number=nullptr;   // on: not 0
+    bool On(const Config& cfg) const noexcept { return flag ? cfg.*flag : number && cfg.*number!=0; }
+};
+inline Switch switches[kItems]{};
+inline std::atomic<unsigned> ready{0};
+// The module of `item` is installed and works; `key` switches it.
+inline void Ready(Item item,Switch key) noexcept {
+    switches[static_cast<unsigned>(item)]=key;
+    ready.fetch_or(1u<<static_cast<unsigned>(item),std::memory_order_release);
+}
+inline void Ready(Item item,bool Config::*key) noexcept { Ready(item,Switch{key,nullptr}); }
+inline void Ready(Item item,int Config::*key) noexcept { Ready(item,Switch{nullptr,key}); }
+// It stopped working (any thread): out of the rotation from the next step on.
+inline void Unready(Item item) noexcept { ready.fetch_and(~(1u<<static_cast<unsigned>(item)),std::memory_order_release); }
 inline bool On(Item item) noexcept {
     return !(meter.held.load(std::memory_order_relaxed)&(1u<<static_cast<unsigned>(item)));
 }

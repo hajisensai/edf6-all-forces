@@ -55,6 +55,11 @@ void Finish(bool publish) noexcept {
         all.Add(segment.windows[i]);
         if(segment.steps)add(part,std::snprintf(part,sizeof part,"%s=%.4f",kWindowNames[i],segment.windows[i].Total()/n));
     }
+    // The frames' work after the steps: a frame's, and what it comes to a step.
+    if(segment.steps)add(part,std::snprintf(part,sizeof part,"frames=%u frame=%.4f framestep=%.4f",meter.frames,
+                                            meter.frames ? meter.frame.Total()/meter.frames : 0.0,meter.frame.Total()/n));
+    meter.frames=0;
+    meter.frame={};
     for(auto note:notes)if(note) {   // also empties what each of them counted
         const int length=note(part,sizeof part);
         if(length<static_cast<int>(sizeof part))add(part,length);
@@ -68,14 +73,15 @@ void Finish(bool publish) noexcept {
 // The asked items that are installed and switched on. The others would be measured against themselves.
 unsigned Usable(const Config& cfg) noexcept {
     const auto asked=static_cast<unsigned>(cfg.stepAb);
+    const unsigned installed=ready.load(std::memory_order_acquire);
     unsigned usable=0;
     for(unsigned i=0;i<kItems;++i)
-        if(asked&(1u<<i) && ready[i] && cfg.*ready[i])usable|=1u<<i;
+        if(asked&installed&(1u<<i) && switches[i].On(cfg))usable|=1u<<i;
     if(said!=(asked|usable<<16)) {
         said=asked|usable<<16;
         for(unsigned i=0;i<kItems;++i)if(asked&(1u<<i))
             Log("STEPAB item %s: %s",kKinds[i].name,usable&(1u<<i) ? "in the rotation" :
-                ready[i] ? "LEFT OUT, its own switch is off" : "LEFT OUT, not installed");
+                installed&(1u<<i) ? "LEFT OUT, its own switch is off" : "LEFT OUT, not installed");
     }
     return usable;
 }
@@ -103,6 +109,7 @@ void AddNote(Note note) noexcept {
     for(auto& slot:notes)if(!slot){slot=note;return;}
 }
 void Reset() noexcept {
+    meter.framing=false;
     meter.thread.store(0,std::memory_order_relaxed);
     meter.held.store(0,std::memory_order_relaxed);
     mask=said=0;
@@ -113,6 +120,7 @@ void Begin(std::uint32_t step,unsigned objects) noexcept {
     const auto& cfg=Cfg();
     if(!cfg.stepAb && !mask)return;
     meter.thread.store(0,std::memory_order_relaxed);   // the step before may have left early
+    meter.framing=false;
     const unsigned next=Usable(cfg);
     if(mask!=next) {
         if(mask) {
@@ -136,6 +144,7 @@ void End() noexcept {
     if(!meter.simulated)return;
     for(unsigned i=0;i<kWindows;++i)segment.windows[i].Add(meter.windows[i]);
     segment.objects+=population;
+    meter.framing=true;
     ++segment.steps;
 }
 }

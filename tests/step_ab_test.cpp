@@ -1,4 +1,5 @@
 #include "../src/step_ab.cpp"
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -157,6 +158,61 @@ void Steps() {
     CHECK(On(Item::crowdPose));
 }
 
+// The frame's work after its steps goes to the segment of a counted step, frames without a step too; nothing else's.
+void Frames() {
+    const auto frame=[](DWORD ms) { const FrameWork whole(true);const Blocked wait;Sleep(ms); };
+    settings.stepAb=Bit(Item::crowdPose);
+    frame(1);
+    Begin(1,100);
+    Mark(Window::physics);
+    End();
+    frame(1);   // still settling
+    CHECK(!meter.framing && !meter.frames);
+    Step(1+60,100,true);
+    frame(1);   // the paused game
+    CHECK(!meter.frames);
+    Begin(1+61,100);
+    Mark(Window::physics);
+    { const FrameWork inside(true); }
+    CHECK(Measuring() && !meter.frames);   // a step's own time stays the step's
+    End();
+    frame(20);
+    { const FrameWork volumes(false);Sleep(20); }
+    frame(0);   // a frame without a step
+    CHECK(meter.frames==2 && meter.frame.blocked>=15 && meter.frame.wall>=30 && meter.frame.blocked<meter.frame.wall-15);
+    CHECK(!Measuring() && segment.steps==1 && segment.windows[static_cast<unsigned>(Window::rest)].wall<15);
+    Step(1+62);
+    const double total=meter.frame.Total();
+    Step(1+240);   // the next segment settles: the row is out, its frames count for nobody
+    unsigned frames=0;
+    double each=0,spread=0;
+    const char* const at=std::strstr(lines.back().c_str()," frames=");
+    CHECK(at && sscanf_s(at," frames=%u frame=%lf framestep=%lf",&frames,&each,&spread)==3);
+    CHECK(frames==2 && std::abs(each-total/2)<.001 && std::abs(spread-total/2)<.001 && Said(lines.back(),"steps=2 "));
+    frame(1);
+    CHECK(!meter.frames && meter.frame.wall==0);
+    Reset();
+}
+
+// A switch that is a number is on when not 0; an item whose module stopped working leaves the rotation.
+void Switches() {
+    settings.stepAb=Bit(Item::crowdPose)|Bit(Item::sound);
+    settings.perfProbe=2;
+    Ready(Item::sound,&Config::perfProbe);
+    Begin(1,100);
+    CHECK(mask==static_cast<unsigned>(settings.stepAb) && !On(Item::sound));
+    settings.perfProbe=0;
+    Begin(2,100);
+    CHECK(mask==Bit(Item::crowdPose) && On(Item::sound) && Said(lines.back(),"sound: LEFT OUT, its own switch is off"));
+    settings.perfProbe=1;
+    Begin(3,100);
+    CHECK(!On(Item::sound));
+    std::thread([]{ Unready(Item::sound); }).join();
+    Begin(4,100);
+    CHECK(mask==Bit(Item::crowdPose) && On(Item::sound) && Said(lines.back(),"sound: LEFT OUT, not installed"));
+    Reset();
+}
+
 int Run() {
     CHECK(TurnOf(12345,0).on==-1 && !TurnOf(12345,0).counted);
     Rotation({Item::crowdPose});
@@ -170,6 +226,8 @@ int Run() {
     Calibration();
     Waits();
     Steps();
+    Frames();
+    Switches();
     std::printf("step_ab: %u assertions\n",checks);
     return 0;
 }

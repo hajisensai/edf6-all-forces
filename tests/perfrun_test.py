@@ -2025,7 +2025,7 @@ def rotation_run() -> None:
           (o['cpu'], o['stacks']) == (perfrun.ROTATE_CPU, 0) and o['rotate'] == {'crowdPose': 0.8, 'teamWake': 0.25},
           '--rotate: StepAb, each item switched on, watched long, nothing suspended')
     for bad in (['M001', 'RM015'], ['M001', '--stop', 'step<=20'], ['M001', '--flip', 'A=1'], ['M001', '--cycle', '2'],
-                ['M001', '--rotate', 'sound=1'], ['M001', '--rotate', 'pose=1']):
+                ['M001', '--rotate', 'wheels=1'], ['M001', '--rotate', 'pose=1']):
         try:
             perfrun.options([*bad, '--dll', 'installed', '--rotate', 'crowdPose=1'])
             check(False, f'{bad} refused with --rotate')
