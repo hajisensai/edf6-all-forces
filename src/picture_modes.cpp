@@ -19,7 +19,12 @@ Modes Requested(const Config& c) noexcept {
     return {c.splitRecord!=0,c.snapshotPoses!=0,c.snapshotCamera!=0,c.snapshotRounds!=0,c.snapshotEffects!=0,
             c.uiLayer!=0,c.splitRing!=0,c.splitApp!=0,c.pictureThread!=0};
 }
-bool Enabled() noexcept {return selected.record && !refused;}
+bool Enabled() noexcept {
+    if(!selected.record || refused)return false;
+    if(BoundariesValid())return true;
+    Refuse("recording boundary changed");
+    return false;
+}
 void* Open(void* system) noexcept {
     const auto state=system && system==RecordSystem() ? RefreshShadow(system) : Shadow::kUnavailable;
     skipped=state!=Shadow::kOk;
