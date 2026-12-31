@@ -90,7 +90,7 @@ worker 在第一次物理步进时接上，所以带着 worker 走到复位的�
 3. 主脚本下一个例程是 `Result_Offline` 时，改为启动 `PlayMission_Offline`，同一行、同一难度再进一次（GS+0x48 / +0x4C
    不变；`ProceedNextMission` 只在被跳过的 `Result_Common` 里）。这样不出结算画面，也**不写存档**；记
    `CYCLE i/N left`。任务若自己结束（死亡后选退出、通关），同样计一次 left，并注明 `ended on its own`。
-4. 第 N 次 left 之后再进一次，进去后记 `CYCLE done`，之后照常 `quit`。如果脚本中途回到标题（`StartToTitle`，例如
+4. 第 N 次 left 之后再进一次，进去后记 `CYCLE done`，之后照常 `quit <pid>`。如果脚本中途回到标题（`StartToTitle`，例如
    `MISSION_RESULT_RETURNTITLE` 或 EOS 断线），记 `CYCLE failed`。
 5. `reboot`：第 3 步改为启动 `ReBoot`（`SystemReset` → `0x70FEC6`），并重新设好行号、难度和模式包，让 `StartToTitle` →
    `Debug_StartOffline` → `HQMain` 再按 `mission` 命令的路线进同一任务（U：没有实机跑过）。
@@ -155,5 +155,5 @@ CYCLE done: left and entered again 1 times
 EDF6VehicleCrew 日志（`HavokMultithread=1`）：每次 `leaving` 之后出现一条
 `HAVOKMT reset: queue … closed and the workers back in X ms (detach #n)`，对应第 1058 行释放场景组；下一次
 `entered` 之后的第一次物理步进出现下一条 `HAVOKMT … attach`。整轮应有 N+1 次 attach（首局加 N 次再进）和 N 次复位
-detach（最后一局由 `quit` 关窗口结束，走析构路径，不经过复位点）。如果某次 `leaving` 之后既没有 `left` 也没有 `reset`，游戏卡住、
+detach（最后一局由 `quit <pid>` 关窗口结束，走析构路径，不经过复位点）。如果某次 `leaving` 之后既没有 `left` 也没有 `reset`，游戏卡住、
 drive.py 超时，就说明复位顺序有问题；这时游戏会留在运行状态，由主会话抓 dump。

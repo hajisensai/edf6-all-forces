@@ -1,4 +1,5 @@
 """Offline D3D11 call submission and download against a loopback test site."""
+import hashlib
 import http.client
 import io
 import json
@@ -24,7 +25,6 @@ MEMBER = f'calls-{SESSION}-02.json'
 ARCHIVE = f'd3d-calls-{SESSION}.zip'
 ANON = 'a1234567890bcdef'
 PUBLIC_MEMBER = f'calls-{ANON}-02.json'
-PUBLIC_ARCHIVE = f'd3d-calls-{ANON}.zip'
 MONTH = '2026-12'
 TITLE = '[d3d-calls] D3D11 调用记录 ' + MONTH
 DEV = dict(role='dev')
@@ -35,6 +35,10 @@ RECORD = dict(format=1, plugin='6.7.0', build='abc1234567+dirty', edf='678CCB46'
               phase='mission', content=0, mission=12, final=True, seconds=121.4, frames=7012, mode=2,
               sampleInterval=64, tscHz=3417600000, emptyTicks=38, health=HEALTH, presentThread=0,
               modules=[['EDF.dll', '678CCB46'], ['other-1.dll', '000000AB']], rows=[ROW])
+
+
+def archive_name(session, data):
+    return f'd3d-calls-{session}-{hashlib.sha256(data).hexdigest()[:12]}.zip'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,6 +100,7 @@ class CallsTest(unittest.TestCase):
             self.addCleanup(mock.stop)
 
     def test_monthly_report(self):
+        expected = archive_name(ANON, testhub.calls_zip(self.paths)[1])
         other = dict(id=1, author='other', note=TITLE)
         similar = dict(id=2, author=self.hub.user, note=TITLE + ' extra')
         reports = [other, similar]
@@ -105,8 +110,8 @@ class CallsTest(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output), patch.object(self.hub, 'request', wraps=self.hub.request) as send:
             self.assertTrue(testhub.submit_calls(self.paths))
-            self.assertEqual(testhub.push_calls(self.hub, self.paths), (8, PUBLIC_ARCHIVE))
-        self.assertEqual(output.getvalue(), f'D3D11 calls: submitted to report #8 as {PUBLIC_ARCHIVE}\n')
+            self.assertEqual(testhub.push_calls(self.hub, self.paths), (8, expected))
+        self.assertEqual(output.getvalue(), f'D3D11 calls: submitted to report #8 as {expected}\n')
         self.assertEqual([call.kwargs['timeout'] for call in send.call_args_list], [60] * 6)
         self.assertEqual([(method, path) for method, path, _, _ in self.requests], [
             ('GET', '/api/state'), ('POST', '/api/report'), ('POST', '/api/report_status'),
@@ -132,8 +137,8 @@ class CallsTest(unittest.TestCase):
         self.file.write_text(raw, encoding='utf-8')
         original = self.file.read_bytes()
         name, data = testhub.calls_zip(self.paths)
-        self.assertEqual(name, PUBLIC_ARCHIVE)
-        dest, = testhub._unpack_calls(data, self.root / ANON)
+        self.assertEqual(name, archive_name(ANON, data))
+        dest, = testhub._unpack_calls(data, self.root / ANON, ANON)
         self.assertNotEqual(Path(dest).read_bytes(), self.file.read_bytes())
         self.assertEqual(json.loads(Path(dest).read_bytes()), dict(RECORD, session=ANON))
         self.assertEqual(self.file.read_bytes(), original)
@@ -150,17 +155,18 @@ class CallsTest(unittest.TestCase):
             path.write_bytes(files[path])
         paths = list(map(str, files))
         own = dict(id=8, author=self.hub.user, note=TITLE)
-        sent = dict(own, files=[dict(id=4, name=PUBLIC_ARCHIVE)])
+        expected = archive_name(ANON, testhub.calls_zip(paths)[1])
+        sent = dict(own, files=[dict(id=4, name=expected)])
         self.replies.extend([(200, dict(me=DEV, reports=[own])), (200, dict(id=8, files=1)),
                              (200, dict(me=DEV, reports=[sent]))])
-        self.assertEqual(testhub.push_calls(self.hub, paths), (8, PUBLIC_ARCHIVE))
+        self.assertEqual(testhub.push_calls(self.hub, paths), (8, expected))
         testhub.secrets.token_hex.assert_called_once_with(8)
         testhub.secrets.token_hex.return_value = 'b' * 16
-        self.assertEqual(testhub.push_calls(self.hub, paths[::-1]), (8, PUBLIC_ARCHIVE))
+        self.assertEqual(testhub.push_calls(self.hub, paths[::-1]), (8, expected))
         self.assertEqual([r[1] for r in self.requests], ['/api/state', '/api/report/append', '/api/state'])
         self.assertNotIn(private.encode(), self.requests[1][3])
         _, name, data = multipart(self.requests[1])[-1]
-        self.assertEqual(name, PUBLIC_ARCHIVE)
+        self.assertEqual(name, expected)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             self.assertEqual(archive.namelist(), [f'calls-{ANON}-01.json', PUBLIC_MEMBER])
             for member in archive.namelist():
@@ -182,7 +188,8 @@ class CallsTest(unittest.TestCase):
     def test_module_allowlist(self):
         modules = [[name.upper(), '678CCB46'] for name in testhub._CALLS_MODULES]
         self.file.write_bytes(json.dumps(dict(RECORD, modules=modules)).encode())
-        self.assertEqual(testhub.calls_zip(self.paths)[0], PUBLIC_ARCHIVE)
+        name, data = testhub.calls_zip(self.paths)
+        self.assertEqual(name, archive_name(ANON, data))
 
     def check_failure(self, status):
         self.requests.clear()
@@ -274,7 +281,8 @@ class CallsTest(unittest.TestCase):
             file = self.root / f'calls-{SESSION}-{segment:02}.json'
             file.write_bytes(json.dumps(record).encode())
             paths.append(str(file))
-        self.assertEqual(testhub.calls_zip(paths)[0], PUBLIC_ARCHIVE)
+        name, data = testhub.calls_zip(paths)
+        self.assertEqual(name, archive_name(ANON, data))
         for segment in (0, 257):
             file = self.root / f'calls-{SESSION}-{segment:02}.json'
             file.write_bytes(json.dumps(dict(RECORD, segment=segment)).encode())
@@ -324,6 +332,62 @@ class CallsTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in submit.call_args_list],
                          [[str(self.file), str(last)], [str(other)]])
 
+    def test_supplement_and_repeat(self):
+        first = self.root / f'calls-{SESSION}-01.json'
+        first.write_bytes(json.dumps(dict(RECORD, segment=1)).encode())
+        report = dict(id=8, author=self.hub.user, note=TITLE, files=[])
+        archives = []
+        for paths in ([str(first)], [str(first), str(self.file)]):
+            self.replies.extend([(200, dict(me=DEV, reports=[report])), (200, dict(id=8, files=1))])
+            rid, name = testhub.push_calls(self.hub, paths)
+            self.assertEqual(rid, 8)
+            self.assertEqual(self.requests[-1][1], '/api/report/append')
+            _, sent, data = multipart(self.requests[-1])[-1]
+            self.assertEqual((sent, name), (archive_name(ANON, data),) * 2)
+            archives.append(data)
+            report['files'].append(dict(id=len(archives), name=name))
+        self.assertNotEqual(report['files'][0]['name'], report['files'][1]['name'])
+        self.replies.append((200, dict(me=DEV, reports=[report])))
+        self.assertEqual(testhub.push_calls(self.hub, paths[::-1]), (8, name))
+        self.assertEqual([r[1] for r in self.requests].count('/api/report/append'), 2)
+        self.replies.extend([(200, dict(reports=[report])), (200, archives[0]), (200, archives[1]),
+                             (200, dict(reports=[report]))])
+        files = testhub.pull_calls(self.hub, str(self.out), None)
+        self.assertEqual([json.loads(Path(p).read_bytes())['segment'] for p in files], [1, 2])
+        self.assertEqual(len(list(self.out.rglob('calls-*.json'))), 2)
+        self.assertEqual(testhub.pull_calls(self.hub, str(self.out), None), [])
+
+    def test_conflicting_segment_is_listed(self):
+        a, data = testhub.calls_zip(self.paths)
+        self.file.write_bytes(json.dumps(dict(RECORD, frames=9999)).encode())
+        b, changed = testhub.calls_zip(self.paths)
+        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=1, name=a), dict(id=2, name=b)])
+        self.replies.extend([(200, dict(reports=[report])), (200, data), (200, changed)])
+        with self.assertRaisesRegex(testhub.HubError, 'conflicting segments.*' + PUBLIC_MEMBER):
+            testhub.pull_calls(self.hub, str(self.out), None)
+        saved, = self.out.rglob('calls-*.json')
+        self.assertEqual(json.loads(saved.read_bytes())['frames'], RECORD['frames'])
+
+    def test_skip_local_aliases(self):
+        self.assertEqual(testhub._calls_alias(SESSION), ANON)
+        public = self.root / PUBLIC_MEMBER
+        public.write_bytes(json.dumps(dict(RECORD, session=ANON)).encode())
+        with patch.object(testhub, 'submit_calls') as submit, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(testhub._push_calls_paths([str(public)]), 0)
+            submit.assert_not_called()
+            self.assertIn('skipped 1', output.getvalue())
+            self.assertEqual(testhub._push_calls_paths([str(self.root)]), 0)
+            submit.assert_called_once_with(self.paths)
+
+    def test_pull_checks_digest_and_ignores_old_name(self):
+        name, data = testhub.calls_zip(self.paths)
+        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=1, name=ARCHIVE), dict(id=2, name=name)])
+        self.replies.extend([(200, dict(reports=[report])), (200, data + b'changed')])
+        with self.assertRaisesRegex(testhub.HubError, 'ZIP digest mismatch'):
+            testhub.pull_calls(self.hub, str(self.out), None)
+        self.assertEqual([r[1] for r in self.requests], ['/api/reports?since=0', '/file/2'])
+        self.assertEqual(list(self.out.iterdir()), [])
+
     def test_pull(self):
         data = io.BytesIO()
         with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -331,13 +395,14 @@ class CallsTest(unittest.TestCase):
             archive.writestr('../' + MEMBER, b'unsafe')
             archive.writestr(f'calls-{SESSION}-00.json', b'x' * ((8 << 20) + 1))
             archive.writestr(MEMBER, b'opaque')
+        name = archive_name(SESSION, data.getvalue())
         reports = dict(reports=[
-            dict(author=self.hub.user, note=TITLE + ' extra', files=[dict(id=1, name=ARCHIVE)]),
-            dict(author=self.hub.user, note=testhub.CALLS_TITLE + '2026-11', files=[dict(id=2, name=ARCHIVE)]),
+            dict(author=self.hub.user, note=TITLE + ' extra', files=[dict(id=1, name=name)]),
+            dict(author=self.hub.user, note=testhub.CALLS_TITLE + '2026-11', files=[dict(id=2, name=name)]),
             dict(author=self.hub.user, note=TITLE + '\n说明',
-                 files=[dict(id=3, name='../' + ARCHIVE), dict(id=4, name=ARCHIVE)])])
+                 files=[dict(id=3, name='../' + name), dict(id=4, name=name)])])
         self.replies.extend([(200, reports), (200, data.getvalue()), (200, reports)])
-        dest = self.out / SESSION / MEMBER
+        dest = self.out / name[len('d3d-calls-'):-4] / MEMBER
         self.assertEqual(testhub.pull_calls(self.hub, str(self.out), MONTH), [str(dest)])
         self.assertEqual(dest.read_bytes(), b'opaque')
         self.assertEqual([p for p in self.out.rglob('*') if p.is_file()], [dest])
@@ -351,7 +416,7 @@ class CallsTest(unittest.TestCase):
         with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as archive:
             for i in range(9):
                 archive.writestr(f'calls-{SESSION}-{i:02}.json', chunk)
-        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=7, name=ARCHIVE)])
+        report = dict(author=self.hub.user, note=TITLE, files=[dict(id=7, name=archive_name(SESSION, data.getvalue()))])
         self.replies.extend([(200, dict(reports=[report])), (200, data.getvalue())])
         with self.assertRaisesRegex(testhub.HubError, '64 MiB'):
             testhub.pull_calls(self.hub, str(self.out), None)
@@ -363,23 +428,23 @@ class CallsTest(unittest.TestCase):
             with zipfile.ZipFile(data, 'w') as archive:
                 for name in names:
                     archive.writestr(name, b'good')
-            return f'd3d-calls-{session}.zip', data.getvalue()
+            return archive_name(session, data.getvalue()), data.getvalue()
 
         twice, good = 'b' * 16, 'c' * 16
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', UserWarning)   # the duplicate name is the case under test
             repeated = packed(twice, *[f'calls-{twice}-00.json'] * 2)
-        archives = [(ARCHIVE, b'not a zip'), repeated, packed(good, f'calls-{good}-00.json')]
+        archives = [(archive_name(SESSION, b'not a zip'), b'not a zip'), repeated, packed(good, f'calls-{good}-00.json')]
         self.replies.extend([(200, dict(reports=[
             dict(author=self.hub.user, note=TITLE, machine_id='player',
-                 files=[dict(id=1, name='d3d-calls-' + 'd' * 16 + '.zip')]),
+                 files=[dict(id=1, name=archive_name('d' * 16, b'player'))]),
             dict(author=self.hub.user, note=TITLE, machine_id='',
                  files=[dict(id=i, name=name) for i, (name, _) in enumerate(archives, 2)])])),
             *((200, data) for _, data in archives)])
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertEqual(testhub.main(['calls', 'pull', '--out', str(self.out)]), 1)
-        self.assertEqual([p.name for p in self.out.iterdir()], [good])
+        self.assertEqual([p.name for p in self.out.iterdir()], [archives[-1][0][len('d3d-calls-'):-4]])
         self.assertEqual([r[1] for r in self.requests][1:], ['/file/2', '/file/3', '/file/4'])
         self.assertIn(f'1 new file(s) saved, 2 archive(s) skipped ({SESSION}: BadZipFile; {twice}: FileExistsError)',
                       output.getvalue())

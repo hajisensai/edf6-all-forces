@@ -8,7 +8,7 @@
 //    one, its window is made off screen and never activates;
 //  - every second, and when the keys change, a row in <dll>.log: the game's committed memory (and its peak), its RAM,
 //    and the machine's free RAM and commit, so a mission's load shows as a curve;
-//  - commands in <dll>.cmd (one at a time, cleared once run): "mem", "quit" (the game's own ExitApp way), "crash av|abort|
+//  - commands in <dll>.cmd (one at a time, cleared once run): "mem", "quit <pid>" (the game's own ExitApp way), "crash av|abort|
 //    terminate [game]" (a crash on purpose: EDF6VehicleCrew's crash dump checked in the real game), and, written
 //    before the launch, "mission <row|RM015|M001|range> [difficulty 0-4] [hq]": straight into that offline mission, no menu
 //    (with "hq": that pack's mode and row made current and the HQ menu shown instead, for its pictures)
@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <utility>
 #pragma warning(push)
 #pragma warning(disable:4201)
@@ -1162,14 +1163,40 @@ void Crash(const char* text) noexcept {
     else Log("CMD crash: unknown kind %s (av, abort, terminate)",how);
 }
 
+constexpr bool QuitForProcess(std::string_view line, DWORD current) noexcept {
+    constexpr std::string_view spaces=" \t";
+    const auto first=line.find_first_not_of(spaces);
+    if(first==line.npos || line.substr(first,4)!="quit")return false;
+    line.remove_prefix(first+4);
+    const auto begin=line.find_first_not_of(spaces);
+    if(begin==line.npos || begin==0)return false;
+    DWORD pid=0;
+    for(const char c:line.substr(begin,line.find_last_not_of(spaces)-begin+1)){
+        if(c<'0' || c>'9')return false;
+        const auto digit=static_cast<DWORD>(c-'0');
+        if(pid>(MAXDWORD-digit)/10)return false;
+        pid=pid*10+digit;
+    }
+    return pid==current;
+}
+static_assert(QuitForProcess("quit 42",42) && QuitForProcess("  quit\t42 ",42));
+static_assert(!QuitForProcess("quit",42) && !QuitForProcess("quit  ",42));
+static_assert(!QuitForProcess("quit 43",42));
+static_assert(!QuitForProcess("quit +42",42) && !QuitForProcess("quit 42x",42) &&
+              !QuitForProcess("quit 42 43",42) && !QuitForProcess("quit 4294967338",42));
+
 // One command from <dll>.cmd (the driver writes it, this clears it once done).
 void RunCommand(const char* text) noexcept {
     char word[32]{};
     if(sscanf_s(text,"%31s",word,static_cast<unsigned>(sizeof(word)))!=1)return;
+    if(!std::strcmp(word,"quit")){
+        if(QuitForProcess(text,GetCurrentProcessId())){Log("CMD %s",text);LogMemory("quit");Quit();}
+        else Log("QUIT for another process");
+        return;
+    }
     Log("CMD %s",text);
     if(!std::strcmp(word,"mem"))LogMemory("cmd");
     else if(!std::strcmp(word,"memmap")){LogMemory("snapshot");LogMemoryMap("snapshot");}
-    else if(!std::strcmp(word,"quit")){LogMemory("quit");Quit();}
     else if(!std::strcmp(word,"mission"))AskMission(text);
     else if(!std::strcmp(word,"cycle"))AskCycle(text);
     else if(!std::strcmp(word,"next"))AskNext(text);
