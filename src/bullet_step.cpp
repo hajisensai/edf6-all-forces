@@ -4,6 +4,7 @@
 #include "bullet_expand_cull.h"
 #include "config.h"
 #include "edf/memory.h"
+#include "edf/patch.h"
 #include "edf_layout.h"
 #include "havok_mt.h"
 #include "object_update_mt.h"
@@ -176,16 +177,45 @@ bool InstallBulletStep() noexcept {
             return false;
         }
     }
-    bool changed=false;
-    if(!edf::RedirectCall(image+0x237FF7,image+0x233BD0,reinterpret_cast<void*>(&AdvanceHook),changed) || !changed) {
-        Log("BULLETSTEP REFUSED: cannot redirect advance, type 0 stays stock without culling");
+    if(!BulletBatchInstalled()) {
+        Log("BULLETSTEP REFUSED: ExpandCull batch entry 704ED4 not installed");
         return false;
     }
+    auto* const site=image+0x237FF7;
+    unsigned char stock[5];
+    MEMORY_BASIC_INFORMATION page{};
+    if(!edf::Readable(site,sizeof stock) || !VirtualQuery(site,&page,sizeof page)) {
+        Log("BULLETSTEP REFUSED: cannot read advance call or page protection");
+        return false;
+    }
+    std::memcpy(stock,site,sizeof stock);
+    // Even a failed redirect can expose AdvanceHook. With no begin/end published, Walk
+    // has no container and calls the stock step through this binding.
     checkedSources[0].collect=CollectChecked;
     sweep={sources.data(),static_cast<unsigned>(sources.size()),reinterpret_cast<ClearFn>(image+0x236D90),
            reinterpret_cast<SplitFn>(image+0x2359C0),reinterpret_cast<StepFn>(image+0x233BD0)};
     checked=sweep;
     checked.sources=checkedSources.data();
+    bool changed=false;
+    const bool ok=edf::RedirectCall(site,image+0x233BD0,reinterpret_cast<void*>(&AdvanceHook),changed);
+    if(!ok || !changed) {
+        if(changed) {
+            unsigned char now[sizeof stock];
+            std::memcpy(now,site,sizeof now);
+            const bool restored=edf::PatchCode(site,now,stock,sizeof stock);
+            // Still before app init. Only release RedirectCall's private thunk once unlinked.
+            if(restored) {
+                auto* thunk=site+sizeof now+detail::Read<std::int32_t>(now,1);
+                VirtualFree(thunk,0,MEM_RELEASE);
+            }
+            // PatchCode restores the protection it found, which may already be RWX.
+            DWORD ignored=0;
+            const bool protectedAgain=VirtualProtect(site,sizeof stock,page.Protect,&ignored)!=0;
+            Log("BULLETSTEP REFUSED: redirect failed after write, advance %s, page protection %s",
+                restored ? "restored" : "hook left calling stock",protectedAgain ? "restored" : "NOT restored");
+        } else Log("BULLETSTEP REFUSED: cannot redirect advance, type 0 stays stock without culling");
+        return false;
+    }
     SetBulletStepHooks(&hooks);
     Log("BULLETSTEP installed");
     return true;

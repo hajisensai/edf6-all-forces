@@ -113,8 +113,7 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
             const float first[3]={a.x,a.y,a.z},second[3]={b.x,b.y,b.z};
             if(!streamnav::Segment(first,second,profile.radius,ms,available))return Edge::pending;
         }
-        const float spacing=profile.sampleStep>=0.25f && profile.sampleStep<=2.0f ? profile.sampleStep : 0.5f;
-        const int steps=(std::max)(1,static_cast<int>(std::ceil(distance/spacing)));
+        const int steps=EdgeSamples(distance);
         // 16 floor/clearance queries plus four water queries; with the vehicles' bodies (Hull), its four centre-line
         // sweeps (WalkEdge), each in up to two pieces (OutsideCircle) of up to kHullHits rays. The worst is what the edge
         // must find room for; what it did not cast (an edge blocked early, a sweep whose first ray met nothing) is given

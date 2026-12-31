@@ -289,6 +289,42 @@ int main() {
         a.Refresh(&b,9,2,collect);
         Check(a.ok && reads==7,"same step retries after failed read");
     }
+    // A move between two queries with the same scene, step and mission.
+    {
+        unsigned char objects[40][0x400]{};
+        StepPoints side;
+        int reads=0;
+        auto root=[](const void* object,float* out) {
+            std::memcpy(out,static_cast<const unsigned char*>(object)+edf::kPosition,12);
+            return true;
+        };
+        auto place=[&](float x) {
+            for(auto& object:objects) {
+                edf::Put<float>(object,edf::kPosition,x);
+                x+=32.f;
+            }
+        };
+        auto query=[&](float x) {
+            side.Refresh(objects,7,1,[&](auto& out) {
+                ++reads;
+                for(auto& object:objects)out.push_back(Point{object,1,{edf::At<float>(object,edf::kPosition),0,0}});
+                return true;
+            });
+            side.EnsurePacked();
+            int hits=0;
+            side.VisitBox(nullptr,x-1,-1,x+1,1,root,[&](const void* object,const float* aim) {
+                if(object==objects[0] && aim[0]==x)++hits;
+            });
+            return hits;
+        };
+        place(0);
+        Check(query(0)==1 && side.gridded && side.packed,"index built before the move");
+        side.watched=true;
+        place(-4096);
+        side.Invalidate();
+        Check(!side.ok && !side.packed && !side.watched && !side.gridded,"the entire side expires on an origin shift");
+        Check(query(-4096)==1 && reads==2 && side.gridded,"same-step box finds the recollected aim after the move");
+    }
     // Spatial grid VisitBox: exact superset of overlapping root-to-aim segments in registry order.
     {
         int badBox=0,boxChecks=0,boxCulled=0,boxHits=0;

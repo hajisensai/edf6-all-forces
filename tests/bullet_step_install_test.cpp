@@ -1,4 +1,29 @@
+#include "edf/memory.h"
+#include "edf/patch.h"
+#include <cstdlib>
+namespace edf {
+// Only intercept BulletStep's calls. Still install the real thunk and leave the page
+// writable just as RedirectCall does when its final VirtualProtect fails.
+enum class Failure { none, protection, rollback };
+Failure failure=Failure::none;
+void CheckBindings(void* expected);
+bool StepRedirect(unsigned char* site,void* expected,void* hook,bool& changed) noexcept {
+    CheckBindings(expected);
+    const bool ok=RedirectCall(site,expected,hook,changed);
+    if(!ok || failure==Failure::none)return ok;
+    DWORD old=0;
+    if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))std::abort();
+    return false;
+}
+bool StepRestore(unsigned char* site,const unsigned char* expected,const unsigned char* stock,std::size_t size) noexcept {
+    return failure!=Failure::rollback && PatchCode(site,expected,stock,size);
+}
+}
+#define RedirectCall StepRedirect
+#define PatchCode StepRestore
 #include "../src/bullet_step.cpp"
+#undef PatchCode
+#undef RedirectCall
 #include "bullet_world_fixture.h"
 #include <cstdarg>
 #include <mutex>
@@ -63,6 +88,12 @@ public:
 };
 Worker* worker=nullptr;
 } // namespace
+
+void edf::CheckBindings(void* expected) {
+    CHECK(crew::sweep.step==reinterpret_cast<StepFn>(expected) && crew::checked.step==crew::sweep.step);
+    CHECK(crew::sweep.clear && crew::sweep.split && crew::sweep.sources[0].collect==crew::Collect);
+    CHECK(crew::checked.clear && crew::checked.split && crew::checked.sources[0].collect==crew::CollectChecked);
+}
 
 namespace crew {
 unsigned char* image=nullptr;
@@ -133,6 +164,65 @@ Byte* Target(unsigned site) {
     CHECK(image[site]==0xE8);
     return image+site+5+Read<int>(image,site+1);
 }
+std::uintptr_t __fastcall Loop(void* container,void* dt);
+void Refusals() {
+    auto* site=image+0x237FF7;
+    Byte stock[5];
+    std::memcpy(stock,site,sizeof stock);
+    CHECK(Target(0x237FF7)==image+0x233BD0);
+    {
+        // Break only the group walk. All 14 BulletStep signatures still match.
+        auto* walk=image+0x109F6F;
+        const auto old=Protect(walk,1,PAGE_EXECUTE_READWRITE);
+        *walk^=1;
+        CHECK(!crew::InstallBulletExpandCull());
+        *walk^=1;
+        Protect(walk,1,old);
+        CHECK(!crew::BulletBatchInstalled() && Target(0x704ED4)==image+0x237CF0);
+        CHECK(!crew::InstallBulletStep());
+        CHECK(lines.back().find("BULLETSTEP REFUSED: ExpandCull")==0);
+        CHECK(!std::memcmp(site,stock,sizeof stock));
+    }
+    CHECK(crew::InstallBulletExpandCull() && crew::BulletBatchInstalled());
+    const auto protection=[&] {
+        MEMORY_BASIC_INFORMATION page{};
+        CHECK(VirtualQuery(site,&page,sizeof page));
+        return page.Protect;
+    };
+    const DWORD old=protection();
+    World world(image);
+    for(auto failure:{edf::Failure::rollback,edf::Failure::protection}) {
+        edf::failure=failure;
+        CHECK(!crew::InstallBulletStep());
+        CHECK(lines.back().find("BULLETSTEP REFUSED: redirect failed after write")==0);
+        CHECK(protection()==old);
+        if(failure==edf::Failure::rollback) {
+            auto* thunk=Target(0x237FF7);
+            CHECK(thunk!=image+0x233BD0 && Read<StepFn>(thunk,2)==&crew::AdvanceHook);
+            // Enter both real call sites. Without a subscription the residual hook
+            // must produce the same arena as invoking stock 0x233BD0 directly.
+            Patches patches(image);
+            patches.Jump(0x237CF0,Loop);
+            Arena reference(16),actual(16);
+            reference.Reset(7,Arena::Mode::plain,destroy);
+            actual.Reset(7,Arena::Mode::plain,destroy);
+            Byte dt[16]{};
+            Loop(reference.Container(),dt);
+            hooked=true;
+            using BatchFn=std::uintptr_t(__fastcall*)(void*,void*);
+            CHECK(reinterpret_cast<BatchFn>(Target(0x704ED4))(actual.Container(),dt)==1);
+            hooked=false;
+            CHECK(!crew::stats.steps && !flushes && !dispatches && actual.Same(reference));
+            CHECK(Read<unsigned>(actual.Object(0),0x2C)==1 && World::Live()==0);
+            Byte now[sizeof stock];
+            std::memcpy(now,site,sizeof now);
+            CHECK(edf::PatchCode(site,now,stock,sizeof stock));
+            CHECK(VirtualFree(thunk,0,MEM_RELEASE));
+        }
+        CHECK(!std::memcmp(site,stock,sizeof stock));
+    }
+    edf::failure=edf::Failure::none;
+}
 void Install() {
     config.debug=true;
     config.perfProbe=1;
@@ -165,7 +255,7 @@ void Install() {
         for(const auto& region:regions)
             CHECK(!std::memcmp(region.start,region.bytes.data(),region.bytes.size()));
     }
-    CHECK(crew::InstallBulletExpandCull());
+    Refusals();
     CHECK(crew::InstallBulletStep());
     CHECK(crew::InstallBulletExpandCullSettle());
     auto* thunk=Target(0x237FF7);

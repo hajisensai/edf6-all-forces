@@ -63,7 +63,7 @@ constexpr std::size_t kObjPos=0x90,kObjState=0x39C,kObjWeight=0x47C,kObjBones=0x
 constexpr int kMaxEnemies=128;   // enemies a walk keeps (the nearest by score; more than any map holds near a vehicle)
 constexpr int kTries=8;          // the best ranked put to the stock check (each casts its rays)
 constexpr int kMostGuns=8;       // seat 0's weapons judged (a seat holds at most 16; the stock lays its first)
-constexpr std::uint64_t kMostMuzzles=16;
+constexpr std::uint64_t kMostGunMuzzles=16;
 constexpr float kStraight=0.05f;   // rad: an elevation within it of the line's is a straight shot (its line judged)
 constexpr float kLineStart=6.0f;   // m: the friend line judged from this far toward the target (past the vehicle's own
                                    // crew and hull, which the friend lists hold too)
@@ -161,9 +161,9 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
     for(std::uint64_t k=0;k<count && out.n<kMostGuns;++k) {
         if(!Readable(holders[k],kHolderWeapon+8))continue;
         const auto w=At<const unsigned char*>(holders[k],kHolderWeapon);
-        if(!w || !stepobj::Reads(w,edf::kWeaponMatrix+0x40))continue;
+        if(!w || !stepobj::Reads(w,kWeaponAmmo+sizeof(std::int32_t)))continue;
         Gun& gun=out.g[out.n];
-        if(!edf::MeanMuzzle(w,kMostMuzzles,gun.muzzle,gun.dir))continue;
+        if(!edf::MeanMuzzle(w,kMostGunMuzzles,gun.muzzle,gun.dir))continue;
         gun.w=w;
         gun.speed=At<float>(w,edf::kWeaponAmmoSpeed);
         const float factor=At<float>(w,edf::kWeaponAmmoGravity);

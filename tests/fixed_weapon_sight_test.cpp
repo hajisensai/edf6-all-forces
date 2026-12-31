@@ -1,4 +1,6 @@
 // Actual mount classifier and stock ballistic consumer; only world terrain is synthetic.
+#include "../src/payload.h"
+#include "../src/vehicle_target.cpp"
 #include "../src/vhud.cpp"
 #include <cstdio>
 #include <vector>
@@ -120,6 +122,29 @@ void Run(){
     Put<std::uint64_t>(f.weapon,edf::kMuzzleCount,2);
     std::vector<unsigned char> module(0x20B2960);image=module.data();unsigned char world[0x80]{},physics[0x30]{};
     void* table[]={reinterpret_cast<void*>(&Gravity)};Put<void*>(image,0x20B2958,world);Put<void*>(world,0x68,physics);Put<void*>(physics,0x20,table);
+    // The untrusted gun ends at a page boundary. Its muzzle and ballistics are
+    // valid in both cases, but only the second span includes the rounds field.
+    {
+        SYSTEM_INFO info{};GetSystemInfo(&info);
+        auto* pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,2*info.dwPageSize,MEM_RESERVE,PAGE_NOACCESS));
+        if(pages && VirtualAlloc(pages,info.dwPageSize,MEM_COMMIT,PAGE_READWRITE)) {
+            Fixture seatGun;
+            unsigned char* holders[]={seatGun.holder};
+            Put<void*>(seatGun.vehicle,kSeats,seatGun.seat);Put<std::uint64_t>(seatGun.vehicle,kSeatCount,1);
+            Put<void*>(seatGun.seat,kSeatWeapons,holders);Put<std::uint64_t>(seatGun.seat,kSeatWeaponCount,1);
+            for(std::size_t size:{kWeaponAmmo,kWeaponAmmo+sizeof(std::int32_t)}) {
+                auto* weapon=pages+info.dwPageSize-size;
+                std::memcpy(weapon,f.weapon,size);
+                Put<void*>(seatGun.holder,kHolderWeapon,weapon);
+                if(size>kWeaponAmmo)Put<std::int32_t>(weapon,kWeaponAmmo,17);
+                Guns guns{};
+                ReadGuns(seatGun.vehicle,0,guns);
+                Check(size==kWeaponAmmo ? guns.n==0 : guns.n==1 && guns.g[0].rounds==17,
+                      "ReadGuns requires exactly the span through the ammo count");
+            }
+        } else Check(false,"allocate a gun ending at an unreadable page");
+        if(pages)VirtualFree(pages,0,MEM_RELEASE);
+    }
     StockArm fixed{};Arm(f.weapon,true,fixed);
     Check(fixed.aimed&&fixed.paths==2&&fixed.path[0].hit&&fixed.path[1].hit,"production consumer predicts both real muzzles");
     Check(fixed.path[0].at[0]<0&&fixed.path[1].at[0]>0&&fixed.path[0].at[1]==0&&fixed.path[1].at[1]==-10,"two barrels never use averaged impact between terrains");
