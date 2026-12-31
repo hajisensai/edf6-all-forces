@@ -313,13 +313,15 @@ class DriverTest(unittest.TestCase):
 
     def test_live_havok_abba(self):
         with use_test_drive():
+            import busy_gate
             import perfrun
             _, opts = perfrun.options(['stress:1', '--flip', 'HavokMultithread=0', '--dll', 'installed'])
             legmarks = [{} for _ in range(4)]
             ini = self.plugins / 'EDF6VehicleCrew.ini'
             ini.write_bytes(b'[VehicleCrew]\nHavokMultithread=1\nTestRangeContent=68\n')
             log = Path(perfrun.plugin_log(self.game))
-            state = {'gate': drive.Gate(), 'ini': ini.read_bytes(), 'launch_mark': perfrun.log_mark(str(log))}
+            state = {'gate': drive.Gate(), 'ini': ini.read_bytes(), 'launch_mark': perfrun.log_mark(str(log)),
+                     'busy': busy_gate.Busy(probe=busy_gate.Load)}   # never this machine's own load
             drive.place_file(self.game, perfrun.INI_DEST, state['ini'])
             log.write_text('[0] LIVEPERF armed\n')
             samples, rows = [], []
@@ -340,7 +342,7 @@ class DriverTest(unittest.TestCase):
                         f.write('[1] HAVOKMT 4 worker threads process the physics task queue\n')
                     f.write('[2] LIVEPERF ready\n')
 
-            def sample(out, warm, cpu, stacks, interval, marks, monitor):
+            def sample(out, warm, cpu, stacks, interval, marks, monitor, **_):
                 samples.append(drive.pack_content(self.game, 'HavokMultithread'))
                 marks['windows'] = {}
 
