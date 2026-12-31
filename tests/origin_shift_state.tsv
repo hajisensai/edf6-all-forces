@@ -1256,6 +1256,11 @@ src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根�
 src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
 src/streamworld_shift_dormant.inc	Sample	centre,pose	scratch	单人地理探针在同一次原点变动前后核对未加入物理世界的刚体中心和姿态，随本次调用结束释放
 src/havok_cast_contact.h	Contacts	hit,normal	local	连续碰撞当步的接触点和法线，只写进对应采样日志，不参与后续碰撞或空间查询
+src/picture_effects_logic.h	End	position	frame	仅供本次录制的线粒子顶点副本，窗口编号和步号变化后不再可用
+src/picture_effects_logic.h	Line	velocity	vector	线粒子移动端速度
+src/picture_effects_logic.h	Lines	drag,acceleration	vector	线粒子阻力系数与每步加速度
+src/picture_weather.h	Key	origin	world	快照捕获时的世界原点，跨窗口核对是否仍处于同一坐标系
+src/picture_weather.h	HeightGrid	x,z,sx,sz,empty	local	天气高度格绑定快照原点，原点或对象代变化即拒绝复用，已持有的视口只读旧帧
 src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生粒子 64 字节绘制记录，直接读写原版环和快照，插件没有另存位置
 src/particle_ring.h	Entry	velocity,deltaAngle,deltaSize,extra,animation,rate	vector	原生粒子速度、角度、尺寸和动画增量，不表示空间坐标
 src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
