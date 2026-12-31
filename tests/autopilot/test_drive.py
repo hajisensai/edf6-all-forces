@@ -1,5 +1,6 @@
 """Offline driver regressions: no game process, window or installation is touched."""
 import ast
+import hashlib
 import ctypes
 import io
 import builtins
@@ -907,6 +908,133 @@ class DriverTest(unittest.TestCase):
             drive.run(self.game, 'RM015', 1, 0, None, calls_out=out)
             collect.assert_not_called()
             self.assertIn('records left in the game directory', output.getvalue())
+
+    def test_plugin_written_matches_the_plugin(self):
+        path = Path(__file__).parents[1] / 'data' / 'plugin_ini_rewrite.json'
+        cases = json.loads(path.read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(cases), 11)
+        for row in cases:
+            with self.subTest(row['name']):
+                before = bytes.fromhex(row['before_hex'])
+                expected = hashlib.sha256(bytes.fromhex(row['after_hex'])).hexdigest()
+                for dest in (self.crew_ini, r'Plugins\EDF6VehicleCrew.ini', self.crew_ini.lower()):
+                    self.assertEqual(drive.plugin_written(dest, before), expected)
+                for dest in ('EDF6VehicleCrew.ini', 'Plugins/Other.ini', 'Map/Plugins/EDF6VehicleCrew.ini'):
+                    self.assertIsNone(drive.plugin_written(dest, before))
+        for prefix in (b'\xff\xfe', b'\xfe\xff', b'\xfeX'):
+            self.assertIsNone(drive.plugin_written(self.crew_ini, prefix + b'[VehicleCrew]'))
+
+    crew_ini = 'Plugins/EDF6VehicleCrew.ini'
+    original_ini = b'[VehicleCrew]\r\nCommandHintShown=0\r\nX=1\r\n'
+    staged_ini = original_ini.replace(b'X=1', b'X=2')
+    hinted_ini = staged_ini.replace(b'Shown=0', b'Shown=1')
+
+    def hint_placement(self, original=True):
+        path = self.plugins / 'EDF6VehicleCrew.ini'
+        if original:
+            path.write_bytes(self.original_ini)
+            os.utime(path, (1623456789, 1623456789))
+        drive.place_file(self.game, self.crew_ini, self.staged_ini)
+        path.write_bytes(self.hinted_ini)
+        return path
+
+    def test_ini_the_plugin_wrote_is_restored(self):
+        path = self.hint_placement()
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), self.original_ini)
+        self.assertEqual(path.stat().st_mtime_ns, 1623456789 * 10**9)
+        self.assertIn('CommandHintShown', log.getvalue())
+        self.assertFalse(Path(drive.placed_dir(self.game)).exists())
+
+    def test_session_restores_after_explicit_hint_reset(self):
+        path = self.plugins / 'EDF6VehicleCrew.ini'
+        path.write_bytes(self.original_ini)
+
+        def load(_):
+            staged = path.read_bytes()
+            self.assertIn(b'CommandHintShown=0', staged)
+            path.write_bytes(staged.replace(b'Shown=0', b'Shown=1'))
+            raise drive.gamelaunch.LaunchFailed('simulated end')
+
+        with patch.object(drive, 'launch', side_effect=load) as launch:
+            self.assertNotEqual(drive.run(self.game, 'RM015', 1, 0, None, ini=('CommandHintShown=0', 'X=2'), calls=0), 0)
+            launch.assert_called_once()
+        self.assertEqual(path.read_bytes(), self.original_ini)
+        self.assertFalse(drive.anything_left(self.game))
+
+    def test_hint_no_original_ini(self):
+        path = self.hint_placement(original=False)
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertFalse(path.exists())
+        self.assertFalse(Path(drive.placed_dir(self.game)).exists())
+
+    def check_conflicting_hint(self, changed):
+        path = self.hint_placement()
+        path.write_bytes(changed)
+        with self.assertRaisesRegex(RuntimeError, 'changed outside'):
+            drive.replace_placed(self.game, self.crew_ini, b'other')
+        self.assertFalse(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), changed)
+        entry, = drive._manifest(self.game)
+        self.assertEqual((Path(drive.placed_dir(self.game)) / entry['kept']).read_bytes(), self.original_ini)
+
+    def test_ini_hint_and_another_change_is_left(self):
+        self.check_conflicting_hint(self.hinted_ini.replace(b'X=2', b'X=3'))
+
+    def test_ini_favourites_change_is_left(self):
+        self.check_conflicting_hint(self.staged_ini + b'WeaponFavourites=a\r\n')
+
+    def test_ini_price_change_is_left(self):
+        self.check_conflicting_hint(self.hinted_ini + b'SupportPtScale=2\r\n')
+
+    def test_hint_written_then_replaced(self):
+        path = self.hint_placement()
+        new = self.staged_ini.replace(b'X=2', b'X=4')
+        drive.replace_placed(self.game, self.crew_ini, new)
+        self.assertEqual(path.read_bytes(), new)
+        entry, = drive._manifest(self.game)
+        self.assertFalse(any(k.startswith('previous_') for k in entry))
+        path.write_bytes(new.replace(b'Shown=0', b'Shown=1'))
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), self.original_ini)
+
+    def test_replace_interrupted_after_hint(self):
+        write = drive.modfiles.atomic_write
+        for swapped in (False, True):
+            with self.subTest(swapped=swapped):
+                path = self.hint_placement()
+
+                def stop(dst, data, **kwargs):
+                    if Path(dst) == path:
+                        if swapped:
+                            write(dst, data, **kwargs)
+                            path.write_bytes(data.replace(b'Shown=0', b'Shown=1'))
+                        raise KeyboardInterrupt
+                    write(dst, data, **kwargs)
+
+                with patch.object(drive.modfiles, 'atomic_write', stop), self.assertRaises(KeyboardInterrupt):
+                    drive.replace_placed(self.game, self.crew_ini, self.staged_ini.replace(b'X=2', b'X=5'))
+                self.assertTrue(drive.restore_placed(self.game))
+                self.assertEqual(path.read_bytes(), self.original_ini)
+
+    def test_old_manifest_without_plugin_digest(self):
+        path = self.hint_placement()
+        entry, = drive._manifest(self.game)
+        entry.pop('plugin_sha256')
+        drive._write_manifest(self.game, [entry])
+        self.assertFalse(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), self.hinted_ini)
+        self.assertEqual((Path(drive.placed_dir(self.game)) / entry['kept']).read_bytes(), self.original_ini)
+
+    def test_missing_ini_is_not_an_unset_digest(self):
+        path = self.hint_placement()
+        path.unlink()
+        with self.assertRaisesRegex(RuntimeError, 'changed outside'):
+            drive.replace_placed(self.game, self.crew_ini, b'unrelated')
+        self.assertFalse(drive.restore_placed(self.game))
+        self.assertFalse(path.exists())
+        self.assertTrue(drive._manifest(self.game))
 
     def test_placed_files_are_put_back_byte_for_byte(self):
         dll = self.plugins / 'EDF6VehicleCrew.dll'

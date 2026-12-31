@@ -4,7 +4,10 @@
 // cmake --build build --target ini_text_test && build\ini_text_test.exe
 #include "ini_text.h"
 #include "outfit41_logic.h"
+#include <charconv>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -18,6 +21,41 @@ std::string Rewritten(const std::string& text,const char* section,const char* ke
     std::string out;
     Expect(initext::Rewrite(text,section,key,value,&out),"rewritten");
     return out;
+}
+
+// The driver and the plugin must agree byte-for-byte, including mixed line endings.
+// Python checks the JSON structure. This reader only needs the two quoted hex fields.
+bool Bytes(const std::string& text,const char* field,std::size_t& cursor,std::string& result) {
+    auto at=text.find(field,cursor);
+    if(at==std::string::npos || (at=text.find(':',at))==std::string::npos ||
+       (at=text.find('"',at))==std::string::npos)return false;
+    const auto end=text.find('"',++at);
+    if(end==std::string::npos || (end-at)%2)return false;
+    for(;at<end;at+=2) {
+        unsigned char b=0;
+        const char* p=text.data()+at;
+        if(std::from_chars(p,p+2,b,16).ptr!=p+2)return false;
+        result.push_back(static_cast<char>(b));
+    }
+    cursor=end+1;
+    return true;
+}
+
+void DriveFixtures(const char* path) {
+    std::ifstream file(path,std::ios::binary);
+    const std::string input{std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>()};
+    std::size_t cursor=0,count=0;
+    while(input.find("\"before_hex\"",cursor)!=std::string::npos) {
+        std::string before,after,actual;
+        if(!Bytes(input,"\"before_hex\"",cursor,before) || !Bytes(input,"\"after_hex\"",cursor,after)) {
+            Expect(false,"invalid driver fixture");return;
+        }
+        const bool same=initext::Rewrite(before,"VehicleCrew","CommandHintShown","1",&actual) && actual==after;
+        if(!same)std::printf("driver ini case %zu\n",count);
+        Expect(same,"driver hint bytes");
+        ++count;
+    }
+    Expect(count>=11,"shared driver fixtures loaded");
 }
 
 void Reading() {
@@ -73,7 +111,9 @@ void OutfitFile() {
 }
 }  // namespace
 
-int main() {
+int main(int argc,char** argv) {
+    if(argc>2)return 2;
+    if(argc==2)DriveFixtures(argv[1]);
     Reading();
     Writing();
     OutfitFile();

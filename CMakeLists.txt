@@ -1357,7 +1357,7 @@ add_test(NAME game_dialog COMMAND game_dialog_test)
 add_executable(ini_text_test tests/ini_text_test.cpp)
 target_include_directories(ini_text_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(ini_text_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_test(NAME ini_text COMMAND ini_text_test)
+add_test(NAME ini_text COMMAND ini_text_test "${CMAKE_SOURCE_DIR}/tests/data/plugin_ini_rewrite.json")
 # EDF6Coop's member attributes as every module reads them (src/coop_attr.h) over a fake table, and the host's settings /
 # the room's builds word (src/host_settings_logic.h).
 add_executable(coop_attr_test tests/coop_attr_test.cpp)
