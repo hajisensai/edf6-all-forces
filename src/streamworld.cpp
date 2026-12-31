@@ -84,6 +84,7 @@
 #include "mapbounds.h"
 #include "memory.h"
 #include "edf/patch.h"
+#include "edf/walk_trail.h"
 #include "edf/wstr.h"
 #include "netprobe.h"
 #include "object_update_mt.h"
@@ -1119,8 +1120,10 @@ void FarTick(double px,double pz) noexcept {
         }
         return false;
     };
-    std::set<sw::BlockKey> live;
-    for(const Block& b:blocks)if(b.live)live.insert(b.at);
+    static std::vector<sw::BlockKey> live;   // sorted, its room kept: asked for every leaf's blocks below
+    live.clear();
+    for(const Block& b:blocks)if(b.live)live.push_back(b.at);
+    std::sort(live.begin(),live.end());
     for(int n=0;n<surface::kFarTiles;++n) {
         const FarSlot& f=farSlots[n];
         if(!f.have)continue;
@@ -1131,7 +1134,7 @@ void FarTick(double px,double pz) noexcept {
             for(int j=0;j<side && covered;++j)
                 for(int i=0;i<side && covered;++i) {
                     const sw::BlockKey q{a.x+i,a.z+j};
-                    covered=live.count(q) || (n>=surface::kFarMid && finer(q));
+                    covered=std::binary_search(live.begin(),live.end(),q) || (n>=surface::kFarMid && finer(q));
                 }
             ShowFar(n,k,!covered);
         }
@@ -1537,6 +1540,9 @@ template<bool grouped> void BattleVisitInline(BattleScan& scan,const unsigned ch
 // Exact in-order traversal of BattleManager's per-team std::set trees (0x5E0C80: rows at mgr+0x38, stride 0x38,
 // node {left +0, parent +8, right +0x10, isNil +0x19, object +0x20}). Running directly under ScanBattle's single
 // lock + outer SEH frame avoids 1,500+ nested SEH prologues, indirect virtual dispatches, and reentrant CS enters.
+// Last walk's nodes and objects, as hints of what comes next (edf/walk_trail.h).
+using BattleTrail=edf::WalkTrail<2>;
+BattleTrail battleTrail;
 template<bool grouped> void WalkBattleTrees(const unsigned char* rowBase,std::uint64_t rows,BattleScan& scan) {
     constexpr std::size_t kStride=0x38,kMaxNodes=1u<<20;
     std::size_t visited=0;
@@ -1546,7 +1552,13 @@ template<bool grouped> void WalkBattleTrees(const unsigned char* rowBase,std::ui
         const auto* node=At<const unsigned char*>(head,0);
         while(node!=head) {
             if(!node || ++visited>kMaxNodes){scan.failed=true;return;}
+            battleTrail.Ahead(visited-1,[](const BattleTrail::Row& row) noexcept {
+                edf::Fetch(row.link[0]);
+                edf::Fetch(row.link[1]);edf::Fetch(row.link[1],kPosition);edf::Fetch(row.link[1],kDead);
+                edf::Fetch(row.link[1],kTeam);edf::Fetch(row.link[1],scene::kObjFlags);
+            });
             const auto* obj=At<const unsigned char*>(node,0x20);
+            battleTrail.Met(visited-1,{{node,obj}});
             BattleVisitInline<grouped>(scan,obj);
             const auto* right=At<const unsigned char*>(node,0x10);
             if(!right){scan.failed=true;return;}

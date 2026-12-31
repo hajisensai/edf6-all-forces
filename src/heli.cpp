@@ -823,6 +823,7 @@ bool EnemyRegistry(std::int32_t& team,const unsigned char*& head,const std::int3
 }
 using enemypoints::StepPoints;
 StepPoints stepPoints[kMaxTeam];
+enemypoints::Trail lockTrail;   // the game thread's walks of the registry: the sides' copies and VisitLockPoints
 // The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
 StepPoints* SidePoints(std::int32_t team) noexcept {
     const SceneStep step=SceneStepNow();
@@ -834,7 +835,7 @@ StepPoints* SidePoints(std::int32_t team) noexcept {
         const std::int32_t* relation=nullptr;
         std::uint64_t nodes=0;
         if(!EnemyRegistry(team,head,relation,nodes))return false;
-        enemypoints::Collect(head,relation,points,nodes);
+        enemypoints::Collect(head,relation,points,nodes,&lockTrail);
         return true;
     });
     return &s;
@@ -5049,12 +5050,14 @@ bool VisitLockPoints(EnemyVisitor visit,void* ctx) noexcept {
     const unsigned char* head=nullptr;
     std::uint64_t nodes=0;
     if(!edf::LockList(image,head,nodes))return false;
+    auto* const trail=sceneStepOwner ? &lockTrail : nullptr;
     std::uint64_t n=0;
     for(auto node=At<const unsigned char*>(head,0);node!=head && n<nodes;node=At<const unsigned char*>(node,0),++n) {
+        if(trail)enemypoints::FetchAhead(*trail,n);
         const auto target=At<const unsigned char*>(node,kNodeTarget);
-        if(!target || target[0]!=0 || !target[kTargetValid])continue;
-        const auto object=At<const unsigned char*>(target,kTargetObject);
-        if(!object || object[kDead])continue;
+        const auto object=target && target[0]==0 ? At<const unsigned char*>(target,kTargetObject) : nullptr;
+        if(trail)trail->Met(static_cast<std::size_t>(n),{{node,target,object}});
+        if(!object || !target[kTargetValid] || object[kDead])continue;
         const float* a=reinterpret_cast<const float*>(target+kTargetAim);
         if(std::isfinite(a[0]) && std::isfinite(a[1]) && std::isfinite(a[2]))visit(ctx,object,a);
     }

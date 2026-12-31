@@ -3459,6 +3459,12 @@ target_compile_options(render_record_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks render_record_test)
 add_test(NAME render_record COMMAND render_record_test)
 
+# The walks' prefetch hints, merged runs and marked points change no answer (common/edf/walk_trail.h, merge_runs.h, npc_grid.h).
+add_executable(walk_order_test EXCLUDE_FROM_ALL tests/walk_order_test.cpp)
+target_include_directories(walk_order_test PRIVATE common)
+target_compile_options(walk_order_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks walk_order_test)
+add_test(NAME walk_order COMMAND walk_order_test)
 add_executable(native_bone_update_test EXCLUDE_FROM_ALL tests/native_bone_update_test.cpp src/native_bone_update_avx.cpp)
 target_include_directories(native_bone_update_test PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(native_bone_update_test PRIVATE edf6common)

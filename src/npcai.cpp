@@ -88,6 +88,7 @@
 #include "soldier_classes_logic.h"
 #include "vhud.h"
 #include "edf/hash_index.h"
+#include "edf/walk_trail.h"
 #include "crash_dump.h"
 #include "worker_pool.h"
 #include "soldier_identity.h"
@@ -781,6 +782,13 @@ void Gather(std::int32_t team) noexcept {
         }
     } __finally {
         IndexWorld(w);
+    }
+    constexpr std::size_t kTargetFlags=0x380;   // the invincible flag (wastedfire.cpp kObjFlags)
+    // The passes below read three places of every enemy's object, each far from the last: all of them asked for at once,
+    // where one after another each would wait for its own (bench:4000, 2026-12-31: most of what the passes cost).
+    for(int i=0;i<w.enemies;++i) {
+        const void* const o=w.enemy[static_cast<std::size_t>(i)].object;
+        edf::Fetch(o);edf::Fetch(o,kHumanHp);edf::Fetch(o,kTargetFlags);
     }
     // Every enemy's window and motion watched this frame (damagestats.h WatchTarget), not only those a soldier asks of:
     // PickTarget asks WastedFire of a would-be best alone (npc_logic.h).
