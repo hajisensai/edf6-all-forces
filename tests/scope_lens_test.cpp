@@ -469,6 +469,23 @@ int wmain() {
         close();
         Check(lensControl.weaks==weak && lensControl.uses==1,"balanced alias weak and strong references");
         Teardown();Reset();picture::DropShadow();
+        const float insetWorld[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 34,45,56,1};
+        const float insetShare[4]={0.5f,0.25f,0.25f,0.25f};
+        WantPip(insetWorld,.9f,insetShare);
+        SetPipBeforeHud(&SaveInset);
+        begin();Record();close();
+        Check(followed==cam0 && !PipShown(),"inset created on the original main camera");
+        Join();
+        begin();Record();
+        const auto* pip=Find(Kind::project,1);
+        Check(PipShown() && Trace()=="P0 T0a T0c P3 T3a T3c C- S " && pip &&
+              pip->c==picture::ShadowOf(lensCam) && std::fabs(pip->fov-.9f)<1e-6f &&
+              At<float>(pip->c,0x250)==34 && !CurrentOf(SlotAt(3)),
+              "private inset camera and continuation after native tail");
+        close();
+        SetPipBeforeHud(nullptr);
+        WantPip(nullptr,0.f,nullptr);
+        Teardown();Reset();picture::DropShadow();
     }
     std::printf("scope_lens: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;

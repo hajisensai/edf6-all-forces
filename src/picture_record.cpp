@@ -1,4 +1,5 @@
 #include "picture_record.h"
+#include "picture_shadow_logic.h"
 #include "edf_layout.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
@@ -23,12 +24,23 @@ bool Hash(const unsigned char* p,unsigned n,unsigned expected) noexcept {
     for(unsigned i=0;i<n;++i)h=(h^p[i])*16777619u;
     return h==expected;
 }
+constexpr unsigned projection=0x118DD30;
+bool ProjectionSlots(const unsigned char* base) noexcept {
+    // These four dynamic types share one projection method. An external
+    // override could read class-specific state absent from a lightweight
+    // rendering camera. Reject before the first draw, including late hooks.
+    for(auto kind:detail::cameraKinds)
+        if(detail::Get<const unsigned char*>(base,kind.rva+0x50)!=base+projection)return false;
+    return true;
+}
+unsigned char entryPatch[sizeof(firstCode)]{},viewPatch[sizeof(secondCode)]{};
+bool installedHere=false;
 bool RecordBoundaries(const unsigned char* base) noexcept {
     return base && Hash(base+record,first-record,0x4EFCB1B2) &&
            edf::Matches(base,first,firstCode,sizeof(firstCode)) &&
            edf::Matches(base,second,secondCode,sizeof(secondCode)) &&
            Hash(base+second,32,0x43250D6D) && Hash(base+submit,7,0xF99CF920) &&
-           Hash(base+finish,48,0x2E9F4170);
+           Hash(base+finish,48,0x2E9F4170) && ProjectionSlots(base);
 }
 
 struct Adapter {
@@ -93,11 +105,19 @@ bool InstallBoundaries(renderrecord::Draw& front,renderrecord::Draw& back) noexc
         else Log("PICTURE first recording boundary changed during rollback");
         collect.Discard();return false;
     }
+    std::memcpy(entryPatch,a,sizeof(a));
+    std::memcpy(viewPatch,b,sizeof(b));
+    installedHere=true;
     front=reinterpret_cast<renderrecord::Draw>(collect.code);
     back=reinterpret_cast<renderrecord::Draw>(draw.code);
     return true;
 }
 } // namespace
+
+bool BoundariesValid() noexcept {
+    return installedHere && edf::Matches(image,first,entryPatch,sizeof(entryPatch)) &&
+           edf::Matches(image,second,viewPatch,sizeof(viewPatch)) && ProjectionSlots(image);
+}
 
 bool PrepareRecording(renderrecord::Draw& front,renderrecord::Draw& back) noexcept {
     front=back=nullptr;

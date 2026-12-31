@@ -53,7 +53,9 @@ template<std::size_t N> void Copy(Byte* to,const Byte* from,const Range (&ranges
 inline void RebaseSelf(Byte* to,const Byte* from,unsigned offset,unsigned size) noexcept {
     const auto address=Get<std::uintptr_t>(from,offset);
     const auto index=address-reinterpret_cast<std::uintptr_t>(from);
-    if(index<size)Set(to,offset,to+index);
+    // State-dependent ghost agents can point out of the object. They
+    // are never executed by the projection. Do not retain a stale alias.
+    Set(to,offset,index<size ? to+index : nullptr);
 }
 inline bool SameExternal(const Byte* a,const Byte* b) noexcept {
     return Get<void*>(a,0x40)==Get<void*>(b,0x40);
@@ -89,6 +91,14 @@ struct alignas(16) Camera {
         const auto type=Get<std::uintptr_t>(source,0)-image;
         const unsigned bytes=SizeOf(type);
         if(!bytes || (lens && type!=trace))return Shadow::kUnknownCamera;
+        // The base weak-self and the primary visibility callback either
+        // refer to this camera or are empty. A foreign callback cannot
+        // assume the shadow has the complete owning object's layout.
+        for(auto at:{0x10u,0xC0u}) {
+            auto* const ptr=Get<Byte*>(source,at);
+            if(ptr && ptr!=source)return Shadow::kUnavailable;
+        }
+        if(Get<Byte*>(source,0x140))return Shadow::kUnavailable;
         // The native back half unconditionally visits two 0x150 entries
         // even when the projection's own cascade loop is disabled.
         auto* data=Get<Byte*>(source,0x178);

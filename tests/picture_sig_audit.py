@@ -19,6 +19,9 @@ def check(dll):
     pdata = pe.OPTIONAL_HEADER.DATA_DIRECTORY[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXCEPTION']]
     table = data[pdata.VirtualAddress:pdata.VirtualAddress+pdata.Size]
     assert any(a == begin and b == end for a, b, _ in struct.iter_unpack('<III', table))
+    for table_rva in (0x1768C10, 0x1768E68, 0x1768FA8, 0x1769218):
+        method, = struct.unpack_from('<Q', data, table_rva+0x50)
+        assert method == pe.OPTIONAL_HEADER.ImageBase + 0x118DD30
     code = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
     dis = {i.address: i for i in code.disasm(data[begin:end], begin)}
     assert all(addresses[key] in dis for key in ('first', 'second', 'submit', 'finish'))

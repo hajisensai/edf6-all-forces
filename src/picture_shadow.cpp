@@ -131,10 +131,13 @@ void* RecordSystem() noexcept {
 const void* CameraId(const void* p) noexcept {return recording ? recording->Identity(p) : p;}
 void* ShadowOf(const void* p) noexcept {return recording ? recording->Picture(p) : nullptr;}
 void CopyProjectionInputs(void* camera) noexcept {
-    if(recording)if(auto* c=recording->Find(camera)) {
-        if(Now().camera)c->projected=true; // every turn already wrote this private projection
-        else c->Inputs();
-    }
+    if(!recording)return;
+    __try {
+        if(auto* c=recording->Find(camera)) {
+            if(Now().camera)c->projected=true; // every turn already wrote this private projection
+            else c->Inputs();
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {Refuse("projection inputs");}
 }
 
 void* BindLens(void* camera,void* control) noexcept {
@@ -153,7 +156,13 @@ void* BindLens(void* camera,void* control) noexcept {
     std::memcpy(copy,actual,detail::slotSize);
     const auto status=recording->Bind(index,static_cast<Byte*>(camera),control,
         reinterpret_cast<std::uintptr_t>(image),storage->pins,true);
-    if(status!=Shadow::kOk){c.Forget();Skip(status,recording->unknown);return nullptr;}
+    if(status!=Shadow::kOk) {
+        // The view can first become eligible during projection zero.
+        // Collection is already done and must never be replayed. Leave
+        // the real trace camera in the slot for this same-thread view.
+        c.Forget();Skip(status,recording->unknown);
+        return camera;
+    }
     return c.object;
 }
 
