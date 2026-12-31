@@ -2004,8 +2004,89 @@ void Dug() {
         Check(o.OnTable(9) && o.Seq(9)==was,"nor when it is broken");
     }
 }
+// A house can lose its worker (or its model) and be rebuilt from the ledger.
+// The cells below the local ground are still in the ledger, not in the body.
+void ReloadFooting() {
+    Recorder port;
+    auto floor=std::make_shared<Heights>();
+    floor->x=floor->z=-2048;floor->step=4096;floor->wide=floor->deep=2;floor->rows.assign(4,0);
+    Grid whole=Blank({10,6,3},{128,128,128},{0,-300,0});
+    Fill(whole,{0,0,0},{8,6,3},Solid(Material::masonry));
+    Put(whole,{8,0,1},Solid(Material::column,true));
+    const auto make=[&](bool host,bool shown) {
+        Job j;
+        j.whole=true;j.bare=true;j.host=host;j.shown=shown;
+        j.works=std::make_shared<Works>();j.floor=floor;
+        if(host)j.ground=floor;
+        j.source=[&](Grid* g,std::string*){*g=whole;return true;};
+        return j;
+    };
+    Job start=make(true,true);
+    net::Event dig;
+    dig.carve.building=9;dig.carve.kind=CarveKind::crush;dig.carve.centre=Centre(whole,{8,0,1});dig.carve.reach[0]=2;
+    start.events.push_back(dig);
+    const auto live=start.works;
+    const auto made=Work(port,std::move(start),{});
+    Check(made->refused.empty() && made->state.fallen.size()==1,"the buried footing is in one block");
+    if(!made->refused.empty() || made->state.fallen.size()!=1)return;
+    auto state=made->state;
+    const auto id=state.fallen[0].at.body;
+    const auto& first=live->bodies.at(id);
+    const auto row=[&](const Grid& b) {
+        return RestRow(*state.standing,b,{},state.lostGround,[&](std::int32_t x,std::int32_t z){return floor->At(x,z);}).row;
+    };
+    std::printf("reload footing: stay=%zu cuts=%zu cells=%zu level=%d row=%d raw=%d\n",first.buried->stay.size(),
+        first.buried->cuts.size(),first.buried->cuts.empty() ? 0u:first.buried->cuts[0].cells.size(),
+        first.buried->cuts.empty() ? 0:first.buried->cuts[0].level,row(*first.seen),row(*state.fallen[0].grid));
+    Check(first.buried->stay.size()==48 && first.buried->cuts.size()==1 &&
+          first.buried->cuts[0].cells.size()==24 && first.buried->cuts[0].level==4,"known floor cuts the third row");
+    Check(row(*first.seen)!=row(*state.fallen[0].grid),"the buried rows really affect the footing");
+    if(first.buried->cuts.empty())return;
+    // A pose may already have arrived. The cuts are in the building's frame at separation.
+    state.fallen[0].at.pose.position.y=256;
+    std::vector<net::Bytes> bytes;
+    Check(net::Pack(state,&bytes),"pack the sunken building's ledger");
+    for(bool host:{false,true})for(bool shown:{false,true}) {
+        Job job=make(host,shown);job.kept=bytes;
+        const auto works=job.works;
+        const auto back=Work(port,std::move(job),{});
+        Check(back->refused.empty() && back->hash==made->hash && back->before==back->hash,"reload preserves the building hash");
+        if(!back->refused.empty())continue;
+        const auto& b=works->bodies.at(id);
+        Check(b.buried->stay==first.buried->stay && b.buried->cuts.size()==1 &&
+              b.buried->cuts.front().level==4 && b.buried->cuts.front().cells==first.buried->cuts.front().cells,"reload preserves burial");
+        Check(b.seen->cells==first.seen->cells && b.form->kg==first.form->kg && row(*b.seen)==row(*first.seen),"same shape, mass and support after reload");
+        std::vector<net::Bytes> after;
+        Check(net::Pack(back->state,&after) && after==bytes,"the local floor does not change ledger bytes");
+    }
+    // The terrain can change while the same ledger is shelved. The old
+    // body keeps the cut made at separation; a new receiver has no cache.
+    auto dug=std::make_shared<Heights>(*floor);
+    dug->rows.assign(4,-400);
+    for(bool local:{true,false}) {
+        Job job=make(true,false);job.kept=bytes;job.ground=dug;
+        if(local)job.footings=made->footings;
+        const auto works=job.works;
+        const auto back=Work(port,std::move(job),{});
+        Check(back->refused.empty() && back->hash==made->hash,"different floors still hash alike");
+        Check(works->bodies.at(id).buried->Any()==local,"kept floor or current one, never another run's");
+    }
+    // A landing in the very job that reloads must already use the
+    // exposed bottom, before the form is generated for the picture.
+    Job land=make(true,false);land.kept=bytes;
+    net::Event end;end.carve.kind=CarveKind::settle;end.carve.building=9;end.carve.body=id;
+    end.carve.rest=kRestAsked;end.at.body=id;land.events.push_back(end);
+    const auto done=Work(port,std::move(land),{});
+    Check(done->refused.empty() && done->events.size()==1 &&
+          done->events[0].carve.ground==row(*first.seen),"first settle honours the same support");
+    // A block can also detach when no mesh is built.
+    Job farAway=make(true,false);farAway.events.push_back(dig);
+    const auto away=Work(port,std::move(farAway),{});
+    Check(away->hash==made->hash && away->footings.at(id)->stay==first.buried->stay,"offscreen separation records the same base");
+}
 // What is all in the ground is no block: let go of, it would be under the ground from the first. Only of ground nobody knows can that be.
 void Sunken() {
+    ReloadFooting();
     for(const bool known:{true,false}) {
         Net w;Machine m(1,w);
         m.even=false;
