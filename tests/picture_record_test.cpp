@@ -34,6 +34,7 @@ bool Build(Byte* base) {
     const Byte note[]={0x48,0x89,0x11,0xFF,0x41,8};
     const Byte draw[]={0x0F,0xB6,0x44,0x24,0x30,0x89,0x41,12,0xFF,0x41,16};
     const Byte leave[]={0x48,0x89,0xC8,0x48,0x81,0xC4,0xA8,4,0,0,0xC3};
+    for(auto type:detail::cameraKinds)detail::Set(base,type.rva+0x50,base+projection);
     Fill(base+record,enter,sizeof(enter));Jump(base+record+sizeof(enter),base+first);
     Fill(base+first,firstCode,sizeof(firstCode));
     Fill(base+first+sizeof(firstCode),note,sizeof(note));
@@ -71,6 +72,7 @@ int main() {
           !std::memcmp(base+second,different,sizeof(different)),"roll back only the first site");
     Check(edf::PatchCode(base+second,different,secondCode,sizeof(different)),"restore stand-in");
     if(!InstallBoundaries(front,back) || !front || !back)return 3;
+    Check(BoundariesValid(),"own adapters and common virtual projection");
     // A call from anywhere other than an adapter takes both original
     // paths. Repeat in a different order to expose a stale discriminator.
     Run(original,true,true);Run(front,true,false);Run(original,true,true);
@@ -80,6 +82,16 @@ int main() {
         const auto* metadata=RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(fn)+10,&start,nullptr);
         Check(metadata && start==reinterpret_cast<DWORD64>(fn) && metadata->EndAddress==15,"registered stack unwind");
     }
+    detail::Set(base,detail::ghost+0x50,base+projection+1);
+    Check(!BoundariesValid(),"late camera replacement rejected");
+    detail::Set(base,detail::ghost+0x50,base+projection);
+    Check(BoundariesValid(),"all four common virtual projection slots");
+    Check(edf::PatchCode(base+second,viewPatch,secondCode,sizeof(secondCode)) && !BoundariesValid(),
+          "lost second boundary disables dual calls");
+    Check(edf::PatchCode(base+second,secondCode,viewPatch,sizeof(viewPatch)) && BoundariesValid(),
+          "restore test selector");
+    Check(edf::PatchCode(base+first,entryPatch,firstCode,sizeof(firstCode)) && !BoundariesValid(),
+          "lost first boundary disables dual calls");
     std::printf("recording boundary adapters: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }

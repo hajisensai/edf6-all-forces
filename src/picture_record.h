@@ -5,4 +5,6 @@
 
 namespace crew::picture {
 bool PrepareRecording(renderrecord::Draw& front,renderrecord::Draw& back) noexcept;
+// A foreign patch after installation must not turn either half into a second whole recording.
+bool BoundariesValid() noexcept;
 }

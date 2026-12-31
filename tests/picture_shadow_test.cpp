@@ -166,6 +166,9 @@ void Unavailable() {
     Check(RefreshShadow(f.Base())==Shadow::kUnavailable,"aliased native cameras keep original ordering");
     f.Setup(1,trace);
     auto* const second=f.cameras[1].camera;
+    Set(second,0xC0,f.cameras[2].camera);
+    Check(RefreshShadow(f.Base())==Shadow::kUnavailable,"foreign callback owner");
+    Set(second,0xC0,second);
     Set<std::uint64_t>(second,0x188,1);
     Check(RefreshShadow(f.Base())==Shadow::kUnavailable,"short cascade array");
     Set<std::uint64_t>(second,0x188,2);
@@ -197,6 +200,23 @@ void Lens() {
     static_cast<Byte*>(l)[0x24]=42;
     KeepShadow();++fences;CollectShadow();
     Check(!refusals && lens.control.strong==1 && !lens.camera[0x24],"scope FOV is deliberately different");
+    Set<std::uint64_t>(lens.camera,0x188,1);
+    Check(RefreshShadow(f.Base())==Shadow::kOk &&
+          BindLens(lens.camera,&lens.control)==lens.camera && !ShadowOf(lens.camera),
+          "unsupported late lens preserves original camera");
+    KeepShadow();++fences;CollectShadow();
+    Check(lens.control.strong==1 && f.resource.strong==1,"declined lens leaves no owner pinned");
+    DropShadow();
+    Check(RefreshShadow(f.Base())==Shadow::kOk,"start before cancellation");
+    AbortShadow();
+    Check(!ShadowSystem() && f.resource.strong==1 && f.cameras[0].control.strong==1,
+          "revoked pre-submit window releases immediately");
+    Check(RefreshShadow(f.Base())==Shadow::kOk,"re-enter after cancellation");
+    auto* current=static_cast<Byte*>(ShadowOf(f.cameras[0].camera));
+    CopyProjectionInputs(current);
+    ++current[0x24];
+    KeepShadow();++fences;CollectShadow();
+    Check(refusals==1,"a changed projection input refuses the mode");
     DropShadow();
 }
 } // namespace

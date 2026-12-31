@@ -42,6 +42,7 @@ void* ShadowSystem() noexcept {return &pictureObject;}
 void* RecordSystem() noexcept {return &systemObject;}
 const void* CameraId(const void* p) noexcept {return p;}
 void CopyProjectionInputs(void*) noexcept {}
+bool BoundariesValid() noexcept {return true;}
 bool PrepareRecording(renderrecord::Draw& first,renderrecord::Draw& last) noexcept {
     ++patches;first=last=&StandIn;return true;
 }
