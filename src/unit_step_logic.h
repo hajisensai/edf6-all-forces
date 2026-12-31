@@ -38,7 +38,12 @@ struct Batch {
     void(*inputs)(AddInput) noexcept=nullptr;
     bool(*guard)(unsigned,bool) noexcept=nullptr;
 };
-struct AuditCounts { unsigned torn,overrun; };
+struct AuditCounts {
+    unsigned torn,overrun;
+    bool Changed(const AuditCounts& before) const noexcept {
+        return torn!=before.torn || overrun!=before.overrun;
+    }
+};
 struct Audit {
     std::uint64_t before[kMaxBatches];
     static inline thread_local std::uint64_t hash;
@@ -126,10 +131,10 @@ struct Work {
         while(w.Next<true>()) {}
     }
     // The pool has joined. Overflow invalidates every reply, including successes.
-    unsigned Finish(bool& disabled) const noexcept {
+    unsigned Finish(bool& disabled,bool auditFailed=false) const noexcept {
         const unsigned count=errors.load();
-        if(count)disabled=true;
-        if(count>kCapacity) {
+        if(count || auditFailed)disabled=true;
+        if(count>kCapacity || auditFailed) {
             for(unsigned b=0;b<size;++b)
                 for(unsigned i=0;i<span.first[b+1]-span.first[b];++i)batches[b].discard(i);
         } else for(unsigned n=0;n<count;++n)batches[faults[n].batch].discard(faults[n].item);

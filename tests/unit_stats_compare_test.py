@@ -20,11 +20,16 @@ def log(ratios, event="", empty=False, counts=(0, 3)):
             yield (f"PERF {tag} t={20*seg+phase//60} seg={seg} side={'split' if new else 'stock'} "
                    f"phase={phase} length=1200 steps={phase} unitsF={n*60} unitsE={n*30} "
                    f"dmgF={warm+round(n*ratio)} dmgE={n} hitsF={n} hitsE={n} killsF={n} killsE={n} "
+                   f"teamkill={new*phase} other={new*phase} dispatched={new*phase} used={new*phase} "
+                   f"castused=0 faults=0 disabled=0 "
                    f"below={warm+(extra if event=='below' else 0)} stuck={extra if event=='stuck' else 0}")
 
 
 def main():
     checks = 0
+    def change(old, new):
+        return [s.replace(old, new) if "seg=1 " in s else s for s in log([1]*3)]
+
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "run.log"
         cases = [
@@ -45,6 +50,16 @@ def main():
             (log([0.8]*3), 0, "0.8000"),
             (log([1.25]*3), 0, "1.2500"),
             ([s for s in log([1.4]*2) if "seg=1 " not in s and "seg=2 " not in s], 0, "无样本"),
+            (change("dispatched=1200", "dispatched=0"), 2, "实验无效"),
+            (change("used=1200", "used=0"), 2, "实验无效"),
+            (change("used=1200", "used=300"), 2, "实验无效"),
+            (change("dispatched=1200", "dispatched=300"), 2, "实验无效"),
+            (change("used=1200 castused=0", "used=300 castused=900"), 0, "相邻完整配对 3 组"),
+            (change("disabled=0", "disabled=1"), 2, "实验无效"),
+            (change("faults=0", "faults=1"), 2, "实验无效"),
+            ([s.replace("faults=0", "faults=1") if "seg=0 " in s else s for s in log([1])], 2, "实验无效"),
+            ([s.replace("disabled=0", "disabled=1") if "seg=0 " in s else s for s in log([1])], 2, "实验无效"),
+            ([*log([1]), "UNITSTEP FAULT audit torn=0 overrun=1"], 2, "实验无效"),
         ]
         for lines, code, expected in cases:
             path.write_text("\n".join(lines), encoding="utf-8")

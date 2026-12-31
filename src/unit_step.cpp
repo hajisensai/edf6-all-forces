@@ -16,7 +16,7 @@
 namespace crew::unitstep {
 namespace {
 Batch groups[kMaxBatches]{};
-unsigned registered=0,faultLogs=0,tornLogs=0;
+unsigned registered=0,faultLogs=0;
 bool installed=false,disabled=false,split=false,wanted=false,noPoolLogged=false,bound=false;
 std::uint32_t base=0;
 Segment seg{};
@@ -57,51 +57,52 @@ void Print() noexcept {
 void Clear(unsigned index,bool on) noexcept {
     seg={};seg.index=index;seg.split=on;counts={};
 }
-template<bool audit> void Execute(Work& ctx,unsigned rows) noexcept {
+template<bool audit> bool Execute(Work& ctx,unsigned rows) noexcept {
     Audit check;
     const auto inspect=[&](bool arm) noexcept {
         for(unsigned b=0;b<ctx.size;++b) {
             const unsigned n=ctx.span.first[b+1]-ctx.span.first[b];
-            if(check.Inspect(ctx.batches[b],b,n,arm,counts.audit) && tornLogs<8) {
-                ++tornLogs;
-                Log("UNITSTEP TORN %s",ctx.batches[b].name);
-            }
+            check.Inspect(ctx.batches[b],b,n,arm,counts.audit);
         }
     };
     if constexpr(audit)inspect(true);
     constexpr auto row=audit ? Work::AuditRow : Work::Row;
-    if(!RunHavokRows(row,&ctx,rows))row(&ctx,0);
+    const bool dispatched=RunHavokRows(row,&ctx,rows);
+    if(!dispatched)row(&ctx,0);
     if constexpr(audit)inspect(false);
+    return dispatched;
 }
 bool Dispatch(const Batch* batches,unsigned size,const Span& span,unsigned workers) noexcept {
     const unsigned rows=RowsFor(span.first[size],workers);
     if(!rows)return false;
     Work ctx{batches,size,span};
     const auto start=started ? Tick() : 0;
-    if(Cfg().unitStepAudit)Execute<true>(ctx,rows);
-    else Execute<false>(ctx,rows);
+    const auto before=counts.audit;
+    const bool dispatched=Cfg().unitStepAudit ? Execute<true>(ctx,rows) : Execute<false>(ctx,rows);
     if(started){seg.wait+=(Tick()-start)*tickMs;counts.rows+=rows;}
-    const unsigned errors=ctx.Finish(disabled);
-    if(errors) {
-        counts.faults+=errors;
+    const bool corrupt=counts.audit.Changed(before);
+    const unsigned errors=ctx.Finish(disabled,corrupt);
+    if(errors || corrupt) {
+        counts.faults+=errors+unsigned(corrupt);
+        if(unitstats::active) {
+            unitstats::execution.faults+=errors+unsigned(corrupt);
+            unitstats::execution.disabled=true;
+        }
         split=wanted=false;
+        if(corrupt)Log("UNITSTEP FAULT audit torn=%u overrun=%u",counts.audit.torn-before.torn,
+                       counts.audit.overrun-before.overrun);
         for(unsigned n=0;n<errors && faultLogs<8;++n,++faultLogs) {
             const auto& f=ctx.faults[n];
             Log("UNITSTEP FAULT %s %u %08lX %p",batches[f.batch].name,f.item,f.code,f.at);
         }
     }
-    return true;
+    return dispatched && !disabled;
 }
 __declspec(noinline) void __fastcall StepLists(void* system) noexcept {
     const auto arg=*reinterpret_cast<const StepArg*>(static_cast<unsigned char*>(_AddressOfReturnAddress())+8+0x38);
     reinterpret_cast<void(__fastcall*)(void*)>(image+0x1195F20)(system);
     const auto start=Cfg().perfProbe ? Tick() : 0;
     split=wanted=false;started=0;
-    if(!disabled && (arg.count<1 || arg.remaining<0 || arg.remaining>=arg.count || !(arg.dt>0))) {
-        disabled=true;
-        ++counts.faults;
-        Log("UNITSTEP FAULT StepArg dt=%g remaining=%d count=%d",arg.dt,arg.remaining,arg.count);
-    }
     const bool enabled=Cfg().enabled && Cfg().unitDecideMT;
     if(enabled)SeeFrame(nullptr);
     const auto now=SceneStepNow().count;
@@ -128,6 +129,13 @@ __declspec(noinline) void __fastcall StepLists(void* system) noexcept {
         // Statistics own their clock. Only the actual SideOf rotation decides which side ran.
         unitstats::Step(now,elapsed/length,on,elapsed%length,length);
     }
+    if(!disabled && (arg.count<1 || arg.remaining<0 || arg.remaining>=arg.count || !(arg.dt>0))) {
+        disabled=true;
+        ++counts.faults;
+        if(unitstats::active)++unitstats::execution.faults;
+        Log("UNITSTEP FAULT StepArg dt=%g remaining=%d count=%d",arg.dt,arg.remaining,arg.count);
+    }
+    if(unitstats::active)unitstats::execution.disabled=disabled;
     if(side.counted)started=start;
     if(!on || disabled)return;
     wanted=true;
@@ -140,8 +148,8 @@ __declspec(noinline) void __fastcall StepLists(void* system) noexcept {
     Span span{};
     for(unsigned b=0;b<registered;++b)span.first[b+1]=span.first[b]+groups[b].begin(arg);
     if(started)seg.begin+=(Tick()-started)*tickMs;
-    const bool ran=Dispatch(groups,registered,span,workers);
-    split=ran && !disabled;
+    split=Dispatch(groups,registered,span,workers);
+    if(split && unitstats::active)++unitstats::execution.dispatched;
 }
 void __fastcall Slot4End(void* lock) noexcept {
     const auto end=started ? Tick() : 0;
@@ -175,6 +183,8 @@ Timed::~Timed() {
     if(at && started)(part==Part::guns ? seg.guns : seg.wheels)+=(Tick()-at)*tickMs;
 }
 void Count(Part p,bool used) noexcept {
+    if(used && unitstats::active)
+        ++(p==Part::guns ? unitstats::execution.used : unitstats::execution.castused);
     if(!started)return;
     if(p==Part::guns){++counts.seats;counts.used+=used;}
     else {++counts.casts;counts.castused+=used;}

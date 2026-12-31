@@ -30,19 +30,23 @@ def interval(values):
 
 def analyze(logs):
     pairs = []
-    faults = 0
+    faults = torn = overrun = 0
     for text in logs:
         rows = []
-        fault_lines = reported = 0
+        fault_lines = reported = torn_lines = torn_count = 0
         for line in text.splitlines():
             fault_lines += "UNITSTEP FAULT " in line
+            torn_lines += "UNITSTEP TORN" in line
             if "PERF UNITSTEP " not in line:
                 continue
             fields = line.split("PERF UNITSTEP ", 1)[1].split()
             row = dict(s.split("=", 1) for s in fields if "=" in s)
             reported += int(row["faults"])
+            torn_count += int(row.get("torn", 0))
+            overrun += int(row.get("overrun", 0))
             rows.append(row)
         faults += max(fault_lines, reported)
+        torn += max(torn_lines, torn_count)
         for left, mid, right in zip(rows[1:-3], rows[2:-2], rows[3:-1]):
             group = (left, mid, right)
             if [r["side"] for r in group] != ["stock", "split", "stock"]:
@@ -55,7 +59,7 @@ def analyze(logs):
     casts = ratios["castused"] / max(1, ratios["casts"])
     stats = {k: interval([float(m[k])-(float(a[k])+float(b[k]))/2 for a, m, b in pairs])
              for k in FIELDS if pairs}
-    print(f"配对数={len(pairs)} used={used:.2%} castused={casts:.2%} faults={faults}")
+    print(f"配对数={len(pairs)} used={used:.2%} castused={casts:.2%} faults={faults} torn={torn} overrun={overrun}")
     for k, (mean, low, high) in stats.items():
         print(f"{k} {mean:+.4f} ms/步，95% t 区间 [{low:+.4f}, {high:+.4f}]")
     if pairs:
@@ -63,7 +67,7 @@ def analyze(logs):
         print(f"split wait={wait:.4f} ms/步")
     if len(pairs) < 12:
         print("样本不足")
-    if faults:
+    if faults or torn or overrun:
         return 2
     if len(pairs) < 12:
         return 3

@@ -10,6 +10,76 @@ unsigned checks=0;
 #define CHECK(x) do {++checks;if(!(x)){std::fprintf(stderr,"failed line %d: %s\n",__LINE__,#x);std::exit(1);}} while(false)
 Table table{};
 alignas(16) unsigned char objects[kCapacity+1][16]{};
+void Damage() {
+    using dmgstat::Side;
+    float p[3]{};
+    Deaths deaths{};
+    unsigned steps=99;
+    const auto kill=[&](unsigned i,Kind kind,Side side,const void* attacker) {
+        auto* r=table.Register(objects[i],objects[i],kind,315,p,0,true);
+        CHECK(r && r->firstHitSet && r->firstHit==315 && r->hp==0);
+        CHECK(ObserveHealth(*r,315,0,true,deaths,steps,side,attacker) && steps==0);
+        CHECK(!ObserveHealth(*r,316,0,true,deaths,steps));
+    };
+    kill(0,Kind::enemy,Side::squad,objects[8]);
+    kill(1,Kind::soldier,Side::enemy,objects[8]);
+    CHECK(deaths.friendly==1 && deaths.enemy==1 && !deaths.teamkill && !deaths.other);
+    kill(2,Kind::ground,Side::myVehicle,objects[8]);
+    kill(3,Kind::enemy,Side::enemy,objects[8]);
+    CHECK(deaths.friendly==1 && deaths.enemy==1 && deaths.teamkill==2);
+    kill(4,Kind::enemy,Side::enemy,objects[4]);
+    kill(5,Kind::air,Side::world,nullptr);
+    CHECK(deaths.teamkill==2 && deaths.other==2);
+    auto* r=table.Register(objects[6],objects[6],Kind::soldier,315,p,100,false);
+    CHECK(r && !ObserveHealth(*r,316,0,true,deaths,steps) && deaths.other==3);
+    r=table.Register(objects[7],objects[7],Kind::enemy,315,p,90,true);
+    CHECK(r && !ObserveHealth(*r,315,90,false,deaths,steps,Side::me,objects[8]));
+    for(unsigned now:{315u,330u}) {
+        CHECK(table.Register(objects[7],objects[7],Kind::enemy,now,p,90,false)==r);
+        CHECK(r->firstHitSet && r->firstHit==315);
+    }
+    CHECK(ObserveHealth(*r,334,0,true,deaths,steps) && steps==19 && deaths.other==4);
+    CHECK(deaths.friendly==1 && deaths.enemy==1);
+    CHECK(!table.Register(objects[8],objects[8],Kind::count,335,p,0,true));
+    std::memset(&table,0,sizeof table);
+}
+void EnemyScope() {
+    using namespace enemypoints;
+    alignas(16) unsigned char head[16]{},node[32]{},target[48]{},enemy[0x320]{},building[0x320]{};
+    std::int32_t relation[kMaxTeam]{};
+    relation[1]=kEnemyRelation;
+    edf::Put(head,0,node);edf::Put(node,0,head);edf::Put(node,kNodeTarget,target);
+    edf::Put(target,kTargetObject,enemy);
+    edf::Put(enemy,edf::kTeam,1);edf::Put(building,edf::kTeam,1);
+    target[kTargetValid]=target[kTargetLockable]=1;
+    CHECK(ListedEnemy(enemy,head,relation,1));
+    CHECK(!ListedEnemy(building,head,relation,1));
+    target[kTargetLockable]=0;
+    CHECK(!ListedEnemy(enemy,head,relation,1));
+    target[kTargetLockable]=1;
+    relation[1]=1;
+    CHECK(!ListedEnemy(enemy,head,relation,1));
+}
+void Pause() {
+    Clock time{};
+    float p[3]{};
+    CHECK(time.Advance(0));
+    auto* r=table.Register(objects[0],objects[0],Kind::ground,time.elapsed,p,100,false);
+    CHECK(r && r->movedAt==1);
+    for(unsigned i=1;i<=250;++i) {
+        CHECK(time.Advance(i));
+        if(i%30==0)CHECK(table.Register(objects[0],objects[0],Kind::ground,time.elapsed,p,100,false)==r);
+        CHECK(!Stuck(*r,time.elapsed,p,true));
+    }
+    CHECK(table.Register(objects[0],objects[0],Kind::ground,time.elapsed,p,70,true)==r);
+    CHECK(!time.Advance(250) && time.Advance(311) && time.elapsed==252);
+    CHECK(!Stuck(*r,time.elapsed,p,true));
+    unsigned steps=99;
+    CHECK(Health(*r,time.elapsed,0,true,steps) && steps==1);
+    CHECK(table.Get(objects[0],objects[0],time.elapsed+118,false)==r);
+    CHECK(!table.Get(objects[0],objects[0],time.elapsed+119,false));
+    std::memset(&table,0,sizeof table);
+}
 void Identity() {
     auto* r=table.Get(objects[0],objects[1],0,true);
     CHECK(r && !r->firstHitSet);
@@ -57,6 +127,21 @@ Output<unsigned char> reply;
 bool marked=false;
 void Inputs(AddInput add) noexcept { add(&input,sizeof input); }
 bool Guard(unsigned,bool arm) noexcept { return reply.Guard(arm); }
+unsigned discarded[3]{};
+void DiscardFirst(unsigned i) noexcept { ++discarded[i]; }
+void DiscardLast(unsigned i) noexcept { ++discarded[2+i]; }
+void RejectBatch() {
+    const Batch batches[]={{"a",nullptr,nullptr,DiscardFirst},{"b",nullptr,nullptr,DiscardLast}};
+    const AuditCounts before{1,2};
+    for(AuditCounts after:{AuditCounts{1,2},AuditCounts{2,2},AuditCounts{1,3}}) {
+        Work work{batches,2,Span{{0,2,3}}};
+        bool disabled=false;
+        CHECK(!work.Finish(disabled,after.Changed(before)));
+        const bool corrupt=after.torn>1 || after.overrun>2;
+        CHECK(disabled==corrupt);
+        for(auto& n:discarded){CHECK(n==unsigned(corrupt));n=0;}
+    }
+}
 void Item(unsigned i) noexcept {
     marked=onItem;
     if(i==0){++input;reply.after[0]^=1;}
@@ -89,6 +174,6 @@ int main(int argc,char** argv) {
     const bulletfixture::Mapping dll(argv[1]);
     const unsigned char walk[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
     CHECK(!std::memcmp(dll.Base()+0x5E11D0,walk,sizeof walk));
-    Identity();Movement();CheckAudit();
+    Damage();EnemyScope();Pause();Identity();Movement();CheckAudit();RejectBatch();
     std::printf("unit_stats %u checks\n",checks);
 }

@@ -6283,18 +6283,15 @@ void InstallSeats() noexcept {
     if(!unitstep::Add({"seats",BeginSeats,PrepareItem,DiscardSeat,SeatInputs,GuardSeat}))Log("UNITSTEP seats off");
     else Log("UNITSTEP seats installed");
 }
-bool LivePick(const void* obj) noexcept {
-    return stepobj::Trusted(obj) && !static_cast<const unsigned char*>(obj)[kDead];
-}
 bool TakeSeatPick(unsigned char* v,unsigned seat,GunnerPick& p) noexcept {
     if(!unitstep::Split())return false;
     const int i=seatIndex.Find(v,ObjRef::Of(v).ctrl,seat);
     if(i<0)return false;
     const auto& reply=seatReplies[static_cast<std::size_t>(i)].value;
-    if(!reply.known || (reply.best && !LivePick(reply.best)))return false;
+    if(!reply.known || (reply.best && !seatpick::LivePick(reply.best)))return false;
     for(int j=0;j<reply.asked;++j) {
         const auto& a=reply.list[j];
-        if(a.lay==seatpick::Lay::mounts && npc::Dist(Pos(v),a.at)<=tactic::kHelpNear && LivePick(a.object))
+        if(seatpick::NeedsHelp(a,v,Pos))
             tactical::RaiseHelp(a.object,v,a.at,GameMs());
     }
     p.best=reply.best;p.bestD=reply.dist;

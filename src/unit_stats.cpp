@@ -19,6 +19,7 @@
 
 namespace crew::unitstats {
 bool active=false;
+Execution execution{};
 namespace {
 using Byte=unsigned char;
 Table table{};
@@ -27,11 +28,12 @@ struct Window {
     unsigned segment,phase,length,steps,units,enemyUnits,lines,lost;
     bool split;
     Totals friendly,enemy;
+    Deaths deaths;
     long long ticks;
 };
 Window w{};
-std::uint32_t step=0;
-unsigned elapsed=0,alive[static_cast<unsigned>(Kind::count)]{},cursor[30]{};
+Clock clock{};
+unsigned alive[static_cast<unsigned>(Kind::count)]{},cursor[30]{};
 double tickMs=0;
 long long Tick() noexcept {
     LARGE_INTEGER t;
@@ -44,36 +46,30 @@ void Moved(const float* off) noexcept {
 OriginShiftHook shift(Moved);
 const float* Position(const Byte* o) noexcept { return reinterpret_cast<const float*>(o+kPosition); }
 
-void Observe(Track& r,const Byte* o,float hp,bool dead) noexcept {
+void Observe(Track& r,const Byte* o,float hp,bool dead,dmgstat::Side side=dmgstat::Side::world,
+             const Byte* attacker=nullptr) noexcept {
     unsigned steps;
-    if(!Health(r,step,hp,dead,steps))return;
-    ++(r.kind==Kind::enemy ? w.friendly : w.enemy).killed;
+    if(!ObserveHealth(r,clock.elapsed,hp,dead,w.deaths,steps,side,attacker))return;
     if(w.lines++<32)Log("PERF UNITKILL kind=%u team=%d steps=%u",static_cast<unsigned>(r.kind),At<int>(o,kTeam),steps);
     else ++w.lost;
 }
-void Register(const Byte* o,Kind kind) noexcept {
-    if(!o || o[kDead])return;
-    auto* r=table.Get(o,ObjRef::Of(o).ctrl,step,true);
-    if(!r)return;
-    if(r->born==step || r->dead || r->kind!=kind) {
-        r->kind=kind;r->hp=At<float>(o,kHp);
-        r->dead=r->firstHitSet=r->belowCounted=r->stuckCounted=false;
-        r->below=r->stuck=0;
-        Anchor(*r,step,Position(o));
-    }
-    r->seen=step;
+Kind Classify(const Byte* o,bool listedEnemy) noexcept {
+    if(listedEnemy)return Kind::enemy;
+    if(IsSoldierClassLive(o)) {
+        if(!IsAnyPlayer(o))return Kind::soldier;
+    } else if(KnownVehicleVtable(At<const void*>(o,0)) || aircraft::Dedicated(o)) {
+        return IsHelicopter(o) || IsJet(o) || aircraft::Dedicated(o) ? Kind::air : Kind::ground;
+    } else if(gravity::IsA(o,0x203B5B0))return Kind::humanoid;
+    return Kind::count;
 }
-void Enemy(void*,const void* object,const float*) noexcept { Register(static_cast<const Byte*>(object),Kind::enemy); }
-void __fastcall Ignore(void*,unsigned) noexcept {}
-void __fastcall Friend(void*,void* object) noexcept {
+void Scan(const void* object,bool enemy) noexcept {
     const auto* o=static_cast<const Byte*>(object);
     if(!o || o[kDead])return;
-    if(IsSoldierClassLive(o)) {
-        if(!IsAnyPlayer(o))Register(o,Kind::soldier);
-    } else if(KnownVehicleVtable(At<const void*>(o,0)) || aircraft::Dedicated(o)) {
-        Register(o,IsHelicopter(o) || IsJet(o) || aircraft::Dedicated(o) ? Kind::air : Kind::ground);
-    } else if(gravity::IsA(o,0x203B5B0))Register(o,Kind::humanoid);
+    table.Register(o,ObjRef::Of(o).ctrl,Classify(o,enemy),clock.elapsed,Position(o),At<float>(o,kHp),false);
 }
+void Enemy(void*,const void* object,const float*) noexcept { Scan(object,true); }
+void __fastcall Ignore(void*,unsigned) noexcept {}
+void __fastcall Friend(void*,void* object) noexcept { Scan(object,false); }
 void Gather() noexcept {
     const auto team=player.at ? player.team : kTeamFriend;
     auto* manager=At<void*>(image,edf::kTeamManager);
@@ -87,7 +83,7 @@ void Gather() noexcept {
     liveCount=0;
     for(unsigned i=0;i<kCapacity;++i) {
         const auto& r=table.rows[i];
-        if(r.object && !r.dead && step-r.seen<kExpiry)live[liveCount++]=i;
+        if(r.object && !r.dead && clock.elapsed-r.seen<kExpiry)live[liveCount++]=i;
     }
 }
 bool Moving(const Byte* o,Kind kind) noexcept {
@@ -113,7 +109,7 @@ void Measure() noexcept {
     std::memset(alive,0,sizeof alive);
     stepobj::Batch snapshot;
     const bool batch=stepobj::BeginBatch(snapshot);
-    const unsigned lane=elapsed%30;
+    const unsigned lane=(clock.elapsed-1)%30;
     unsigned rays=0;
     // Rotate the first row in an overloaded lane so its tail is not permanently starved.
     unsigned next=cursor[lane]<liveCount ? cursor[lane] : 0;
@@ -121,7 +117,7 @@ void Measure() noexcept {
         const unsigned i=live[next++];
         if(next==liveCount)next=0;
         auto& r=table.rows[i];
-        if(!r.object || r.dead || step-r.seen>=kExpiry)continue;
+        if(!r.object || r.dead || clock.elapsed-r.seen>=kExpiry)continue;
         const auto* o=static_cast<const Byte*>(r.object);
         if(batch) {
             if(snapshot.ControlOf(o)!=r.ctrl || (o[objref::kObjectFlags]&objref::kRemoved))continue;
@@ -133,7 +129,7 @@ void Measure() noexcept {
         ++w.units;
         if(r.kind==Kind::air)continue;
         const float* p=Position(o);
-        if((r.kind==Kind::ground || r.kind==Kind::soldier) && Stuck(r,step,p,Moving(o,r.kind)))++w.friendly.stuck;
+        if((r.kind==Kind::ground || r.kind==Kind::soldier) && Stuck(r,clock.elapsed,p,Moving(o,r.kind)))++w.friendly.stuck;
         if(i%30==lane && rays<=38) {
             Sample(r,p,rays);
             cursor[lane]=next;
@@ -141,21 +137,23 @@ void Measure() noexcept {
     }
     if(batch)stepobj::EndBatch(snapshot);
 }
-void Print() noexcept {
+void Print(unsigned elapsed) noexcept {
     const auto& f=w.friendly;
     const auto& e=w.enemy;
     const char* tag=w.length && w.phase+1==kWarm ? "UNITWARM" : "UNITSTATS";
     Log("PERF %s t=%u side=%s hitsF=%u hitsE=%u dmgF=%.0f dmgE=%.0f unitsec=%.0f below=%u stuck=%u "
-        "seg=%u phase=%u length=%u steps=%u unitsF=%u unitsE=%u killsF=%u killsE=%u lost=%u ms=%.4f",
+        "seg=%u phase=%u length=%u steps=%u unitsF=%u unitsE=%u killsF=%u killsE=%u teamkill=%u other=%u "
+        "lost=%u ms=%.4f dispatched=%u used=%u castused=%u faults=%u disabled=%u",
         tag,elapsed/60,w.split ? "split" : "stock",f.hits,e.hits,f.damage,e.damage,w.units/60.0,f.below,f.stuck,
-        w.segment,w.phase+1,w.length,w.steps,w.units,w.enemyUnits,f.killed,e.killed,w.lost+table.lost,
-        w.ticks*tickMs/w.steps);
+        w.segment,w.phase+1,w.length,w.steps,w.units,w.enemyUnits,w.deaths.friendly,w.deaths.enemy,
+        w.deaths.teamkill,w.deaths.other,w.lost+table.lost,w.ticks*tickMs/w.steps,
+        execution.dispatched,execution.used,execution.castused,execution.faults,unsigned(execution.disabled));
 }
 } // namespace
 
 void Reset() noexcept {
     if(!active)return;
-    active=false;elapsed=liveCount=0;w={};
+    active=false;clock={};liveCount=0;w={};execution={};
     std::memset(&table,0,sizeof table);
     std::memset(cursor,0,sizeof cursor);
 }
@@ -167,20 +165,40 @@ void Step(std::uint32_t now,unsigned segment,bool split,unsigned phase,unsigned 
         tickMs=1000.0/static_cast<double>(hz.QuadPart);
         active=true;
     }
-    if(w.steps && step==now)return;
+    const unsigned elapsed=clock.elapsed;
+    if(!clock.Advance(now))return;
     const bool changed=w.steps && (segment!=w.segment || split!=w.split || length!=w.length || phase!=w.phase+1);
-    if(w.steps && (elapsed%kReport==0 || changed || (w.length && w.phase+1==kWarm)))Print();
+    if(w.steps && (elapsed%kReport==0 || changed || (w.length && w.phase+1==kWarm)))Print(elapsed);
     if(w.steps && elapsed%kReport==0)
         Log("PERF UNITALIVE t=%u soldier=%u humanoid=%u ground=%u air=%u enemy=%u",
             elapsed/60,alive[0],alive[1],alive[2],alive[3],alive[4]);
-    if(changed){w={};table.lost=0;}
-    step=now;w.segment=segment;w.split=split;w.phase=phase;w.length=length;w.lines=0;
+    if(changed){w={};execution={};table.lost=0;}
+    w.segment=segment;w.split=split;w.phase=phase;w.length=length;w.lines=0;
     if(elapsed%30==0)Gather();
     Measure();
-    ++elapsed;++w.steps;
+    ++w.steps;
     w.ticks+=Tick()-start;
 }
-void Hit(const Byte* o,Byte* attacker,float damage,float hp,bool dead) noexcept {
+Kind BeforeHit(const Byte* o) noexcept {
+    const auto start=Tick();
+    const auto classify=[&]() noexcept {
+        if(const auto* r=table.Get(o,ObjRef::Of(o).ctrl,clock.elapsed,false))return r->kind;
+        if(!stepobj::Reads(o,kTeam+4))return Kind::count;
+        const auto* relation=edf::Relations(image,player.at ? player.team : kTeamFriend);
+        const auto team=At<std::int32_t>(o,kTeam);
+        if(!relation || team<0 || team>=enemypoints::kMaxTeam)return Kind::count;
+        if(relation[team]==1)return Classify(o,false); // 0x5E11D0 walks friendly teams only.
+        const Byte* head=nullptr;
+        std::uint64_t nodes=0;
+        if(relation[team]!=enemypoints::kEnemyRelation || !edf::LockList(image,head,nodes) ||
+           !ListedEnemy(o,head,relation,nodes))return Kind::count;
+        return Classify(o,true);
+    };
+    const Kind kind=classify();
+    w.ticks+=Tick()-start;
+    return kind;
+}
+void Hit(const Byte* o,Kind kind,Byte* attacker,float damage,float hp,bool dead) noexcept {
     if(!active)return;
     const auto start=Tick();
     const auto side=AttackerSide(attacker);
@@ -188,10 +206,8 @@ void Hit(const Byte* o,Byte* attacker,float damage,float hp,bool dead) noexcept 
         auto& totals=side==dmgstat::Side::enemy ? w.enemy : w.friendly;
         ++totals.hits;totals.damage+=damage;
     }
-    if(auto* r=table.Get(o,ObjRef::Of(o).ctrl,step,false)) {
-        if(!r->firstHitSet){r->firstHitSet=true;r->firstHit=step;}
-        Observe(*r,o,hp,dead);
-    }
+    if(auto* r=table.Register(o,ObjRef::Of(o).ctrl,kind,clock.elapsed,Position(o),hp,true))
+        Observe(*r,o,hp,dead,side,attacker);
     w.ticks+=Tick()-start;
 }
 } // namespace crew::unitstats

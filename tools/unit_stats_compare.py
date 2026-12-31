@@ -12,22 +12,32 @@ if __name__ == "__main__":
 WARM = 5 * 60
 SAMPLES = 10000
 COUNTERS = ("hitsF", "hitsE", "dmgF", "dmgE", "unitsF", "unitsE",
-            "killsF", "killsE", "below", "stuck", "steps")
+            "killsF", "killsE", "below", "stuck", "steps", "dispatched", "used", "castused")
+
+
+def check_split(key, counts):
+    if key[1] == "split" and (int(counts["dispatched"]) <= 0 or int(counts["used"])+int(counts["castused"]) <= 0):
+        raise ValueError(f"第 {key[0]} 段 split 未成功派发或未采用任何结果")
 
 
 def paired(lines):
     warm = previous = None
     for line in lines:
+        if "UNITSTEP FAULT " in line or "UNITSTEP TORN" in line:
+            raise ValueError("并行批故障")
         if "PERF UNITSTATS " not in line and "PERF UNITWARM " not in line:
             continue
         fields = dict(word.split("=", 1) for word in line.split() if "=" in word)
         key = (int(fields["seg"]), fields["side"], int(fields["length"]))
+        if int(fields["faults"]) or int(fields["disabled"]):
+            raise ValueError(f"第 {key[0]} 段发生故障或并行路径已停用")
         phase = int(fields["phase"])
         if phase == WARM:
             warm = key, fields
             continue
         if phase != key[2] or phase <= WARM:
             continue
+        check_split(key, fields)
         if not warm or warm[0] != key or int(warm[1]["steps"]) != WARM or int(fields["steps"]) != phase:
             warm = previous = None
             continue
@@ -35,6 +45,7 @@ def paired(lines):
         warm = None
         if min(delta.values()) < 0:
             raise ValueError("段内累计值倒退")
+        check_split(key, delta)
         if previous:
             (index, side, length), other = previous
             if index+1 == key[0] and length == key[2] and {side, key[1]} == {"stock", "split"}:
@@ -56,7 +67,11 @@ def interval(values):
 
 
 def analyze(lines):
-    pairs = list(paired(lines))
+    try:
+        pairs = list(paired(lines))
+    except (ValueError, KeyError) as exc:
+        print(f"实验无效，{exc}")
+        return 2
     print(f"相邻完整配对 {len(pairs)} 组，均已舍去前 5 秒")
     failed = False
     limits = []

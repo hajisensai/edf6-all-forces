@@ -1,6 +1,8 @@
 #pragma once
 #include "edf/enemy_points.h"
+#include "edf/step_objects.h"
 #include "edf/weapon.h"
+#include "npc_logic.h"
 #include "tactical_target.h"
 
 namespace crew::seatpick {
@@ -61,6 +63,15 @@ template<bool Rank=true,class Friends> Verdict Judge(const Guns& guns,const floa
 constexpr int kAsked=24;
 enum class Lay : unsigned char { wasted,ok,friends,mounts };
 struct Asked { const void* object; float at[3]; Lay lay; };
+// Main thread only, after the worker batch has joined.
+inline bool LivePick(const void* obj) noexcept {
+    return stepobj::Has(obj) && !static_cast<const unsigned char*>(obj)[edf::kDead];
+}
+template<class Position>
+bool NeedsHelp(const Asked& a,const unsigned char* v,Position pos) noexcept {
+    return a.lay==Lay::mounts && LivePick(a.object) &&
+           npc::Dist(pos(v),pos(static_cast<const unsigned char*>(a.object)))<=tactic::kHelpNear;
+}
 struct Query {
     const unsigned char* vehicle; const void* ctrl; unsigned seat;
     std::int32_t team;

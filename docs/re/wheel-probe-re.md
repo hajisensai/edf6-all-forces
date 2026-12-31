@@ -37,10 +37,13 @@ wheel_probe 用安装版 DLL 的进程私有映射，对 500 辆假车调用原�
 父会话在钢铁洪流只跑一局。保持 PerfProbe 开启，用下列命令收集并比较统计，同时观察远车抖动、陷地、漂浮和玩家驾驶手感。
 
 ```powershell
-python tools/combined_bench.py build/units2-01c --seconds 300 --ini UnitDecideMT=1 --ini UnitStepRotate=10 --ini UnitStats=10
-python tools/unit_stats_compare.py build/units2-01c/vehiclecrew.log
+python tools/combined_bench.py build/units2-01d --seconds 300 --ini HavokMultithread=1 --ini UnitDecideMT=1 --ini UnitStepRotate=10 --ini UnitStats=10 --ini UnitStepAudit=1
+python tools/unit_stats_compare.py build/units2-01d/vehiclecrew.log
+python tools/unit_step_report.py build/units2-01d/vehiclecrew.log
 ```
 
 先确认日志有 `UNITSTEP installed`、`WHEELPROBE installed` 和 `UNITSTEP seats installed`。UnitStepRotate 按旧、新、新、旧循环。UnitStats 单独设置统计段长，0 关闭，1～5 秒会提示并停用，6～60 秒可用。做配对时两项设为相同秒数，避免统计段中途换侧。脚本舍去每段前 5 秒，只配相邻、完整、等长的一旧一新。每单位秒命中数含友伤和打建筑。穿地和卡住分别在新旧总数之差达到 `max(3, 2*sqrt(新+旧))` 时报警。无样本的项目无法判断。
 
-原性能脚本 `tools/unit_step_report.py` 需要旧、新、旧三个连续段，用并行段减前后两个原版段的均值。当前段序无法形成这种组合，不能据此验收性能。原标准仍为至少 12 对，slot4 平均差不高于 −0.5 毫秒且 95% 区间上界低于 −0.3 毫秒，p95 不增加，炮手采用率至少 70%，投射采用率至少 80%，故障为零。跨线视为收益不明确，不加局。
+击杀只比较 `killsF` 和 `killsE`。同阵营误杀计入 `teamkill`，自杀、环境和扫描补记的死亡计入 `other`。首伤到死亡和卡住用时只数实际模拟步。每个完整 split 段扣除预热后，`dispatched` 和 `used + castused` 都要大于零。任何段有 `faults` 或 `disabled` 都会使实验无效。
+
+本次开启审计，耗时不作性能对照。输入改变或输出越界会废弃整批结果，并停用并行路径到下次启动。`tools/unit_step_report.py` 检出故障、`torn`、`overrun` 或 `UNITSTEP TORN` 时退出 2。它的性能配对仍需要旧、新、旧三个连续段，用并行段减前后两个原版段的均值。当前段序无法形成这种组合，预期会报样本不足并退出 3，不能据此验收性能。原标准仍为至少 12 对，slot4 平均差不高于 −0.5 毫秒且 95% 区间上界低于 −0.3 毫秒，p95 不增加，炮手采用率至少 70%，投射采用率至少 80%，故障为零。跨线视为收益不明确，不加局。

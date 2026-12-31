@@ -29,6 +29,40 @@ const float* Aim(const void* o) { return Of(o).aim; }
 bool Friends(const Gun& g,const float* p) { return g.hurts && std::fabs(p[0])<g.blast; }
 struct Ref { const void* obj; bool Is(const void* o) const { return obj==o; } };
 struct Slot { Ref vehicle; unsigned seat; Ref target; unsigned step; };
+void CheckLivePick() {
+    alignas(16) unsigned char system[0x400]{},vehicle[0x100]{},enemy[edf::kDead+1]{},ctrl[16]{};
+    const void* ptr=system;
+    auto* lock=reinterpret_cast<CRITICAL_SECTION*>(system+stepobj::kLock);
+    InitializeCriticalSection(lock);
+    void* node[4]{};
+    void* head=node;
+    void* empty=&empty;
+    node[0]=node[1]=&head;node[2]=enemy;node[3]=ctrl;
+    edf::Put(system,stepobj::kObjects,&head);
+    edf::Put(system,stepobj::kObjects+8,std::uint64_t{1});
+    edf::Put(system,stepobj::kAdded,&empty);
+    edf::Put(ctrl,stepobj::kCtrlUses,1);
+    stepobj::Install(&ptr);
+    stepobj::Released(true);
+    const auto pos=[](const unsigned char* o){return reinterpret_cast<const float*>(o+edf::kPosition);};
+    Asked a{enemy,{12,12,0},Lay::mounts};
+    edf::Put(enemy,edf::kPosition,12.0f);
+    CHECK(LivePick(enemy) && NeedsHelp(a,vehicle,pos));
+    a.at[1]=0;
+    edf::Put(enemy,edf::kPosition,16.0f);
+    CHECK(!NeedsHelp(a,vehicle,pos));
+    edf::Put(enemy,edf::kPosition,15.0f);
+    CHECK(NeedsHelp(a,vehicle,pos));
+    enemy[edf::kDead]=1;
+    CHECK(!LivePick(enemy) && !NeedsHelp(a,vehicle,pos));
+    enemy[edf::kDead]=0;
+    enemy[stepobj::kObjectFlags]|=stepobj::kRemoved;
+    CHECK(stepobj::Trusted(enemy) && !LivePick(enemy) && !NeedsHelp(a,vehicle,pos));
+    a.object=nullptr;
+    CHECK(!NeedsHelp(a,vehicle,pos));
+    stepobj::Install(nullptr);
+    DeleteCriticalSection(lock);
+}
 void CheckCache() {
     alignas(16) unsigned char v[0x700]{},seats[3*edf::kSeatStride]{};
     edf::Put(v,edf::kSeats,seats);
@@ -80,6 +114,7 @@ void CheckIndex(const std::vector<Reply>& replies) {
 }
 }
 int main() {
+    CheckLivePick();
     CheckCache();
     std::mt19937 rng(9714);
     auto coord=[&](){return static_cast<float>(int(rng()%401)-200);};
