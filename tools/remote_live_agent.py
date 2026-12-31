@@ -130,7 +130,9 @@ def exec_job(job: str) -> int:
                 python = os.path.join(os.path.dirname(sys.executable), 'python.exe')
                 env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
                 if spec.get('visible'):
-                    env['EDF6_LIVE_VISIBLE'] = '1'
+                    env['EDF6_LIVE_VISIBLE'] = env['EDF6_NORMAL_PRIORITY'] = '1'
+                    # A task starts below normal, and what it starts inherits that: nobody is there to make way for.
+                    ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x20)
                 rc = subprocess.run([python, *spec['args']], cwd=job, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW).returncode
         except Exception as e:  # noqa: BLE001  no console here: the log is where a failure can be seen

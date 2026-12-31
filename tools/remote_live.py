@@ -3,8 +3,9 @@
 
   python tools/remote_live.py kit                 the zip its owner unpacks and double-clicks once (build/remote-live/)
   python tools/remote_live.py connect NAME USER@NUMBER   remember a laptop, put the portable Python there, check it
-  python tools/remote_live.py open NAME [off]     its owner does not use it: tests never wait for it to be idle, and the
-                                                  game window is on screen, in front, for the owner to watch
+  python tools/remote_live.py open NAME [off]     its owner does not use it: tests never wait for it to be idle, run at
+                                                  normal priority, and the game window is on screen, in front, for
+                                                  the owner to watch
   python tools/remote_live.py check               what is missing on each (game, plugin, Steam, power)
   python tools/remote_live.py run [--on NAME] [--anyway] SCRIPT ARGS...    one test there, e.g.
       python tools/remote_live.py run tests/autopilot/drive.py run range 1 60 run.log --shots shots

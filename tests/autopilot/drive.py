@@ -628,8 +628,9 @@ priority = ''   # what the game last started was found at, read back from it (a 
 
 
 def wanted_class() -> int:
-    """The game's priority class: below normal, or by --normal-priority normal, never above it."""
-    return 0x4000 if BELOW_NORMAL else 0x20
+    """The game's priority class: below normal, or by --normal-priority (EDF6_NORMAL_PRIORITY: a laptop nobody uses,
+    tools/remote_live_agent.py) normal, never above it."""
+    return 0x4000 if BELOW_NORMAL and not os.environ.get('EDF6_NORMAL_PRIORITY') else 0x20
 
 
 def set_priority(pid: int) -> str:
