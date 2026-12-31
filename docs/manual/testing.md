@@ -242,7 +242,7 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 
 **模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 插件把文件写到 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据，`final` 停在 false，这是正常情况。`vptrLost`、`lostThreads`、`lostRows`、`unresolvedFrames`、`lost` 只算本段。`missedSegments` 是整个会话的累计。线程号是计数表号，先后运行的短线程会共用同一个号。
 
-`tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。判定帧耗时或 AI 步耗时的 `stock_ai_step.py`、`bigworld_run.py`、`streamworld_run.py`、`streamworld_props_run.py` 固定关闭。模式 0 也会写进本次运行的 ini，安装的 ini 手动开着记录时不会影响这一局。自己放置 ini 的运行（`--place …=Plugins/EDF6VehicleCrew.ini`）不记录。没有安装 ini 时跳过记录。
+`tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。只有插件自动写入 `CommandHintShown=1` 且其余内容逐字节符合预期时，才会将改写过的临时文件视为本次测试所有。改过收藏、价格或支援配置等内容时，驱动保留更改、备份和还原清单。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。判定帧耗时或 AI 步耗时的 `stock_ai_step.py`、`bigworld_run.py`、`streamworld_run.py`、`streamworld_props_run.py` 固定关闭。模式 0 也会写进本次运行的 ini，安装的 ini 手动开着记录时不会影响这一局。自己放置 ini 的运行（`--place …=Plugins/EDF6VehicleCrew.ini`）不记录。没有安装 ini 时跳过记录。
 
 游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除插件目录里的源文件。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
 
