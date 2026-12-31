@@ -83,6 +83,7 @@ void WindowOpen(void* arg) noexcept {
     engine.measure=Cfg().perfProbe!=0;
     engine.audit.enabled=Cfg().poseCommitAudit;
     engine.foldCommit=Cfg().objectCommitFold && stepab::On(stepab::Item::commitFold);
+    engine.watchOn.store(Cfg().slot5Work && stepab::On(stepab::Item::slot5),std::memory_order_relaxed);
     engine.Open();
     // One decision for this complete update window. A worker fault stays latched in Engine::Open.
     if(!Cfg().objectUpdateMT)engine.open=false;
@@ -403,9 +404,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
             static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
     if((Cfg().perfCombat || Cfg().perfProbe) && s.registered)
-        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u spanDirect=%u",
+        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u watched=%u spanDirect=%u",
             s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct,
-            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame,s.spanDirect);
+            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame,s.watched,s.spanDirect);
     if((Cfg().perfCombat || Cfg().perfProbe) && (s.vehicleCalls || s.fortressCalls))
         Log("PERF SYNCPOSE vehicles=%u fortresses=%u stockReads=%u",s.vehicleCalls,s.fortressCalls,s.syncBodies.direct);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {

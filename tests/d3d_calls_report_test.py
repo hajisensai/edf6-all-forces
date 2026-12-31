@@ -81,7 +81,7 @@ def record(*rows, **changes):
 
 def write(folder, data):
     folder.mkdir(exist_ok=True)
-    path = folder / f"calls-{SESSION}-{data['segment']:02}.json"
+    path = folder / f"calls-{data['session']}-{data['segment']:02}.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
 
@@ -148,9 +148,15 @@ def inputs(root):
     out = cli(root, "report", folder)
     check(cli(root, "report", archive) == out, out)
     partial = write(root / "partial", record(row(0x210), final=False, frames=800))
-    check(cli(root, "report", partial, archive, first) == out, out)
+    check(cli(root, "report", archive, first, folder) == out, out)
     bigger = write(root / "bigger", record(row(0x210), frames=900))
-    check("name_200" in cli(root, "report", bigger, folder), "frames")
+    different = write(root / "different", record(row(0x210)))
+    second = root / "second.zip"
+    with zipfile.ZipFile(second, "w") as z:
+        z.write(different, "calls/" + first.name)
+    for left, right in ((partial, archive), (bigger, folder), (archive, second), (second, archive)):
+        error = cli(root, "report", left, right, status=2)
+        check(str(left) in error and str(right) in error and first.name in error and "冲突" in error, error)
     write(folder, record(row(0x210), segment=2, mission=13, build="second", plugin="6.8"))
     write(folder, record(row(0x410), segment=3, phase="menu", content=-1, mission=-1))
     mixed = cli(root, "report", folder)
@@ -173,6 +179,19 @@ def inputs(root):
         data["health"][field] = [["context", "Draw", 1]] if field == "lost" else False if field == "presentHook" else 1
         out = cli(root, "report", write(root, data))
         check(out.startswith("不完整：") and field in out.splitlines()[0], out)
+
+
+def anonymous_modules(root):
+    a = write(root / "unknown-a", record(row(module=0), row(module=1),
+                                        modules=[["other-1.dll", "00000001"], ["other-2.dll", "00000002"]]))
+    b = write(root / "unknown-b", record(row(module=0, count=1800), session="a" * 16,
+                                        modules=[["other-1.dll", "00000003"]]))
+    single = cli(root, "report", a, "--module", "all")
+    check("other-1.dll" in single and "other-2.dll" in single, single)
+    combined = cli(root, "report", a, b, "--module", "all")
+    check("other-" not in combined and "| 未知模块 | 2.500000 |" in combined, combined)
+    pair = cli(root, "compare", "--a", a, "--b", b, "--module", "all")
+    check("other-" not in pair and "| 未知模块 | 2.000000 | 3.000000 | — |" in pair, pair)
 
 
 def comparison(root):
@@ -330,6 +349,7 @@ def main():
         attribution(root)
         inputs(root)
         comparison(root)
+        anonymous_modules(root)
         exits(root)
         invalid(root)
     print(f"d3d_calls_report: {checks} assertions passed")

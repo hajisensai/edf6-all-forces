@@ -788,9 +788,8 @@ bool InstallUmbraLatentQueries() noexcept {
 //     Called from 0x16CA90 during Umbra Cmd 4 (pass==0, ~25x/frame), deferred G-buffer (pass==1, 1x/frame),
 //     and shadow pass (pass==3). On pass==0, 0x16C890 runs the compute shader 0x16AE40 on every non-empty group
 //     and then skips drawing (0x16C9B6: test edi, edi; je 0x16ca3b). Every intermediate pass==0 dispatch is
-//     overwritten before pass==1 ever reads the vertex UAV (83+ redundant dispatches/frame on heavy scenes,
-//     10+ ms/frame under NativeLeaf12). Defer pass==0 and run 0x16AE40 once per non-empty group right before
-//     pass==1 draws; 0x16AE40 itself stays untouched so NativeLeaf12 continues to run and prove cleanly.
+//     overwritten before pass==1 ever reads the vertex UAV (83+ redundant dispatches/frame on heavy scenes).
+//     Defer pass==0 and run 0x16AE40 once per non-empty group right before pass==1 draws.
 constexpr unsigned kBillboardDrawSlot=0x178FBB0,kBillboardDrawFn=0x16C890,kBillboardDrawEnd=0x16CA75;
 constexpr unsigned kBillboardCsCall=0x16C9B1,kBillboardCsFn=0x16AE40;
 using BillboardDrawFn=void(__fastcall*)(unsigned char*,void*,unsigned,void*);

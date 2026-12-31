@@ -1,23 +1,9 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "gpufx.h"
-#include "gpufx_post12.h"
-#include "gpufx_layer12.h"
-#include "gpufx_ao12.h"
 #include "../render_coverage.h"
-#include "gpufx_lighting12.h"
-#include "gpufx_compute12.h"
-#include "gpufx_sky12.h"
-#include "gpufx_leaf12.h"
-#include "gpufx_plant12_game.h"
-#include "gpufx_marks12.h"
-#include "gpufx_retire12.h"
-#include "gpufx_cluster12.h"
-#include "gpufx_decal12.h"
-#include "gpufx_fxaa12.h"
 #include "../netprobe.h"
-#include "gpufx_field12_game.h"
-#include "gpufx_mesh12_game.h"
-#include "gpufx_field_color12_batch.h"
-#include "gpufx_ui12_game.h"
 #include "../wind_runtime.h"
 #include "../map_wind_runtime.h"
 #include "atmosphere.h"
@@ -189,7 +175,6 @@ std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
 std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false},optPunch{false};
 std::atomic<int> optRayMode{0};
-std::atomic<bool> optNativeCloud{false},optNativeScars{false},optNativeRayPack{false},optNativeAir{false};
 float publishedWetness=0;
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
@@ -1395,10 +1380,6 @@ void PublishOptions() noexcept {
     optPackingStats.store(c.perfProbe!=0,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
-    optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12 && !c.frameD3D12,std::memory_order_relaxed);
-    optNativeAir.store(c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
-    optNativeRayPack.store(c.nativeRayPack12 && c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
-    optNativeScars.store(c.nativeScars12 && c.nativePost12 && c.nativeField12 && c.nativePostShared12,std::memory_order_relaxed);
     optRayMode.store(c.enabled && c.gpuFx ? c.gpuFxRayTracing : 0,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
     optHeat.store(c.enabled && c.gpuFx && c.gpuFxHeatHaze,std::memory_order_relaxed);
@@ -2894,30 +2875,6 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled && Cfg().nativePlant12)
-            InstallNativePlant12(true);
-        if(Cfg().enabled && Cfg().nativeMarks12 && Cfg().nativeDecal12)
-            InstallNativeMarks12(true);
-        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
-            Cfg().nativeMesh12,Cfg().nativeInterface12,
-            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12,Cfg().nativeTrails12,
-            Cfg().nativeInstance12);
-        if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
-            Log("RENDER DX12 post disabled: native post entry or shader contract differs");
-        if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
-            Log("RENDER DX12 layers disabled: alpha or history contract differs");
-        if(Cfg().enabled && Cfg().nativeSky12 && !InstallNativeSky12(true))
-            Log("RENDER DX12 sky unavailable: original binding or program mismatch");
-        if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
-            Log("RENDER DX12 AO unavailable: original binding or program mismatch");
-        if(Cfg().enabled && Cfg().nativeDecal12 && !InstallNativeDecal12(true))
-            Log("RENDER DX12 decals unavailable: program or setup mismatch");
-        if(Cfg().enabled && Cfg().nativeCluster12 && !InstallNativeCluster12(true))
-            Log("RENDER DX12 light clusters unavailable: input bindings or program mismatch");
-        if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
-            Log("RENDER DX12 lighting unavailable: dispatch or program mismatch");
-        if(Cfg().enabled && Cfg().nativeFXAA12 && !InstallNativeFXAA12(true))
-            Log("RENDER DX12 FXAA unavailable: draw or program mismatch");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -2928,8 +2885,6 @@ bool Install() noexcept {
             InstallAtmosphere();
             const bool efs=InstallEfs();
             nativepool::InstallPool();
-            if(Cfg().nativeLeaf12 && !InstallNativeLeaf12(true))
-                Log("RENDER DX12 foliage unavailable: input bindings or builder changed");
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
@@ -2947,29 +2902,10 @@ bool Install() noexcept {
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
     const bool cpuTrace=sessionConfig.debug && coverage::Requested();
-    const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
-    const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
-        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
-        sessionConfig.nativeMesh12 || sessionConfig.nativeInstance12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
-        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 ||
-        (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
+    const bool offline=!sceneReleased && sessionConfig.enabled && cpuTrace && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
     coverage::Tick(debugSession);
-    compute12::SetOffline(wantCompute && offline);
-    const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
-    SetNativeMesh12Offline((sessionConfig.nativeMesh12 || sessionConfig.nativeInstance12 || debugDraw) && offline);
-    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 || debugDraw) && offline);
-    SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
-    SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
-    SetNativePlant12Offline(sessionConfig.nativePlant12 && offline);
-    SetNativeMarks12Offline(sessionConfig.nativeMarks12 && sessionConfig.nativeDecal12 && offline);
-    SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
-    SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
-    SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
-    SetNativeCluster12Offline(sessionConfig.nativeCluster12 && offline);
-    SetNativeDecal12Offline(sessionConfig.nativeDecal12 && offline);
-    SetNativeFXAA12Offline(sessionConfig.nativeFXAA12 && offline);
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
     ticked=frame;
@@ -3193,43 +3129,13 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 }
 
 void RevokeScene() noexcept {
-    // No COM or fence waits on the simulation thread. Render callbacks retire
-    // idle resources after the last accepted work has completed.
     sceneReleased=true;
     coverageOffline.store(false,std::memory_order_release);
     coverage::Tick(false);
-    compute12::SetOffline(false);
-    SetNativeMesh12Offline(false);
-    ui12::SetOffline(false);
-    SetNativeSky12Offline(false);
-    SetNativeLeaf12Offline(false);
-    SetNativePlant12Offline(false);
-    SetNativeMarks12Offline(false);
-    SetNativeLayer12Offline(false);
-    SetNativeAO12Offline(false);
-    SetNativeLighting12Offline(false);
-    SetNativeCluster12Offline(false);
-    SetNativeDecal12Offline(false);
-    SetNativeFXAA12Offline(false);
-    RevokeCloudScene();
-    ResetNativePost12();
 }
 
 void Reset() noexcept {
     RevokeScene();
-    ResetNativeLayer12();
-    ResetNativeAO12();
-    ResetNativeSky12();
-    ResetNativeLeaf12();
-    ResetNativePlant12();
-    ResetNativeMarks12();
-    ResetNativeLighting12();
-    ResetNativeCluster12();
-    ResetNativeDecal12();
-    ResetNativeFXAA12();
-    fieldcolor::RequestReset();
-    ui12::RequestReset();
-    mesh12::RequestReset();
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
@@ -3293,34 +3199,11 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
-    retire12::Sweep(context);
-    renderer.RetireCloudScene(context);
-    if(retire12::Changed() && Cfg().debug) {
-        retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
-            Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",
-                v.channel,v.id,v.capacity,v.created,v.released,v.deferred,v.collected,v.full,v.failed);
-        });
-    }
-    BeginNativeField12View();
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-        fieldcolor::RequestReset();
-        ui12::RequestReset();
-        mesh12::RequestReset();
         worldContext=context;
         renderer.Reset();
-        ResetNativePost12();
-        ResetNativeLayer12();
-        ResetNativeAO12();
-        ResetNativeSky12();
-        ResetNativeLeaf12();
-        ResetNativePlant12();
-        ResetNativeMarks12();
-        ResetNativeLighting12();
-        ResetNativeCluster12();
-        ResetNativeDecal12();
-        ResetNativeFXAA12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;
@@ -3336,7 +3219,6 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     UINT n=1;
     if(inWorld && context)context->RSGetViewports(&n,&area);
     const continuous::ViewKey key{context,view,area.TopLeftX,area.TopLeftY,area.Width,area.Height};
-    if(inWorld && n==1)SelectNativeField12View(key);
     BeginContinuousLaserView(key,inWorld && n==1 && optEnabled.load(std::memory_order_relaxed));
     if(inWorld)std::memcpy(splitView,static_cast<const unsigned char*>(view)+0x20,sizeof(splitView));
     observedDepth.Reset();observedFormat=0;observedIds.Reset();observedIdsFormat=0;fade.copiedThisWorld=false;
@@ -3385,7 +3267,6 @@ void PackNative() {
 }
 
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
-    lighting12::EndShadowView();
     EndContinuousLaserView();
     // An early exit (including an exception during shape staging) revokes this
     // viewport's proof. Other particle batches can succeed without the beam.
@@ -3528,10 +3409,6 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.sim=&renderSim;
         vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.shock=renderShock;vp.shockCount=renderShockCount;vp.clock=renderSim.now;
         std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
-        vp.nativeCloud=vp.eyeIndex<2 && optNativeCloud.load(std::memory_order_relaxed);
-        vp.nativeAtmosphere=vp.nativeCloud && optNativeAir.load(std::memory_order_relaxed);
-        vp.nativeRayPack=vp.nativeCloud && vp.rayMode>0 && optNativeRayPack.load(std::memory_order_relaxed);
-        vp.nativeScars=vp.nativeCloud && optNativeScars.load(std::memory_order_relaxed);
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -3604,57 +3481,6 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.profile=optProbe.load(std::memory_order_relaxed) && !coverage::Requested();
         if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
-        if(vp.nativeAtmosphere && (st.atmosphereAttempted || st.ray12Packed)) {
-            struct AirPasses {std::uint64_t requested=0,submitted=0,reused=0,forwarded=0,host=0;};
-            static thread_local AirPasses meters[2];
-            auto& meter=meters[vp.eyeIndex];
-            meter.requested+=st.atmosphereAttempted;
-            meter.submitted+=st.atmosphere12;meter.reused+=st.atmosphereHistory;
-            meter.forwarded+=st.ray12Direct;
-            meter.host+=st.atmosphereAttempted && !st.atmosphere12;
-            if(meter.requested==1 || (st.atmosphere12 && meter.submitted==1) ||
-               (st.atmosphereFailure && meter.host==1) || (st.atmosphereAttempted && !(meter.requested%300)))
-                Log("GPUFX ATMOSPHERE12 view=%u calls=%llu native=%llu history=%llu directToRays=%llu fallback=%llu last=%s",
-                    vp.eyeIndex,meter.requested,meter.submitted,meter.reused,meter.forwarded,meter.host,
-                    st.atmosphereFailure?st.atmosphereFailure:st.atmosphere12?"active":"pending");
-        }
-        if(vp.nativeRayPack && (st.ray12Packed || st.ray12Failure)) {
-            struct RayPackCounts {unsigned calls=0,drawn=0,failures=0;};
-            static thread_local RayPackCounts packCounts[2];
-            auto& packHistory=packCounts[vp.eyeIndex];
-            ++packHistory.calls;
-            if(st.ray12Packed)++packHistory.drawn;
-            if(st.ray12Failure)++packHistory.failures;
-            if(packHistory.calls==1 || packHistory.calls%600==0 || (st.ray12Failure && packHistory.failures==1))
-                Log("GPUFX PACK12 view=%u calls=%u draws=%u failed=%u last=%s",vp.eyeIndex,packHistory.calls,
-                    packHistory.drawn,packHistory.failures,st.ray12Failure ? st.ray12Failure : "active");
-        }
-        if(vp.nativeScars && (st.scars12Drawn || st.scars12Failure)) {
-            struct GroundStats {unsigned calls=0,draws=0,failures=0;};
-            static thread_local GroundStats terrainDecalStats[2];
-            auto& stats=terrainDecalStats[vp.eyeIndex];
-            ++stats.calls;
-            stats.draws+=st.scars12Drawn;
-            if(st.scars12Failure)++stats.failures;
-            if(stats.calls==1 || stats.calls%300==0 || (st.scars12Failure && stats.failures==1))
-                Log("GPUFX SCARS12 view=%u calls=%u draws=%u failed=%u last=%s",vp.eyeIndex,stats.calls,
-                    stats.draws,stats.failures,st.scars12Failure ? st.scars12Failure : "active");
-        }
-        if(vp.nativeCloud && vp.cloud[2]>0.f) {
-            struct CloudStats {unsigned draws=0,frames=0,failures=0;bool active=false;};
-            static thread_local CloudStats counts[2];
-            auto& q=counts[vp.eyeIndex];
-            ++q.frames;
-            q.draws+=st.cloud12Drawn ? 1u : 0u;
-            q.failures+=st.cloud12Failure ? 1u : 0u;
-            if(q.frames==600 || (!q.active && (st.cloud12Drawn || st.cloud12Failure)) ||
-               (st.cloud12Failure && q.failures==1)) {
-                Log("GPUFX CLOUD12 view=%u frames=%u raster=%u failed=%u last=%s",vp.eyeIndex,q.frames,q.draws,q.failures,
-                    st.cloud12Failure ? st.cloud12Failure : st.cloud12Drawn ? "active" : "waiting");
-                if(q.frames==600)q={};
-                q.active=true;
-            }
-        }
         if(st.air.count && TryAcquireSRWLockExclusive(&windLock)) {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }

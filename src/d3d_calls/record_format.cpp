@@ -8,6 +8,7 @@
 #include <new>
 #include <sstream>
 #include "record.h"
+#include "record_format.h"
 
 namespace crew::d3dcalls {
 Segments::Key Segments::Identity(const Sample& s) noexcept {
@@ -100,6 +101,15 @@ std::string Quote(const std::string& value) {
 }
 
 const char* Interface(unsigned iface) noexcept { return iface==kDevice ? "device" : "context"; }
+
+bool KnownModule(std::string_view name) noexcept {
+    for(const auto known:kKnownModules) {
+        if(std::equal(name.begin(),name.end(),known.begin(),known.end(),[](char c,char lower) {
+            return (c>='A' && c<='Z' ? c-'A'+'a' : c)==lower;
+        }))return true;
+    }
+    return false;
+}
 }  // namespace
 
 Place Modules::Locate(const void* address) {
@@ -167,9 +177,13 @@ std::string Json(const Header& h,const std::vector<Module>& modules,const std::v
         out<<"[\""<<Interface(iface)<<"\",\""<<MethodName(iface,slot)<<"\","<<item[2]<<']';
     }
     out<<"]},\"presentThread\":"<<(h.presentHook && health.frames ? health.presentThread : -1)<<",\"modules\":[";
+    // The session's module table is append-only. Never renumber it or the RVAs in the rows.
+    std::size_t anonymous=0;
     for(std::size_t i=0;i<modules.size();++i) {
         if(i)out<<',';
-        out<<'['<<Quote(modules[i].name)<<",\""<<Hex(modules[i].stamp)<<"\"]";
+        const auto& name=modules[i].name;
+        out<<'['<<Quote(KnownModule(name) ? name : "other-"+std::to_string(++anonymous)+".dll")
+           <<",\""<<Hex(modules[i].stamp)<<"\"]";
     }
     out<<"],\"rows\":[";
     for(std::size_t i=0;i<kept;++i) {

@@ -846,6 +846,24 @@ def perfrun_probe_options() -> None:
 
 def drive_during() -> None:
     import drive
+    from unittest.mock import Mock, patch
+    for launched, running, sent in ((42, [42], True), (42, [42, 43], False), (42, [43], False), (None, [42], False)):
+        gate, busy = drive.Gate(), Mock()
+        gate.started = Mock(pid=launched) if launched else None
+        if launched:
+            gate.started.alive.return_value = True
+        with patch.object(drive, 'game_pids', return_value=running), patch.object(drive, 'command') as command:
+            perfrun.watch_busy(busy, 'scratch', gate)
+            pid, low_memory = busy.start.call_args.args
+            check(pid() == launched, 'monitor only the game this run started')
+            low_memory()
+            check(gate.quit_sent == sent, 'low memory quit must still own the only game')
+            if sent:
+                command.assert_called_once_with('scratch', 'quit')
+                gate.started.alive.return_value = False
+                check(pid() is None, 'no monitoring after this handle signalled')
+            else:
+                command.assert_not_called()
     src = inspect.getsource(drive._session)   # drive.run's launch and stay
     check('during' in inspect.signature(drive.run).parameters and 'not worker.is_alive()' in src,
           "drive.run's stay ends when `during` returns")
@@ -1477,18 +1495,28 @@ def combat_batch() -> None:
     def ssh(host, command, **kw):
         commands.append(command)
         output = ''
-        if 'rev-parse --verify HEAD' in command:
-            output = '1234\n'
+        if host == 'fixture' and not command.startswith('test -d'):
+            assert 'vm_slot.py run C:/slots/s1 token -- ' in command
         if 'sha256sum ' in command:
             output = ''.join(f'{v}  build/{k}\n' for k,v in hashes.items()).encode()
         if 'ls -1 ' in command:
             output = 'combat.json\nsummary.md\nbudget170.json\n'
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
-    def scp(args, **kw):
+    def hold(args, **kw):
+        from unittest.mock import Mock
+        assert args[0] == 'ssh' and '1234:pylib/vm_slot.py' in args[-1]
+        proc = Mock(stdin=io.StringIO(), stdout=io.StringIO('{"path":"C:/slots/s1","token":"token"}\n'))
+        proc.poll.return_value = None
+        return proc
+
+    def transfer(args, **kw):
+        if args[0] == 'git':
+            assert args[-2:] == ['--get', 'core.autocrlf']
+            return subprocess.CompletedProcess(args, 0, stdout='false')
         assert args[0] == 'scp'
         target = args[-1]
-        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1]]
+        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1] if arg != '-r']
         if str(target).startswith('fixture:'):
             transfers.append(names)
         elif 'combat.json' in names:
@@ -1499,7 +1527,11 @@ def combat_batch() -> None:
                 (Path(target)/Path(name).name).write_bytes(blob)
         return subprocess.CompletedProcess(args, 0)
 
+    refs = []
+
     def git(*args):
+        if args[0] == 'push':
+            refs.append(args)
         return {('rev-parse', 'HEAD'):'1234', ('rev-parse', 'HEAD:pylib'):'abc'}.get(args,'')
 
     with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
@@ -1507,11 +1539,12 @@ def combat_batch() -> None:
         build = root/'build'
         (build/'combat-range-abc').mkdir(parents=True)
         dll = build/remote.BINARIES[0]
-        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', worktrees='wt', repo='repo',
+        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', repo='repo',
                                                lease_cmd='lease', env={'EDF6_DIR':'game'}))
         with (patch.object(cb,'ROOT',root), patch.object(remote,'ROOT',root),
               patch.object(remote.rc,'ssh',ssh), patch.object(remote.rc,'_git',git),
-              patch.object(remote.subprocess,'run',scp), patch.object(perfrun,'DEFAULT_DLL',str(dll)),
+              patch.object(remote.subprocess,'run',transfer), patch.object(remote.subprocess,'Popen',hold),
+              patch.object(perfrun,'DEFAULT_DLL',str(dll)),
               patch.object(gamedir,'find_or_dev',return_value=str(root)), patch.object(cb,'collect',capture),
               patch.object(drive,'test_mount',return_value=contextlib.nullcontext()),
               patch.object(gamelease,'lease',return_value=contextlib.nullcontext()),
@@ -1529,6 +1562,9 @@ def combat_batch() -> None:
                           sum('lease acquire' in x for x in commands) == sum('lease release' in x for x in commands) == 1,
                           'PVE repeats transfer four binaries once, six isolated raw captures, one build and lease'))
             pve = batch('pve')
+            name = 'combat-' + hashlib.sha256(str(root).encode()).hexdigest()[:12]
+            cases.append((refs == [('push', '-q', 'fixture:repo', f'1234:refs/heads/slot/{name}/1234')],
+                          'combat builds push only the commit-specific slot ref'))
             cases.append((pve['valid'] and not pve['stable170'] and pve['runs'][1]['failed_windows']==[2] and
                           len(pve['runs']) == 6 and (root/'pve/06-fencer/summary.md').is_file(),
                           'one missed window remains visible in a complete, valid batch'))

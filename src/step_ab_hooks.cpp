@@ -39,6 +39,8 @@ bool Install() noexcept {
             return false;
         }
     }
+    // Aircraft also use Slot5Work when object workers are disabled.
+    Ready(Item::slot5,&Config::slot5Work);
     Log("STEPAB installed: whole steps from 0x%X",kStepCall);
     return true;
 }

@@ -6,19 +6,14 @@
 #include "gpufx_compute.h"
 #ifdef EDF6VehicleCrew_EXPORTS
 #include "../plugin_log.h"
-#include "../config.h"
 #endif
 #include "gpufx_compile_defs.h"
-#include "dx12_device.h"
 #include "../embedded_dxbc.h"
-#include "../atmosphere.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <new>
 #include <cstring>
-#include <string>
 #include <utility>
 
 namespace crew::gpufx {
@@ -455,26 +450,12 @@ float3 Velocity(int3 q){
     return v;
 }
 float Pressure(int3 q){if(!Inside(q))return 0;return PressureIn[Cell(q)].x;}
-#ifdef GPUFX_ORDERED_DIVERGENCE
-// Preserve every finite binary32 value and pass exceptional values
-// through. Materialize the same intermediate results as the direct
-// DX11 driver without forcing the upstream grid sampler into IEEE mode.
-float FlowRound(float v) {
-    return (asuint(v)&0x7f800000u)==0x7f800000u?v:min(v,asfloat(0x7f7fffff));
-}
-float3 FlowRound(float3 v) {return float3(FlowRound(v.x),FlowRound(v.y),FlowRound(v.z));}
-#endif
 [numthreads(8,4,4)]
 void CsDiverge(uint3 id:SV_DispatchThreadID) {
     int3 q=LocalCell(id);
     if(Solid(q)){PressureIn[Cell(q)]=0;return;}
     float3 v=Velocity(q);
-#ifdef GPUFX_ORDERED_DIVERGENCE
-    float3 lo=FlowRound(float3(Velocity(q-X).x,Velocity(q-Y).y,Velocity(q-Z).z));
-    float div=FlowRound(FlowRound(FlowRound(FlowRound(v.x-lo.x)+v.y)-lo.y)+v.z)-lo.z;
-#else
     float div=v.x-Velocity(q-X).x+v.y-Velocity(q-Y).y+v.z-Velocity(q-Z).z;
-#endif
     PressureIn[Cell(q)]=float2(0,div);
 }
 [numthreads(8,4,4)]
@@ -736,14 +717,14 @@ void CsGather(uint3 id : SV_DispatchThreadID) {
 }
 )hlsl";
 
-using compute12::SimConstants;
-using compute12::BoundaryConstants;
-using compute12::ViewConstants;
-using compute12::SortConstants;
+using compute::SimConstants;
+using compute::BoundaryConstants;
+using compute::ViewConstants;
+using compute::SortConstants;
 static_assert(sizeof(BoundaryConstants)==2*2064+32*16+128*16,"HLSL Boundaries b3 layout");
 static_assert(windflow::kWindRegions==6 && sizeof(SimConstants)==1296+6*32 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
 
-constexpr int kRecordChunk=compute12::kChunk;
+constexpr int kRecordChunk=compute::kChunk;
 // CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
 // the HLSL as macros from here), so every disturber must have its thread, and Shared must fit cs_5_0's 32 KB.
 static_assert(kMostDisturbers<=kSimGroup,"CsSimulate loads one disturber a thread");
@@ -806,17 +787,7 @@ bool ComputeSim::Owns(ID3D11DeviceContext* c) const noexcept {
     return owner && owner.Get()==device_.Get();
 }
 
-compute12::Solver* ComputeSim::Compute12(ID3D11DeviceContext* dc,bool clear) noexcept {
-    if(!native_ || !native_->Authorize(dc,clear,particles_.Get(),flowBuffers_[0].Get(),flowLive_?domains_:0))
-        return nullptr;
-    return native_.get();
-}
-
-bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode requested) noexcept {
-#ifdef EDF6VehicleCrew_EXPORTS
-    const auto& config=Cfg();
-    requested=compute12::RequestedMode(config.debug,config.nativeCompute12);
-#endif
+bool ComputeSim::Init(ID3D11Device* device,CompileFn compile) noexcept {
     // Tried once a device, as the Renderer is made once a device: another device (the old one lost, the game's made
     // anew) builds everything again on it; the same one answers what it answered. A device removed since is not ready
     // (nothing of it can run) until a new device comes.
@@ -824,13 +795,11 @@ bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode req
         if(ready_ && device && FAILED(device->GetDeviceRemovedReason())) {
             Reset();tried_=true;triedOn_=device;failure_="the device was removed";
         }
-        if(ready_)Select(requested);
         return ready_;
     }
     Reset();
     tried_=true;triedOn_=device;
     ready_=Make(device,compile);
-    if(ready_)Select(requested);
     if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;triedOn_=device;}
     fresh_=ready_;   // the new buffers hold nothing known: the first Simulate empties every slot
     return ready_;
@@ -838,70 +807,6 @@ bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode req
 
 void ComputeSim::Reset() noexcept {
     *this=ComputeSim{};
-}
-
-static bool OrderedDivergence(ID3D11Device* host) noexcept {
-    // Keep the source PSO for all other device families. In particular
-    // 11-on-12 has a different reference compiler from direct DX11.
-    Microsoft::WRL::ComPtr<ID3D11On12Device> translated;
-    if(SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(&translated))))return false;
-    Microsoft::WRL::ComPtr<IDXGIDevice> dx;
-    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-    DXGI_ADAPTER_DESC desc{};
-    if(FAILED(host->QueryInterface(IID_PPV_ARGS(&dx))) || FAILED(dx->GetAdapter(&adapter)) ||
-       !adapter || FAILED(adapter->GetDesc(&desc)))return false;
-#ifndef EDF6VehicleCrew_EXPORTS
-    if(desc.VendorId==0x1414 && desc.DeviceId==0x8c)return true; // WARP fixture
-#endif
-    return desc.VendorId==0x10de;
-}
-
-void ComputeSim::Select(compute12::Mode requested) noexcept {
-    if(selected_==requested)return;
-    // Never recreate the authoritative DX11 simulation on an INI change.
-    // The new peer must recover from those buffers and pass fresh proofs.
-    selected_=requested;
-    native_.reset();
-    if(requested==compute12::Mode::Off || !previous_)return;
-    native_.reset(new(std::nothrow) compute12::Solver);
-    if(!native_)return;
-    compute12::Program programs[compute12::kKernels]{};
-    for(unsigned i=0;i<compute12::kKernels;++i) {
-        const auto& code=previous_->code[i];
-#ifdef EDF6_EMBED_DXBC
-        programs[i]={code->GetBufferPointer(),code->GetBufferSize()};
-#else
-        programs[i]={code.data(),code.size()};
-#endif
-    }
-    if(OrderedDivergence(device_.Get())) {
-        // The DX11 bytecode above is deliberately unchanged. Compile
-        // only the alternative DX12 kernel, once on this device.
-        auto& code=previous_->divergence;
-        if(code.empty())try {
-            // A reload may enable the native peer long after the caller
-            // unloaded its shader compiler. The temporary blob must die
-            // before our own, short-lived system DLL reference.
-            struct Runtime {
-                HMODULE module=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-                ~Runtime() {if(module)FreeLibrary(module);}
-            } runtime;
-            const auto compile=dx12::Entry<CompileFn>(runtime.module,"D3DCompile");
-            ComPtr<ID3DBlob> blob;
-            ComputeDefines defines;
-            defines.macros.insert(defines.macros.begin(),D3D_SHADER_MACRO{"GPUFX_ORDERED_DIVERGENCE","1"});
-            if(!compile || FAILED(compile(kCompute,sizeof(kCompute)-1,"gpufx_compute",
-                            defines.macros.data(),nullptr,"CsDiverge","cs_5_0",dxbc::kFlags,0,&blob,nullptr)) || !blob) {
-                native_->Block("ordered divergence compile");return;
-            }
-            const auto* data=static_cast<const unsigned char*>(blob->GetBufferPointer());
-            code.assign(data,data+blob->GetBufferSize());
-        } catch(...) {native_->Block("ordered divergence allocation");return;}
-        programs[static_cast<unsigned>(compute12::Kernel::Diverge)]={code.data(),code.size()};
-    }
-    if(!native_->Init(device_.Get(),requested,programs))return;
-    if(previous_->initialized)native_->Descriptions(previous_->descriptions,previous_->initialized);
-    if(flowLive_)native_->Remember(previous_->boundary);
 }
 
 bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
@@ -921,9 +826,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
         const Entry entries[]={{"CsAdvect",&advect_},{"CsDiverge",&diverge_},{"CsJacobi",&jacobi_},{"CsProject",&project_},
             {"CsClear",&clear_},{"CsShift",&shift_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
             {"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
-        static_assert(std::size(entries)==compute12::kKernels);
-        // Failure to keep the optional peer state never disables DX11.
-        previous_.reset(new(std::nothrow) PreviousInputs);
+        static_assert(std::size(entries)==compute::kKernels);
         for(const Entry& e:entries) {
             dxbc::Code code;
 #ifdef EDF6_EMBED_DXBC
@@ -941,16 +844,6 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
                 return false;
             }
 #endif
-            if(previous_) {
-                auto& saved=previous_->code[static_cast<std::size_t>(&e-entries)];
-#ifdef EDF6_EMBED_DXBC
-                saved=code;
-#else
-                const auto* data=static_cast<const unsigned char*>(code->GetBufferPointer());
-                try {saved.assign(data,data+code->GetBufferSize());}
-                catch(...) {previous_.reset();} // keep the complete reference path
-#endif
-            }
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,e.cs->GetAddressOf()))) {
                 failure_="a compute shader was refused";
                 return false;
@@ -993,7 +886,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
             structured(sizeof(Disturber),kMostDisturbers,srv,disturbers_,D3D11_USAGE_DYNAMIC) &&
             srvOf(disturbers_.Get(),kMostDisturbers,disturbersSrv_);
         for(int i=0;i<4;++i) {
-            constexpr UINT cells=2*32*16*32;
+            constexpr UINT cells=2*compute::kCells;
             if(!structured(i<2 ? 16u : 8u,cells,uav,flowBuffers_[i]) || !uavOf(flowBuffers_[i].Get(),cells,flow_[i])) {
                 failure_="local air buffer";return false;
             }
@@ -1061,7 +954,7 @@ void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
 // Byte address for the diagnostic cell in the same layout as HLSL Cell().
 static D3D11_BOX ProbeCell(const windflow::WindowProbe& shot) noexcept {
     const auto* q=shot.cell;
-    const UINT first=16u*((shot.player ? 0u : 16384u)+UINT(q[0]+32*(q[1]+16*q[2])));
+    const UINT first=16u*((shot.player ? 0u : compute::kCells)+UINT(q[0]+32*(q[1]+16*q[2])));
     return {first,0,0,first+16,1,1};
 }
 
@@ -1151,7 +1044,7 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
     constexpr unsigned local[3]{16,7,16};
     for(unsigned i=0;i<domains_;++i) {
         for(int j=0;j<3;++j)r.reading.rows[i].cell[j]=flowOrigin_[i][j]+float(local[j]);
-        const UINT at=16u*(i*16384+local[0]+32*(local[1]+16*local[2]));
+        const UINT at=16u*(i*compute::kCells+local[0]+32*(local[1]+16*local[2]));
         const D3D11_BOX region{at,0,0,at+16,1,1};
         crew::coverage::Host11(crew::coverage::HostStage::compute,c).CopySubresourceRegion(r.staging.Get(),0,i*16,0,0,flowBuffers_[0].Get(),0,&region);
     }
@@ -1162,21 +1055,14 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     if(f.descs && f.descCount>0 && (f.clear || fresh_ || f.descVersion!=descVersion_)) {
         D3D11_BOX box{0,0,0,static_cast<UINT>(sizeof(GpuDesc))*static_cast<UINT>((std::min)(f.descCount,kDescs)),1,1};
         crew::coverage::Host11(crew::coverage::HostStage::compute,c).UpdateSubresource(descs_.Get(),0,&box,f.descs,0,0);
-        const auto count=static_cast<unsigned>((std::min)(f.descCount,kDescs));
-        if(previous_) {
-            std::memcpy(previous_->descriptions,f.descs,count*sizeof(GpuDesc));
-            previous_->initialized=(std::max)(count,previous_->initialized);
-        }
-        if(native_)native_->Descriptions(f.descs,count);
         descVersion_=f.descVersion;
     }
     // A new device's slots hold nothing the pool wrote (the particles it still counts are lost: never drawn, their
     // slots rewritten when reused).
-    bool steppedAir=false,advancedWithProducer=false;
+    bool steppedAir=false;
     Observation observed;
     const bool clear=f.clear || fresh_;
-    auto* const solver=Compute12(c,clear);
-    compute12::Grids grids{};
+    compute::Grids grids{};
     const auto gridEpoch=windtexture::Epoch();
     if(clear || !f.ambient.grid || !f.ambient.grid->Valid())publishedGrid_.reset();
     SimConstants k{};
@@ -1192,46 +1078,35 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     ID3D11UnorderedAccessView* u0=particlesUav_.Get();
     c->CSSetUnorderedAccessViews(0,1,&u0,nullptr);
     c->CSSetConstantBuffers(0,1,cbs);
-    compute12::Plan slots{compute12::Stage::Slots};
-    slots.sim=&k;slots.clear=clear;slots.particles=particles_.Get();
-    slots.shift=!clear && std::memcmp(moved_,f.moved,sizeof(moved_))!=0;
-    if(slots.shift)for(int i=0;i<3;++i)slots.offset[i]=f.moved[i]-moved_[i];
-    slots.records=f.records;
-    slots.recordCount=f.records && f.recordCount>0 ? static_cast<unsigned>(f.recordCount) : 0;
-    bool applied=false;
-    const auto acceptOrigin=[&]() noexcept {
-        applied=true;
+    const bool shift=!clear && std::memcmp(moved_,f.moved,sizeof(moved_))!=0;
+    if(clear || shift || (f.records && f.recordCount>0)) {
         if(clear) {
+            if(!Upload(c,simCb_.Get(),k))return fail();
+            c->CSSetShader(clear_.Get(),nullptr,0);
+            c->Dispatch(Groups(kGpuParticles,256),1,1);
+            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
             flowLive_=false;flowUntil_=0;flowAt_=0;domains_=0;
             for(auto& r:ears_){r.reading={};r.test={};r.staging.Reset();}
             probeSerial_=0;controlNext_=false;
             lastAir_={};
             fresh_=false;now_=0.0f;highWater_=0;
             std::memcpy(moved_,f.moved,sizeof(moved_));
-        } else if(slots.shift) {
-            for(auto& r:ears_)r.reading.MoveOrigin(slots.offset);
-            lastAir_.MoveOrigin(slots.offset);
-            for(auto& origin:flowOrigin_)for(int i=0;i<3;++i)origin[i]+=slots.offset[i];
-            std::memcpy(moved_,f.moved,sizeof(moved_));
-        }
-    };
-    const auto slotReference=[&]() noexcept {
-        if(clear) {
-            if(!Upload(c,simCb_.Get(),k))return fail();
-            c->CSSetShader(clear_.Get(),nullptr,0);
-            c->Dispatch(Groups(kGpuParticles,256),1,1);
-            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        } else if(slots.shift) {
+        } else if(shift) {
             // Before the records: those are at the new origin already. Counted as done at once, so a later upload refused
             // does not move the slots twice.
             SimConstants s=k;
-            std::memcpy(s.wind,slots.offset,sizeof(s.wind));
+            float offset[3];
+            for(int i=0;i<3;++i)offset[i]=f.moved[i]-moved_[i];
+            std::memcpy(s.wind,offset,sizeof(s.wind));
             if(!Upload(c,simCb_.Get(),s))return fail();
             c->CSSetShader(shift_.Get(),nullptr,0);
             c->Dispatch(Groups(kGpuParticles,256),1,1);
             crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            for(auto& r:ears_)r.reading.MoveOrigin(offset);
+            lastAir_.MoveOrigin(offset);
+            for(auto& origin:flowOrigin_)for(int i=0;i<3;++i)origin[i]+=offset[i];
+            std::memcpy(moved_,f.moved,sizeof(moved_));
         }
-        acceptOrigin();
         // The records, a chunk at a time (one slot appears once in all of them: SlotPool and gpufx.cpp merge by slot).
         ID3D11ShaderResourceView* rs=recordsSrv_.Get();
         c->CSSetShaderResources(0,1,&rs);
@@ -1247,80 +1122,43 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             c->Dispatch(Groups(n,256),1,1);
             crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         }
-        return true;
-    };
-    const int high=std::clamp(f.highWater,0,kGpuParticles);
+    }
+    highWater_=std::clamp(f.highWater,0,kGpuParticles);
     const unsigned fields=std::clamp(f.fields,1u,2u);
     const bool activeSource=f.sources.count || !f.ambient.windows[0].jets.empty() || (fields==2 && !f.ambient.windows[1].jets.empty()) ||
        (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count)));
-    const auto needsSolve=[&]() noexcept {
-        return !flowLive_ || f.now-flowAt_>=.04999f || fields!=domains_;
-    };
-    const auto bindGrid=[&]() noexcept {
-        // CsSimulate and the volume kernels declare s0 even when the
-        // no-grid branch takes only the uniform wind. Match the 12 sampler.
-        if(f.now>now_ && EnsureGridSampler())c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
-        if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
-           std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
-           FillGrid(c,f.ambient.grid,fields_[0])) {
-            grids.values[0]=grid;
-            k.mapCorner[0]=grid->minX+f.ambient.moved[0];
-            k.mapCorner[1]=f.ambient.moved[1];
-            k.mapCorner[2]=grid->minZ+f.ambient.moved[2];
-            k.mapScale[0]=1.f/(static_cast<float>(grid->nx)*grid->dx);
-            k.mapScale[1]=1.f/(static_cast<float>(grid->nz)*grid->dz);
-            k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
-            k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
-            ID3D11ShaderResourceView* views[1+windflow::kWindRegions]={fields_[0].View()};
-            for(unsigned i=0;i<windflow::kWindRegions;++i) {
-                const auto* detail=f.ambient.detail[i].get();
-                // A stale fine field cannot override a new parent publication.
-                if(!detail || detail->serial!=grid->serial || !detail->Valid() ||
-                   !std::isfinite(detail->dx+detail->dz+detail->minX+detail->minZ) ||
-                   !FillGrid(c,f.ambient.detail[i],fields_[i+1]))continue;
-                grids.values[i+1]=detail;
-                views[i+1]=fields_[i+1].View();
-                k.fineCorner[i][0]=detail->minX+f.ambient.moved[0];
-                k.fineCorner[i][1]=f.ambient.moved[1];
-                k.fineCorner[i][2]=detail->minZ+f.ambient.moved[2];
-                k.fineScale[i][0]=1.f/(float(detail->nx)*detail->dx);
-                k.fineScale[i][1]=1.f/(float(detail->nz)*detail->dz);
-                k.fineScale[i][2]=float(detail->nx);k.fineScale[i][3]=float(detail->nz);
-            }
-            c->CSSetShaderResources(3,1+windflow::kWindRegions,views);
+    // CsSimulate and the volume kernels declare s0 even when the
+    // no-grid branch takes only the uniform wind.
+    if(f.now>now_ && EnsureGridSampler())c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
+    if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
+       std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
+       FillGrid(c,f.ambient.grid,fields_[0])) {
+        grids.values[0]=grid;
+        k.mapCorner[0]=grid->minX+f.ambient.moved[0];
+        k.mapCorner[1]=f.ambient.moved[1];
+        k.mapCorner[2]=grid->minZ+f.ambient.moved[2];
+        k.mapScale[0]=1.f/(static_cast<float>(grid->nx)*grid->dx);
+        k.mapScale[1]=1.f/(static_cast<float>(grid->nz)*grid->dz);
+        k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
+        k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
+        ID3D11ShaderResourceView* views[compute::kTextures]={fields_[0].View()};
+        for(unsigned i=0;i<windflow::kWindRegions;++i) {
+            const auto* detail=f.ambient.detail[i].get();
+            // A stale fine field cannot override a new parent publication.
+            if(!detail || detail->serial!=grid->serial || !detail->Valid() ||
+               !std::isfinite(detail->dx+detail->dz+detail->minX+detail->minZ) ||
+               !FillGrid(c,f.ambient.detail[i],fields_[i+1]))continue;
+            grids.values[i+1]=detail;
+            views[i+1]=fields_[i+1].View();
+            k.fineCorner[i][0]=detail->minX+f.ambient.moved[0];
+            k.fineCorner[i][1]=f.ambient.moved[1];
+            k.fineCorner[i][2]=detail->minZ+f.ambient.moved[2];
+            k.fineScale[i][0]=1.f/(float(detail->nx)*detail->dx);
+            k.fineScale[i][1]=1.f/(float(detail->nz)*detail->dz);
+            k.fineScale[i][2]=float(detail->nx);k.fineScale[i][3]=float(detail->nz);
         }
-    };
-    const auto appendAdvance=[&](compute12::Plan& producer,compute12::Plan& next,SimConstants& params) noexcept {
-        params.count=static_cast<unsigned>(high);
-        params.records=0;
-        next.sim=&params;next.grids=grids;
-        next.particles=particles_.Get();next.disturbers=f.disturbers;
-        producer.following=&next;producer.advanced=&advancedWithProducer;
-    };
-    bool bound=false;
-    if(clear||slots.shift||slots.recordCount) {
-        SimConstants next{};
-        compute12::Plan advance{compute12::Stage::Advance};
-        // If there is no intervening volume step, an approved group of
-        // writes and its advance may use a single GPU handoff. No origin
-        // or flow metadata is changed until the slots really commit.
-        const bool active=f.now<(activeSource?f.now+4.f:flowUntil_);
-        if(solver && solver->Status().mode==compute12::Mode::Native && !clear && !slots.shift &&
-           high>0 && f.now>now_ && (!active || !needsSolve())) {
-            bindGrid();bound=true;
-            next=k;
-            if(active) {
-                next.flowDt=.05f;next.domains=domains_;
-                std::memcpy(next.origin,flowOrigin_[0],sizeof(next.origin));
-                std::memcpy(next.second,flowOrigin_[1],sizeof(next.second));
-            }
-            appendAdvance(slots,advance,next);
-        }
-        if(!(solver?solver->Run(c,slots,slotReference):slotReference()))return false;
-        if(!applied)acceptOrigin();
+        c->CSSetShaderResources(3,compute::kTextures,views);
     }
-    highWater_=high;
-    if(!bound)bindGrid();
     if(activeSource)flowUntil_=f.now+4.f;
     if(f.now>=flowUntil_)flowLive_=false;
     if(f.now<flowUntil_ && f.now>now_) {
@@ -1328,7 +1166,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         c->CSSetUnorderedAccessViews(1,4,air,nullptr);
         ID3D11Buffer* walls=walls_.Get();
         c->CSSetConstantBuffers(3,1,&walls);
-        if(needsSolve()) {
+        if(!flowLive_ || f.now-flowAt_>=.04999f || fields!=domains_) {
             const float step=flowLive_ ? (std::min)(.1f,f.now-flowAt_) : .05f;
             k.flowDt=step;
             k.sources=(std::min)(24u,f.sources.count);
@@ -1395,12 +1233,29 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 }
                 if(observed.target && (eye || trial->player))observed.references=used-start;
             }
-            std::vector<windflow::Jet> packed;
-            if(used && solver && !solver->Status().blocked) {
-                try {packed.resize(used);}
-                catch(...) {solver->Block("window inputs");}
+            k.domains=simulated;
+            if(observed.target && trial->player && !controlCell_) {
+                D3D11_BUFFER_DESC d{};d.ByteWidth=16;d.Usage=D3D11_USAGE_DEFAULT;
+                if(FAILED(device_->CreateBuffer(&d,nullptr,&controlCell_)))observed.target.reset();
             }
-            const auto pack=[&](windflow::Jet* dest) noexcept {
+            if(used>openingCapacity_) {
+                const UINT capacity=used+(std::min)(used/2,UINT_MAX/UINT(sizeof(windflow::Jet))-used);
+                D3D11_BUFFER_DESC d{};
+                d.StructureByteStride=sizeof(windflow::Jet);d.ByteWidth=capacity*d.StructureByteStride;
+                d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                ComPtr<ID3D11Buffer> fresh;
+                ComPtr<ID3D11ShaderResourceView> view;
+                D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+                v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=capacity;
+                if(FAILED(device_->CreateBuffer(&d,nullptr,&fresh)) ||
+                   FAILED(device_->CreateShaderResourceView(fresh.Get(),&v,&view)))return fail();
+                openings_=std::move(fresh);openingsSrv_=std::move(view);openingCapacity_=capacity;
+            }
+            if(used) {
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if(FAILED(c->Map(openings_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
+                auto* dest=static_cast<windflow::Jet*>(m.pData);
                 for(unsigned eye=0;eye<simulated;++eye) {
                     const auto* src=windowSet(eye).jets.data();
                     for(const auto& bin:bins_[eye])for(const auto& run:bin.runs) {
@@ -1408,88 +1263,37 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                         dest+=run.count;
                     }
                 }
-            };
-            if(!packed.empty())pack(packed.data());
-            k.domains=simulated;
-            if(observed.target && trial->player && !controlCell_) {
-                D3D11_BUFFER_DESC d{};d.ByteWidth=16;d.Usage=D3D11_USAGE_DEFAULT;
-                if(FAILED(device_->CreateBuffer(&d,nullptr,&controlCell_)))observed.target.reset();
+                c->Unmap(openings_.Get(),0);
             }
-            compute12::Plan field{compute12::Stage::Air};
-            field.sim=&k;field.walls=&environment;field.grids=grids;field.secondary=secondary;
-            field.controlled=observed.target && trial->player;
-            if(field.controlled)field.control=controlCell_.Get();
-            if(observed.target)field.probeByte=ProbeCell(*trial).left;
-            field.jets=packed.data();field.jetCount=used;
-            for(unsigned i=0;i<4;++i)field.air[i]=flowBuffers_[i].Get();
-            // The solver and the following particle pass use the same
-            // immutable grid snapshots. Only join if both exact shader
-            // configurations have passed their independent proofs.
-            SimConstants next{};
-            compute12::Plan advance{compute12::Stage::Advance};
-            if(solver && highWater_>0) {
-                next=k;next.domains=fields;next.flowDt=.05f;
-                appendAdvance(field,advance,next);
+            ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
+            c->CSSetShaderResources(0,1,&windowView);
+            if(!Upload(c,simCb_.Get(),k))return fail();
+            auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*simulated); crew::coverage::Count(crew::coverage::Channel::weather,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);};
+            if(observed.target && trial->player) {
+                // Same real camera, mask, heat spots, time and incoming
+                // Air. CsAdvect only writes Transport. Run it once with
+                // empty window ranges, then overwrite the whole scratch
+                // volume in the normal dispatch before touching pressure,
+                // Air, particles or audio. Read only this 16-byte cell.
+                auto blank=environment;
+                std::memset(blank.ranges,0,sizeof(blank.ranges));
+                if(Upload(c,walls_.Get(),blank)) {
+                    run(advect_.Get());
+                    ID3D11UnorderedAccessView* none=nullptr;
+                    c->CSSetUnorderedAccessViews(2,1,&none,nullptr);
+                    const auto cell=ProbeCell(*trial);
+                    crew::coverage::Host11(crew::coverage::HostStage::compute,c).CopySubresourceRegion(controlCell_.Get(),0,0,0,0,flowBuffers_[1].Get(),0,&cell);
+                    c->CSSetUnorderedAccessViews(2,1,air+1,nullptr);
+                } else observed.target.reset();
             }
-            // The 11-side walls remain current even if a later particle
-            // dispatch needs the reference path in this very same step.
-            if(solver && !Upload(c,walls_.Get(),environment))return fail();
-            const auto airReference=[&]() noexcept {
-                if(used>openingCapacity_) {
-                    const UINT capacity=used+(std::min)(used/2,UINT_MAX/UINT(sizeof(windflow::Jet))-used);
-                    D3D11_BUFFER_DESC d{};
-                    d.StructureByteStride=sizeof(windflow::Jet);d.ByteWidth=capacity*d.StructureByteStride;
-                    d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-                    d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-                    ComPtr<ID3D11Buffer> fresh;
-                    ComPtr<ID3D11ShaderResourceView> view;
-                    D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-                    v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=capacity;
-                    if(FAILED(device_->CreateBuffer(&d,nullptr,&fresh)) ||
-                       FAILED(device_->CreateShaderResourceView(fresh.Get(),&v,&view)))return fail();
-                    openings_=std::move(fresh);openingsSrv_=std::move(view);openingCapacity_=capacity;
-                }
-                if(used) {
-                    D3D11_MAPPED_SUBRESOURCE m{};
-                    if(FAILED(c->Map(openings_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
-                    if(packed.empty())pack(static_cast<windflow::Jet*>(m.pData));
-                    else std::memcpy(m.pData,packed.data(),packed.size()*sizeof(windflow::Jet));
-                    c->Unmap(openings_.Get(),0);
-                }
-                ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
-                c->CSSetShaderResources(0,1,&windowView);
-                if(!Upload(c,simCb_.Get(),k))return fail();
-                auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*simulated); crew::coverage::Count(crew::coverage::Channel::weather,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);};
-                if(observed.target && trial->player) {
-                    // Same real camera, mask, heat spots, time and incoming
-                    // Air. CsAdvect only writes Transport. Run it once with
-                    // empty window ranges, then overwrite the whole scratch
-                    // volume in the normal dispatch before touching pressure,
-                    // Air, particles or audio. Read only this 16-byte cell.
-                    auto blank=environment;
-                    std::memset(blank.ranges,0,sizeof(blank.ranges));
-                    if(Upload(c,walls_.Get(),blank)) {
-                        run(advect_.Get());
-                        ID3D11UnorderedAccessView* none=nullptr;
-                        c->CSSetUnorderedAccessViews(2,1,&none,nullptr);
-                        const auto cell=ProbeCell(*trial);
-                        crew::coverage::Host11(crew::coverage::HostStage::compute,c).CopySubresourceRegion(controlCell_.Get(),0,0,0,0,flowBuffers_[1].Get(),0,&cell);
-                        c->CSSetUnorderedAccessViews(2,1,air+1,nullptr);
-                    } else observed.target.reset();
-                }
-                if((!solver || field.controlled) && !Upload(c,walls_.Get(),environment))return fail();
-                run(advect_.Get());run(diverge_.Get());
-                for(int i=0;i<10;++i) {
-                    run(jacobi_.Get());
-                    std::swap(air[2],air[3]);
-                    c->CSSetUnorderedAccessViews(3,2,air+2,nullptr);
-                }
-                run(project_.Get());
-                return true;
-            };
-            if(!(solver?solver->Run(c,field,airReference):airReference()))return false;
-            if(previous_)previous_->boundary=environment;
-            if(native_)native_->Remember(environment);
+            if(!Upload(c,walls_.Get(),environment))return fail();
+            run(advect_.Get());run(diverge_.Get());
+            for(int i=0;i<10;++i) {
+                run(jacobi_.Get());
+                std::swap(air[2],air[3]);
+                c->CSSetUnorderedAccessViews(3,2,air+2,nullptr);
+            }
+            run(project_.Get());
             if(secondary){probeSerial_=observed.target->serial;controlNext_=!observed.control;}
             steppedAir=true;flowLive_=true;flowAt_=f.now;
             domains_=fields;
@@ -1501,27 +1305,23 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         std::memcpy(k.second,flowOrigin_[1],sizeof(k.second));
         k.flowDt=.05f;
     }
-    if(f.now>now_ && highWater_>0 && !advancedWithProducer) {
+    if(f.now>now_ && highWater_>0) {
         k.records=0;
         k.count=static_cast<std::uint32_t>(highWater_);
-        compute12::Plan step{compute12::Stage::Advance};
-        step.sim=&k;step.grids=grids;step.particles=particles_.Get();step.disturbers=f.disturbers;
-        const auto integrateReference=[&]() noexcept {
-            if(k.disturbers>0) {
-                D3D11_MAPPED_SUBRESOURCE m{};
-                if(FAILED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
-                std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
-                c->Unmap(disturbers_.Get(),0);
-            }
-            if(!Upload(c,simCb_.Get(),k))return fail();
-            ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
-            c->CSSetShaderResources(0,3,srvs);
-            c->CSSetShader(simulate_.Get(),nullptr,0);
-            c->Dispatch(Groups(highWater_,kSimGroup),1,1);
-            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-            return true;
-        };
-        if(!(solver?solver->Run(c,step,integrateReference):integrateReference()))return fail();
+        // A failed particle upload used to unbind both the pass and the frame.
+        const auto failAdvance=[&]() noexcept {fail();Unbind(c);return false;};
+        if(k.disturbers>0) {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(FAILED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return failAdvance();
+            std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
+            c->Unmap(disturbers_.Get(),0);
+        }
+        if(!Upload(c,simCb_.Get(),k))return failAdvance();
+        ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
+        c->CSSetShaderResources(0,3,srvs);
+        c->CSSetShader(simulate_.Get(),nullptr,0);
+        c->Dispatch(Groups(highWater_,kSimGroup),1,1);
+        crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
     }
     const bool advanced=f.now>now_;
     now_=(std::max)(now_,f.now);
@@ -1565,42 +1365,32 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
     std::memcpy(v.view,view,sizeof(v.view));
     v.projScale=std::fabs(proj[0]*proj[5]);v.lookNegZ=lookNegZ ? 1u : 0u;v.budget=budget;v.n=static_cast<std::uint32_t>(n);
     v.frames=static_cast<std::uint32_t>(kFlipFrames);v.live=static_cast<std::uint32_t>(highWater_);v.now=now_;
-    compute12::Plan draw{compute12::Stage::View};
-    draw.view=&v;draw.sorted=out_.Get();draw.arguments=args_.Get();draw.keys=keysBuf_.Get();
-    draw.cover=cover_.Get();draw.hist=hist_.Get();draw.misc=misc_.Get();
-    const auto viewReference=[&]() noexcept {
-        if(!Upload(c,viewCb_.Get(),v))return false;
-        const UINT zero[4]{};
-        c->ClearUnorderedAccessViewUint(histUav_.Get(),zero);
-        ID3D11UnorderedAccessView* uavs[8]={particlesUav_.Get(),instUav_.Get(),coverUav_.Get(),keysUav_.Get(),outUav_.Get(),
-                                            histUav_.Get(),miscUav_.Get(),argsUav_.Get()};
-        c->CSSetUnorderedAccessViews(0,8,uavs,nullptr);
-        ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),nullptr};
-        c->CSSetShaderResources(0,3,srvs);
-        ID3D11Buffer* cbs[3]={simCb_.Get(),viewCb_.Get(),sortCb_.Get()};
-        c->CSSetConstantBuffers(0,3,cbs);
-        c->CSSetShader(cull_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        c->CSSetShader(cap_.Get(),nullptr,0);c->Dispatch(1,1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        c->CSSetShader(sortLocal_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        for(int k=2048;k<=n;k<<=1) {
-            for(int j=k>>1;j>=1024;j>>=1) {
-                SortConstants s{static_cast<std::uint32_t>(k),static_cast<std::uint32_t>(j),{0,0}};
-                if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
-                c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n/2,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-            }
-            SortConstants s{static_cast<std::uint32_t>(k),512u,{0,0}};
+    if(!Upload(c,viewCb_.Get(),v))return false;
+    const UINT zero[4]{};
+    c->ClearUnorderedAccessViewUint(histUav_.Get(),zero);
+    ID3D11UnorderedAccessView* uavs[8]={particlesUav_.Get(),instUav_.Get(),coverUav_.Get(),keysUav_.Get(),outUav_.Get(),
+                                        histUav_.Get(),miscUav_.Get(),argsUav_.Get()};
+    c->CSSetUnorderedAccessViews(0,8,uavs,nullptr);
+    ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),nullptr};
+    c->CSSetShaderResources(0,3,srvs);
+    ID3D11Buffer* cbs[3]={simCb_.Get(),viewCb_.Get(),sortCb_.Get()};
+    c->CSSetConstantBuffers(0,3,cbs);
+    c->CSSetShader(cull_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+    c->CSSetShader(cap_.Get(),nullptr,0);c->Dispatch(1,1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+    c->CSSetShader(sortLocal_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+    for(int k=2048;k<=n;k<<=1) {
+        for(int j=k>>1;j>=1024;j>>=1) {
+            SortConstants s{static_cast<std::uint32_t>(k),static_cast<std::uint32_t>(j),{0,0}};
             if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
-            c->CSSetShader(sortMerge_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n/2,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         }
-        c->CSSetShader(gather_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        Unbind(c);
-        return true;
-    };
-    auto* const solver=Compute12(c,false);
-    if(!solver)return viewReference();
-    const bool ok=solver->Run(c,draw,viewReference);
+        SortConstants s{static_cast<std::uint32_t>(k),512u,{0,0}};
+        if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
+        c->CSSetShader(sortMerge_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+    }
+    c->CSSetShader(gather_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
     Unbind(c);
-    return ok;
+    return true;
 }
 
 bool ComputeSim::ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept {

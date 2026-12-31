@@ -252,14 +252,7 @@ _ACTORS = re.compile(r'PERF OBJECTS enemies (\d+), player team (\d+), friends (\
 _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak (\d+)/step\), (\d+) ran, (\d+) skipped '
                         r'\([^)]*\), (\d+) emitters capped')
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
-_DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
-_FIELD12 = re.compile(r'FIELD12 (native|shadow) attempts=(\d+) submitted=(\d+) fallback=(\d+) totalDraws=(\d+) '
-                      r'totalIndices=(\d+)(?: .*)?')
-_POST12 = re.compile(r'RENDER DX12 post (full|plain) frames=(\d+) native=(\d+) fallback=(\d+) '
-                     r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})(?: direct=([01])/([01])/([0-4]))?'
-                     r'(?: draws=(\d+) privateScratch=(\d+) scratchBytes=(\d+) extent=(\d+)x(\d+))?')
-_CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
-_DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
+_RESOLVED = re.compile(r'FLIP resolved (\d+)x(\d+) MSAA (\d+) to presentation buffer')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
 
 
@@ -270,20 +263,31 @@ def parse_surface(value):
     return tuple(map(int,match.groups()))
 
 
+def render_surface(swaps, resolved):
+    if len(swaps) != 1 or len(resolved) > 1:
+        return None
+    chain = next(iter(swaps))
+    if not resolved:
+        return chain
+    colour = next(iter(resolved))
+    if colour[2] not in (2, 4, 8, 16, 32) or chain != (*colour[:2], 1):
+        return None
+    return colour
+
+
 def launch_surface(text, expected):
     """Verify startup logging before deployment, never change desktop resolution or in-game settings."""
-    primary, swaps = set(),set()
+    resolved, swaps = set(), set()
     for raw in text.splitlines():
         m = _STAMP.match(raw)
         if not m:
             continue
         body = m.groups()[-1]
-        for pattern,observed in ((_DIRECT,primary),(_SWAP,swaps)):
+        for pattern, observed in ((_RESOLVED, resolved), (_SWAP, swaps)):
             if hit := pattern.fullmatch(body):
-                observed.add(tuple(map(int,hit.groups())))
-    expected = tuple(expected)
-    if (not swaps or primary and swaps!={(*expected[:2],1)} or (primary or swaps)!={expected}):
-        raise RuntimeError(f'render surface mismatch: expected {expected}, source {primary}, swap chain {swaps}')
+                observed.add(tuple(map(int, hit.groups())))
+    if render_surface(swaps, resolved) != tuple(expected):
+        raise RuntimeError(f'render surface mismatch: expected {expected}, resolved {resolved}, swap chain {swaps}')
 
 
 def _budget160(match, end_s):
@@ -378,16 +382,9 @@ def summarize160(out):
     local = time.localtime(start)
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
     rows, scopes, surfaces, msaa, issues = [], [], [], [], []
-    direct, submitted, waits = [], 0, 0
-    cloud = dict(groups=0, frames=0, raster=0, failed=0)
-    cloud_errors = set()
-    post = {}
-    post_errors = set()
-    fields = {}
+    resolved = set()
     primer_actors, primer_samples = set(), {}
-    model_log, colour_log, other_passes = [], [], []
     surface_trial = bool(run.get('measure_surface'))
-    direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
@@ -398,12 +395,6 @@ def summarize160(out):
             rel = elapsed+start-run['deployed']
             if body.startswith('PERF SURFACE '):
                 surface_trial = True
-            if body.startswith(('UI12 ','MESHCOLOR12 ')):
-                other_passes.append(body)
-            if body.startswith('MESH12 '):
-                model_log.append(body)
-            if body.startswith(('FIELDCOLOR12 batch','FIELDCOLOR12 resources=','FIELD12 pass=1 ')):
-                colour_log.append(body)
             if run.get('primer_frame') and body.startswith(('PERF PRIMERDEATH ','PERF PRIMERMOTION ')):
                 data = dict(re.findall(r'\b(\w+)=(\S+)',body))
                 if body.startswith('PERF PRIMERDEATH '):
@@ -426,119 +417,8 @@ def summarize160(out):
                         issues.append('missing or duplicate interval')
                     rows.append(row)
                 previous = elapsed
-            elif body.startswith(('FIELD12 native attempts=', 'FIELD12 shadow attempts=')):
-                match = _FIELD12.fullmatch(body)
-                if match is None:
-                    issues.append('malformed native terrain counters')
-                    continue
-                name = match[1]
-                attempts, successful, fallback, draws, indices = map(int, match.groups()[1:])
-                last = fields.get(name,{})
-                if (attempts <= last.get('attempts',0) or successful + fallback != attempts or
-                        successful < last.get('submitted',0) or fallback < last.get('fallback',0) or
-                        draws < last.get('draws',0) or indices < last.get('indices',0) or
-                        not (bool(successful)==bool(draws)==bool(indices))):
-                    issues.append('inconsistent native terrain counters')
-                counts = dict(attempts=attempts, submitted=successful, fallback=fallback,
-                              draws=draws, indices=indices)
-                totals = dict(re.findall(r'\b(seenDraws|seenIndices|totalDirect)=(\d+)',body))
-                if 'totalDirect' in totals:
-                    counts['direct'] = int(totals['totalDirect'])
-                    if not last.get('direct',0) <= counts['direct'] <= successful:
-                        issues.append('invalid direct depth count')
-                # The application must consume the returned depth with its own D3D11 view.
-                # A direct DX12 write to the same DSV leaves stale hardware occlusion state.
-                copies = dict(re.findall(r'\b(totalPaired|totalDepthBytes|pairedDepth|depthCopies|depthBytes)=(\d+)',body))
-                if copies:
-                    paired, transferred, is_pair, moves, size = (
-                        int(copies.get(k,-1)) for k in ('totalPaired','totalDepthBytes','pairedDepth','depthCopies','depthBytes'))
-                    done = successful-last.get('submitted',0)
-                    if (len(copies)!=5 or counts.get('direct')!=0 or is_pair not in (0,1) or
-                            not 0<=paired-last.get('paired',0)<=done or paired>successful or
-                            transferred<last.get('depth_copy_bytes',0) or
-                            (done>0 and transferred==last.get('depth_copy_bytes',0)) or
-                            (done==0 and transferred!=last.get('depth_copy_bytes',0)) or
-                            (moves==0 and size!=0) or
-                            (moves and (moves!=(2 if is_pair else 4) or size<=0 or size%(moves*4)))):
-                        issues.append('inconsistent isolated depth transfer counters')
-                    counts.update(paired=paired,depth_copy_bytes=transferred)
-                elif 'paired' in last:
-                    issues.append('missing isolated depth transfer counters')
-                if 'seenDraws' in totals or 'seenIndices' in totals:
-                    seen, all_indices = int(totals.get('seenDraws',0)), int(totals.get('seenIndices',0))
-                    if (seen < max(1,draws,last.get('seen_draws',0)) or
-                            all_indices < max(1,indices,last.get('seen_indices',0))):
-                        issues.append('invalid field draw denominator')
-                    else:
-                        counts.update(seen_draws=seen, seen_indices=all_indices,
-                                      draw_share_pct=round(100*draws/seen,4),
-                                      index_share_pct=round(100*indices/all_indices,4))
-                fields[name] = counts
-            elif body.startswith(('RENDER DX12 post full ', 'RENDER DX12 post plain ')):
-                match = _POST12.fullmatch(body)
-                if not match:
-                    post_errors.add('malformed counters')
-                    continue
-                name = match[1]
-                frames, native, fallback, groups = map(int, match.groups()[1:5])
-                if (native + fallback != frames or not frames or
-                        frames <= post.get(name, {}).get('frames', 0)):
-                    post_errors.add('inconsistent counters')
-                if fallback or not native or match[6] != 'active' or int(match[7], 16):
-                    post_errors.add('fallback')
-                connections = tuple(map(int,match.groups()[7:10])) if match[8] is not None else None
-                info = dict(frames=frames,native=native,fallback=fallback,dispatches=groups,last_shared=connections)
-                if match[11] is not None:
-                    draws,private,total,w,h = map(int,match.groups()[10:15])
-                    sw,sh = map(int,re.search(r'\bscratch=(\d+)x(\d+)',body).groups())
-                    if (not connections or connections[2] or draws!=1 or not 1<=w<=16384 or not 1<=h<=16384 or
-                            name=='full' and (min(w,h)<128 or not w//2<=sw<=16384 or not h//2<=sh<=16384)):
-                        post_errors.add('invalid post handoff')
-                    # Three downsampling steps, two three-step bloom passes, a
-                    # further reduction, crop and adaptation. End with an RTV draw.
-                    count = size = 0
-                    if name=='full':
-                        count = 12
-                        x,y = w//64,h//64
-                        while x>1 or y>1:
-                            x,y = (x+7)//8,(y+7)//8
-                            count += 1
-                        size = 8*(2*sw*sh + sum(min(sw,(w+k-1)//k)*min(sh,(h+k-1)//k) for k in (2,4)))
-                    if groups!=count or total!=size or private!=(4 if name=='full' else 0):
-                        post_errors.add('invalid post scratch allocation or plan')
-                    info.update(draws=draws,private_scratch=private,scratch_bytes=total,extent=[w,h])
-                elif not (2 <= groups <= 18 if name == 'full' else groups == 1):
-                    post_errors.add('invalid dispatch count')
-                if post.get(name) and ('draws' in post[name])!=('draws' in info):
-                    post_errors.add('inconsistent post path')
-                if name == 'full':
-                    direct_post_observed.add((connections,'draws' in info))
-                post[name] = info
-            elif body.startswith('GPUFX CLOUD12 '):
-                match = _CLOUD12.fullmatch(body)
-                if match is None:
-                    cloud_errors.add('malformed counters')
-                    continue
-                eye, frames, raster, failures = map(int, match.groups()[:4])
-                if not 0 < frames <= 600 or raster + failures > frames:
-                    cloud_errors.add('inconsistent counters')
-                if failures:
-                    cloud_errors.add('fallback')
-                # Startup and first-error lines overlap the following 600-frame
-                # group. Count completed groups only, even across the warm-up.
-                if frames == 600:
-                    cloud['groups'] += 1
-                    cloud['frames'] += frames
-                    cloud['raster'] += raster
-                    cloud['failed'] += failures
-                    if raster != frames:
-                        cloud_errors.add('incomplete raster coverage')
-            elif match := _DIRECT.fullmatch(body):
-                direct.append(tuple(map(int, match.groups())))
-            elif match := _DIRECT_PRESENT.fullmatch(body):
-                submitted, waits = map(int, match.groups())
-            elif body.startswith('PRESENT12 submission failed'):
-                issues.append('native D3D12 submission failed')
+            elif match := _RESOLVED.fullmatch(body):
+                resolved.add(tuple(map(int, match.groups())))
             elif match := _SWAP.fullmatch(body):
                 surfaces.append(tuple(map(int, match.groups())))
             elif body.startswith('PERF MSAA '):
@@ -629,93 +509,26 @@ def summarize160(out):
     # Flip chains must be single sampled. The multisampled producer still
     # owns the colour target. Preserve evidence for both independently.
     chain = surfaces[0] if surfaces else None
-    requested_direct = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                        if v.partition('=')[0].strip().lower() == 'nativepresent12']
-    if direct or submitted or (requested_direct and requested_direct[-1] == '1'):
-        if (not direct or not submitted or len(set(direct)) != 1 or not chain or
-                chain[:2] != direct[0][:2] or chain[2] != 1 or direct[0][2] not in (1,2,4,8,16,32)):
-            issues.append('native D3D12 requires matching colour target, one-sample chain and successful submissions')
-    requested_cloud = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                       if v.partition('=')[0].strip().lower() == 'nativecloud12']
-    cloud['requested'] = bool(requested_cloud and requested_cloud[-1] == '1')
-    if cloud['requested'] and not cloud['groups']:
-        cloud_errors.add('no complete group')
-    cloud['issues'] = sorted(cloud_errors)
-    if cloud['requested'] and cloud_errors:
-        issues.append('native D3D12 cloud: ' + ', '.join(cloud['issues']))
-    result.update(cloud12=cloud, native_cloud12=bool(cloud['groups'] and not cloud_errors))
-    requested_post = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                      if v.partition('=')[0].strip().lower() == 'nativepost12']
-    if requested_post and requested_post[-1] == '1':
-        if not post:
-            post_errors.add('no native post commands')
-        if post_errors:
-            issues.append('native D3D12 post: ' + ', '.join(sorted(post_errors)))
-    shared_request = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                      if v.partition('=')[0].strip().lower() == 'nativepostshared12']
-    # Direct texture counters are sampled, not cumulative. Do not infer a
-    # per-frame zero-copy count from periodic reports.
-    observed = direct_post_observed in ({((1,1,4),False)}, {((1,1,0),True)})
-    if shared_request and shared_request[-1] == '1' and not observed:
-        issues.append('missing shared input, output or intermediate texture evidence')
-    result.update(post12=post, native_post12=bool(post and not post_errors), post_shared_observed=observed)
-    # Model and terrain counts in a joint draw use distinct denominators.
-    # The independent field list is disabled for a verified combined pass.
-    model_passes = {}
-    for prefix,key in (('UI12','ui12'), ('MESHCOLOR12','mesh_colour')):
-        if mode := run.get(key+'_mode'):
-            from streamworld_fringe_analyze import colour_consumer
-            consumer = colour_consumer('\n'.join(other_passes),prefix,mode)
-            result[key] = consumer
-            issues.extend(consumer['problems'])
-            if mode!='native':
-                issues.append('diagnostic rendering is separate from frame scoring')
-    if run.get('mesh12_mode') or model_log:
-        from streamworld_fringe_analyze import mesh_evidence
-        mesh = mesh_evidence('\n'.join(model_log),run.get('mesh12_mode',''),run.get('mesh12_clip',''))
-        result['mesh12'] = mesh
-        issues.extend(mesh['problems'])
-        if run.get('mesh12_dense') and (mesh.get('installed') or {}).get('dense')!='1':
-            issues.append('missing measured model batch selector')
-        if any(v['proof'] for v in mesh['passes'].values()):
-            issues.append('model comparison alone cannot count as a scored native submission')
-        if mesh['verified'] and (mesh.get('installed') or {}).get('joint')=='1':
-            model_passes = mesh['passes']
-    wants_colour = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                    if v.partition('=')[0].lower()=='nativefieldcolor12']
-    if (wants_colour and wants_colour[-1]=='1') or any('batchSubmit ' in line for line in colour_log):
-        from streamworld_fringe_analyze import field_batch_evidence
-        colour = field_batch_evidence('\n'.join(colour_log))
-        result['field_batches'] = colour
-        issues.extend(colour['problems'])
-    # These are cumulative attempts, not a complete count of all field
-    # draws. Unmatched command ranges always stay on the original device.
-    for name, key in (('native','nativefield12'),('shadow','nativefieldshadow12')):
-        wanted = [v.partition('=')[2].strip() for v in run.get('ini', [])
-                  if v.partition('=')[0].strip().lower() == key]
-        joint_pass = model_passes.get('0' if name=='native' else '3',{})
-        if (wanted and wanted[-1] == '1' and not fields.get(name,{}).get('submitted')
-                and not joint_pass.get('fieldNative')):
-            issues.append('missing native terrain ' + name + ' submissions')
-    result['field12'] = fields
+    colour = render_surface(set(surfaces), resolved)
+    if resolved and colour is None:
+        issues.append('invalid multisample resolve or presentation dimensions')
     if surface_trial:
         import perf_surface
         check = perf_surface.review((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace'))
         result['surface_probe'] = check
         if not check['verified'] or (run.get('measure_surface') and run['measure_surface'] != '3840x2160x8'):
             issues.append('incomplete 4K surface or viewport proof')
-        if not direct or direct[0] != (3840,2160,8) or chain != (3840,2160,1):
-            issues.append('4K trial did not use 8x colour and a native presentation chain')
+        if colour != (3840,2160,8) or chain != (3840,2160,1):
+            issues.append('4K trial did not use 8x colour and a flip presentation chain')
     if expected := run.get('expected_surface'):
-        if len(expected)!=3 or tuple(expected)!=(direct[0] if direct else chain):
+        if len(expected)!=3 or tuple(expected)!=colour:
             issues.append('measured render surface differs from the requested profile')
     # Keep the original two frame-budget decisions reproducible. Reject a
     # nominal pass obtained by thinning simulation or particle workloads.
     # A window can lose one tick at its boundaries (native 59.94 Hz clock).
     result['slow_sim_periods'] = [r['period'] for r in rows if (r['steps'] + 1)*hz*100 < 5994*r['ticks']]
-    result.update(valid=not issues, issues=issues, surface=direct[0] if direct else chain,
-                  swap_surface=chain, native_present12=bool(direct and submitted),
-                  direct_last_counter=submitted, direct_ring_waits=waits,
+    result.update(valid=not issues, issues=issues, surface=colour,
+                  swap_surface=chain,
                   msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=machine or None,
                   stable160=not issues and result['passed_periods'] == len(rows),
                   present_stable160=not issues and result['present']['passed_periods'] == len(rows))
@@ -737,8 +550,6 @@ def report160(out):
     status = '数据不完整' if not result['valid'] else '全部达标' if result['stable160'] else '存在超预算窗口'
     device = result.get('surface')
     surface = f'{device[0]}×{device[1]}，{device[2]}× MSAA' if device else '交换链缺测'
-    if result.get('native_present12'):
-        surface += '，原生 DX12 呈现，交换链单采样'
     rows = ['# 钢铁洪流 160 FPS', '', f'{surface}。主循环输入间隔{status}。', '',
             '每个完整窗口均须达到 160 FPS，且大于 6.25 毫秒的帧不超过 1%。通过与否按原始计数判定。',
             'Present 返回只表示程序已提交画面。显示扫描和实际输入到发光延迟未测。', '',
@@ -754,33 +565,9 @@ def report160(out):
         verified = '通过' if check['verified'] else '未通过'
         rows.extend(['', f'绘制尺寸独立核验{verified}。原客户端 {check["client"]}，实际渲染设备 {check["device"]}，'
                      f'核对 {check["targets"]} 组渲染目标和 {check["viewports"]} 次视口。'])
-    for name, values in result['post12'].items():
-        extra = (f'和 {values["draws"]} 次光栅合成，私有中间纹理 {values["scratch_bytes"]/2**20:.2f} MiB'
-                 if 'draws' in values else '')
-        rows.append(f'DX12 后处理 {name} 最近一次累计计数为 {values["native"]:,}/{values["frames"]:,}，'
-                    f'最后一次命令有 {values["dispatches"]} 次计算派发{extra}。')
-    for stage, values in result.get('mesh12',{}).get('passes',{}).items():
-        label = '模型主深度' if stage=='0' else '模型阴影'
-        rows.append(f'DX12 {label}实际绘制 {values["native"]:,}/{values["seenDraws"]:,} 次。')
-        if values.get('fieldSeen'):
-            rows.append(f'同批地形实际绘制 {values["fieldNative"]:,}/{values["fieldSeen"]:,} 次。')
-    for name, values in result['field12'].items():
-        label = '地形深度' if name=='native' else '地形阴影'
-        if 'seen_draws' in values:
-            rows.append(f'DX12 {label}绘制 {values["draws"]:,}/{values["seen_draws"]:,} 次，'
-                        f'占该通道全部地形绘制的 {values["draw_share_pct"]:.2f}%。')
-        rows.append(f'DX12 {label}在选中的 {values["attempts"]:,} 个批次中提交 {values["submitted"]:,} 个，'
-                    f'回退 {values["fallback"]:,} 个。其余地形绘制仍走原版路径。')
-        if 'paired' in values:
-            rows.append(f'其中 {values["paired"]:,} 批通过独立共享深度缓冲交接，'
-                        f'累计复制 {values["depth_copy_bytes"]/2**30:.2f} GiB。')
     if terrain := result.get('shared_terrain'):
         rows.extend(['', f'临时地图保留 {terrain.get("slots")} 个活动地块，去掉 '
                      f'{len(terrain.get("removed", []))} 项停用地形预载。'])
-    cloud = result['cloud12']
-    if cloud['groups']:
-        rows.extend(['', f'原生 DX12 体积云在 {cloud["groups"]} 个完整分组中绘制 '
-                     f'{cloud["raster"]:,}/{cloud["frames"]:,} 帧。分组包含预热，与上表的采样窗口独立。'])
     machine = result.get('machine') or {}
     if 'run_min_commit_free_mb' in machine:
         rows.extend(['', '以下为整个进程期间的内存采样，含加载和退出阶段。', ''])
@@ -850,6 +637,75 @@ def compare_msaa(first, second):
     return {r['requested_msaa']: s for r, s in zip(runs, scores)}
 
 
+STEP_WARM = 3.0
+
+
+def parse_step(text):
+    """SECONDS:KEY=VALUE[,KEY=VALUE]"""
+    span, _, rest = text.partition(':')
+    settings = tuple(v.strip() for v in rest.split(','))
+    try:
+        seconds = int(span)
+    except ValueError:
+        seconds = 0
+    if seconds < 11 or not all(re.fullmatch(r'\w+=[^=]+', v) for v in settings):
+        raise argparse.ArgumentTypeError(f'{text!r}: SECONDS:KEY=VALUE[,KEY=VALUE], at least 11 s (two whole five-second rows)')
+    return seconds, settings
+
+
+def run_steps(args, out, game, log, gate, effective, marks, busy):
+    """The ini hot reloaded once a step inside the same battle, each step sampled on its own."""
+    marks['steps'] = []
+    for i, (seconds, settings) in enumerate(args.step):
+        step = dict(ini=settings)
+        marks['steps'].append(step)
+        if not busy.wait():
+            raise RuntimeError(busy.over or 'the game is gone')
+        mark = perfrun.log_mark(log)
+        with gate.writing():
+            drive.replace_placed(game, perfrun.INI_DEST, drive.edit_ini(effective, settings))
+        if why := perfrun.wait_reload(log, mark, perfrun.RELOAD_TIMEOUT, gate):
+            raise RuntimeError(why)
+        folder = out / f'step-{i + 1:02d}'
+        folder.mkdir()
+        perfrun.sample(str(folder), STEP_WARM, seconds, 0, 3, step, args.presentmon, busy=busy)
+        if step.get('error') or 'windows' not in step:
+            raise RuntimeError(f'step {i + 1}: ' + (step.get('error') or step.get('ended') or 'not sampled'))
+        # The budgets of the whole battle: from the first step's sample to the last one's.
+        marks['windows'] = {'cpu': [marks['steps'][0]['windows']['cpu'][0], step['windows']['cpu'][1]]}
+
+
+def steps_table(out, marks):
+    """Whole five-second PERF LIMIT / FLUSH rows inside each step: the views' wall time and the frame, milliseconds."""
+    limit = re.compile(r'\] PERF LIMIT .*? n=(\d+) .*? ms=([\d.]+) .*? views=(\d+)/([\d.]+)/')
+    flush = re.compile(r'\] PERF FLUSH views=(\d+) requested=(\d+) submitted=(\d+) queries=(\d+)')
+    stamp = re.compile(r'\[(\d+):(\d+):([\d.]+)\]')
+    rows = []
+    for line in (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace').splitlines():
+        a, b, t = limit.search(line), flush.search(line), stamp.match(line)
+        if t and (a or b):
+            rows.append((int(t[1])*3600 + int(t[2])*60 + float(t[3]), a, b))
+    lines = ['| step | ini | frames | frame ms | views wall ms | submits a view | requested a view |', '|---|---|---:|---:|---:|---:|---:|']
+    for i, step in enumerate(marks.get('steps', []), 1):
+        if 'windows' not in step:
+            continue
+        begin, end = step['windows']['cpu']
+        inside = [r for r in rows if 5.1 <= (r[0] - perfrun.tod(begin)) % 86400 <= end - begin]
+        lim = [tuple(map(float, r[1].groups())) for r in inside if r[1]]
+        flu = [tuple(map(int, r[2].groups())) for r in inside if r[2]]
+        n, seen, views = sum(v[0] for v in lim), sum(v[2] for v in lim), sum(v[0] for v in flu)
+        step['frames'] = int(n)
+        step['frame_ms'] = round(sum(v[0]*v[1] for v in lim)/n, 4) if n else None
+        step['views_wall_ms'] = round(sum(v[2]*v[3] for v in lim)/seen, 4) if seen else None
+        step['submits'] = round(sum(v[2] for v in flu)/views, 2) if views else None
+        step['requests'] = round(sum(v[1] for v in flu)/views, 2) if views else None
+        lines.append(f'| {i} | {" ".join(step["ini"])} | {step["frames"]} | {step["frame_ms"]} | {step["views_wall_ms"]} | '
+                     f'{step["submits"]} | {step["requests"]} |')
+    text = '\n'.join(lines) + '\n'
+    (out/'steps.md').write_text(text, encoding='utf8')
+    print(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
@@ -865,6 +721,8 @@ def main():
     parser.add_argument('--busy-wait', type=float, default=busy_gate.BUSY_WAIT, metavar='S',
                         help='the most the sampling may pause for a machine too busy to measure on (tools/busy_gate.py)')
     parser.add_argument('--ini', action='append', default=[])
+    parser.add_argument('--step', type=parse_step, action='append', default=[], metavar='S:KEY=VALUE[,KEY=VALUE]',
+                        help='S seconds of the same battle with these settings hot reloaded, in the order given; replaces --seconds')
     parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
@@ -886,6 +744,10 @@ def main():
     args = parser.parse_args()
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
+    if args.step:
+        args.seconds = sum(seconds for seconds, _ in args.step)
+        if args.stacks or args.pve:
+            parser.error('--step takes neither --stacks nor --pve')
     if args.report or args.compare_msaa or args.compare_terrain:
         if args.expect_surface or args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
@@ -901,13 +763,12 @@ def main():
     if args.msaa is not None:
         if args.burrow:
             parser.error('--msaa requires the full battle')
-        for key in ('FrameRateFlip', 'FrameD3D12', 'NativePresent12'):
-            values = [v for v in args.ini if v.partition('=')[0].strip().lower() == key.lower()]
-            if any(v.partition('=')[2].strip() != '0' for v in values):
-                parser.error(f'--msaa requires {key}=0')
-            for value in values:
-                args.ini.remove(value)
-        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0', 'FrameD3D12=0', 'NativePresent12=0'))
+        values = [v for v in args.ini if v.partition('=')[0].strip().lower() == 'framerateflip']
+        if any(v.partition('=')[2].strip() != '0' for v in values):
+            parser.error('--msaa requires FrameRateFlip=0')
+        for value in values:
+            args.ini.remove(value)
+        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0'))
     if args.pve:
         if args.crew_build or args.out.exists():
             parser.error('--pve requires a new output directory and supplies its own crew build')
@@ -1019,11 +880,6 @@ def main():
                      dll=symbols, ini=args.ini, d3dCalls=mode,
                      measure_surface=os.environ.get('EDF6_MEASURE_SURFACE',''),
                      particle_ring=os.environ.get('EDF6_PARTICLE_RING',''),
-                     ui12_mode=os.environ.get('EDF6_UI12',''),
-                     mesh_colour_mode=os.environ.get('EDF6_MESH_COLOR12',''),
-                     mesh12_mode=os.environ.get('EDF6_MESH12',''),
-                     mesh12_clip=os.environ.get('EDF6_MESH12_CLIP',''),
-                     mesh12_dense=os.environ.get('EDF6_MESH12_DENSE')=='1',
                      nonmap_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k != map_name},
                                                             sort_keys=True).encode()).hexdigest(),
                      primer_pose=primer, primer_frame=bool(args.primer_frame or args.primer_lookahead),
@@ -1071,7 +927,11 @@ def main():
                 print('Measuring', marks, flush=True)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
-                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
+                if args.step:
+                    time.sleep(args.warm)
+                    run_steps(args, out, game, log, gate, effective, marks, busy)
+                else:
+                    perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, busy=busy)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
                     time.sleep(1)
@@ -1079,7 +939,7 @@ def main():
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
         try:
-            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+int(busy.limit),
+            marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320+30*len(args.step)+int(busy.limit),
                 str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
                 ini=settings, calls=args.calls, calls_out=str(out / 'd3d-calls'), shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
@@ -1098,6 +958,8 @@ def main():
                 lt = time.localtime(sample_start)
                 marks['start_tod'] = lt.tm_hour*3600 + lt.tm_min*60 + lt.tm_sec + sample_start%1
                 marks['sample_offset_s'] = round(sample_start-marks['deployed'], 3)
+            if args.step:
+                steps_table(out, marks)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
                 temp = out/'temporary'/path

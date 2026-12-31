@@ -312,6 +312,14 @@
    ],
    "scripts": []
   },
+  "anim_ahead": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "apc_troops_logic": {
    "labels": [
     "plugin-core",
@@ -5602,6 +5610,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "gpu_timeline": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "gpufx_ao12": {
    "labels": [
     "plugin-core",
@@ -6765,6 +6780,7 @@
   },
   "hull_boxes": {
    "labels": [
+    "plugin-air",
     "plugin-core",
     "plugin-native"
    ],
@@ -9481,6 +9497,15 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "perf_d0_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/perf_d0_native_audit.py"
+   ]
   },
   "perf_hud": {
    "labels": [
@@ -14585,19 +14610,31 @@
    ],
    "scripts": []
   },
-  "vm_prune": {
+  "vm_slot": {
    "labels": [
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/vm_prune_test.py"
+    "tests/vm_slot_test.py",
+    "tools/remote_check.py"
    ]
   },
   "voxel_bake": {

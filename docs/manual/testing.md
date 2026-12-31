@@ -166,7 +166,9 @@
 - 启动前拒绝（什么都不启动，直接说原因）：已有 `EDF6.exe` 或 `LaunchGame.exe` 在运行（可能是用户的游戏）、Steam 没在运行、
   Steam 日志（`<Steam>\logs\console_log.txt` 本次会话部分）里有一次没完成的 2291060 启动（停在等人回应的那一步会写出是哪一步，
   要在 Steam 里回应或取消、或重启 Steam：否则晚点回应会再起一个游戏）。
-- 哪个游戏是我们的：父进程是我们这次启动的 `LaunchGame.exe` 的那个 `EDF6.exe`。启动前已拒绝了任何在运行的游戏，所以不会认错。
+- 驱动确认 `EDF6.exe` 由本次 `LaunchGame.exe` 启动后就持有进程句柄，拿不到句柄或进程已退出时不会再发退出命令。
+- 每次安装测试插件都会生成一次性凭据，只有启动环境与 `EDF6Autopilot.run` 匹配时才会静音和挂钩，`drive.py` 会给每条命令（含 `quit`）和按键加上凭据。
+- `drive.py restore` 只还原有测试残留的目录，`Mods` 和 `Mods-AllForces` 都有残留时两处都不动，卸载挂载时若发现用户改过 `ModLoader.ini`，会保留改动并将原件另存为 `ModLoader.ini.before-allforces`（重名加序号）。
 - 失败马上停：游戏或引导程序弹出消息框（框里的文字写进报错）、`EDF6.exe` 没出窗口就退出、引导程序退出却没起游戏、超时。
   失败或中途中断时只收拾我们自己起的进程：先按游戏的正常退出（可关闭标志 + `WM_CLOSE`，只认 EDF.dll `0x678CCB46`），30 s 没退再结束进程。
   用户的游戏从不碰。
@@ -244,9 +246,9 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 
 游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除插件目录里的源文件。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
 
-**只想保留本地记录时，给 `drive.py run` 加 `--no-calls-upload`，或设置 `EDF6_D3D_CALLS_UPLOAD=0`。** 这个开关不影响记录模式。默认在游戏退出、临时文件还原且收集到记录后，由驱动使用 `EDF6_TESTHUB_AUTH` 或已保存的测试站账号提交。只有开发者账号会提交，测试员账号只保留本地文件。每局一个 ZIP，只含调用记录 JSON，最多 8 MiB。驱动按 UTC 月份复用自己账号的专用反馈，首次创建时就设为已关闭。每个请求超时 60 秒，不重试。无认证或提交失败时打印一行原因和本地目录，测试返回码不变。提交成功也保留本地文件。
+**只想保留本地记录时，给 `drive.py run` 加 `--no-calls-upload`，或设置 `EDF6_D3D_CALLS_UPLOAD=0`。** 这个开关不影响记录模式。默认在游戏退出、临时文件还原且收集到记录后，由驱动使用 `EDF6_TESTHUB_AUTH` 或已保存的测试站账号提交。只有开发者账号会提交，测试员账号只保留本地文件。每局按本次提交的分段打包为 `d3d-calls-<匿名号>-<ZIP 内容 SHA-256 前 12 位>.zip`，只含调用记录 JSON，最多 8 MiB。同名附件跳过，补交分段会生成新附件。驱动按 UTC 月份复用自己账号的专用反馈，首次创建时就设为已关闭。每个请求超时 60 秒，不重试。无认证或提交失败时打印一行原因和本地目录，测试返回码不变。提交成功也保留本地文件。
 
-手动补交时指定本局目录或文件，避免重复提交。拉取可省略 `--month` 以获取所有月份，默认保存到 `tmp/d3d-calls/hub/<会话号>/`，已有的会话会跳过。损坏的附件跳过并列出，命令返回 1，玩家反馈里的附件不拉。日常 `testhub.py pull` 跳过专用反馈，仍保留同标题的玩家反馈。
+手动补交时指定本局目录或文件，避免重复提交。拉取可省略 `--month` 以获取所有月份，按 ZIP 文件名校验摘要，默认保存到 `tmp/d3d-calls/hub/<匿名号>-<摘要前 12 位>/`，跳过已有附件。拉取和直接生成报表时，同一匿名号的相同分段只保留一份，内容冲突时列出两个来源并报错。损坏的附件跳过并列出，命令返回 1，玩家反馈里的附件不拉。日常 `testhub.py pull` 跳过专用反馈，仍保留同标题的玩家反馈。
 
 ```powershell
 python tools/testhub.py calls push tmp/d3d-calls/01dc7a3b5e9f1200
@@ -261,13 +263,3 @@ python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
 ## 原生渲染记录
 
 使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。
-
-- 启动前为本次驱动进程设置 `EDF6_RENDER_COVERAGE=120`、`EDF6_RENDER_COVERAGE_DELAY_MS=12000` 和 `EDF6_MEASURE_SURFACE=3840x2160x8`。临时配置选用 `NativePresent12=1`、`FrameD3D12=0`。保留画质、视口、采样数和插件版本。只改变要对照的绘制开关。
-- 如果需要临时补齐关联地物，用 `--render-assets` 指定本机清单，配合 `--crew` 指定本次构建。驱动在挂载前、运行中、退出后核对文件。验收时检查场景与哈希、呈现区间首尾的实际渲染尺寸、发布记录及文件恢复结果。
-- 用下面的命令比较同一场景的两次采集。严格模式会拒绝缺失的记录和不匹配的采集配置。它不会单独证明画面正确，也不要求不同实战局产生相同的绘制数量。
-
-```powershell
-python -B tools/native_render_report.py build/candidate --control build/control --strict --json build/comparison.json --markdown build/comparison.md
-```
-
-分别查看原版 D3D11 调用、插件绘制、验证回放、原生发布以及 D3D11 资源搬运与同步。只有已发布且取代原版输入的记录才计入已接管的工作。一条原生提交可能包含多笔原版绘制。调用次数不能直接换算成耗时、帧率或迁移完成度。

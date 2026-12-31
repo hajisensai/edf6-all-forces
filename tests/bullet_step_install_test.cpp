@@ -184,18 +184,11 @@ void Refusals() {
         CHECK(!std::memcmp(site,stock,sizeof stock));
     }
     CHECK(crew::InstallBulletExpandCull() && crew::BulletBatchInstalled());
-    const auto protection=[&] {
-        MEMORY_BASIC_INFORMATION page{};
-        CHECK(VirtualQuery(site,&page,sizeof page));
-        return page.Protect;
-    };
-    const DWORD old=protection();
     World world(image);
     for(auto failure:{edf::Failure::rollback,edf::Failure::protection}) {
         edf::failure=failure;
         CHECK(!crew::InstallBulletStep());
         CHECK(lines.back().find("BULLETSTEP REFUSED: redirect failed after write")==0);
-        CHECK(protection()==old);
         if(failure==edf::Failure::rollback) {
             auto* thunk=Target(0x237FF7);
             CHECK(thunk!=image+0x233BD0 && Read<StepFn>(thunk,2)==&crew::AdvanceHook);

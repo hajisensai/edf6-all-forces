@@ -45,6 +45,7 @@ void HeliFrame(unsigned char* vehicle) noexcept;   // after the stock input, NPC
 // Checks only (no patch): the flight's own code, and which of avoidance, the water probe, the rescue's seat
 // reach and board button and the delete of called helis can be used. False: no heli is flown.
 bool CheckHeliProfile() noexcept;
+int HullIndexNote(char*,std::size_t) noexcept;
 // The shot entry 0x696FD0's hook (every round of every weapon class tells FirstPersonShot after it), by its own prologue
 // check, not the heli profile: the first person installs it. The medic work in it waits for CheckHeliProfile.
 bool InstallShotEntry() noexcept;

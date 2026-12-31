@@ -31,7 +31,6 @@ LOCAL_POINTS = 'MISSION/EDF6/EDF6TR_RANGE/MISSION.RMPA'
 COVER = PLUGINS[-1]
 MAP = 'MAP/AF_STEELTIDE.MAC'
 INI = 'Plugins/EDF6VehicleCrew.ini'
-DX12 = ('NativePresent12=1', 'NativeCloud12=1', 'NativePost12=1', 'FrameD3D12=0')
 
 
 def digest(path: Path):
@@ -190,99 +189,8 @@ def geographic_assets(args, info: dict, files: dict, root: Path) -> None:
         print(f'周边缺少 {heights["missing"]} 块高程，缺失处保留原有地形。')
 
 
-def tested_graphics(info: dict) -> tuple[str, ...]:
-    """Pick only measured, known renderer switches. Never apply probe or timing flags."""
-    allowed = (*DX12, 'NativePostShared12=1', 'NativeField12=1', 'NativeFieldShadow12=1',
-               'NativeScars12=1', 'NativeRayPack12=1', 'NativeFieldMulti12=1')
-    tested = set(info.get('tested_config', ()))
-    # The historical timing run and the functional build may differ.
-    # Preserve the existing baseline but require an exact per-pass receipt
-    # bound to the delivered pair for any newer native stages.
-    check = info.get('graphics_test', {})
-    files = info.get('files', {})
-    passes = check.get('passes', {})
-    if (files.get(PLUGINS[0]) and files.get(PLUGINS[2])
-            and check.get('sha256') == files[PLUGINS[0]]
-            and check.get('land_sha256') == files[PLUGINS[2]]
-            and passes.get('verified') is True and passes.get('problems') == []):
-        def published(name):
-            branch = passes.get('paths', {}).get(name, {})
-            proofs = passes.get('proofs', {}).get(name, [])
-            return (branch.get('native', 0) > 0 and branch.get('fallback') == 0 and proofs and
-                    branch.get('approved') == branch.get('proof') == len(proofs) and
-                    branch.get('generation') == proofs[-1].get('generation') and
-                    all(p.get('bytes', 0) > 0 and p.get('changed', 0) > 0 for p in proofs))
-
-        if published('alpha') and published('history'):
-            allowed += ('NativeLayer12=1',)
-        if published('fxaa'):
-            allowed += ('NativeFXAA12=1',)
-        if published('filter'):
-            allowed += ('NativeAO12=1',)
-        if published('shadow'):
-            allowed += ('NativeLighting12=1',)
-        if published('sky'):
-            allowed += ('NativeSky12=1',)
-        if published('decal'):
-            allowed += ('NativeDecal12=1',)
-
-        def accepted(stage):
-            return stage.get('verified') is True and stage.get('problems') == []
-
-        # Keep activation scoped to full on-device receipts. A shader that only
-        # compiled, or an offscreen comparison without submission, is not enough.
-        clusters = check.get('clusters', {})
-        if accepted(clusters) and clusters.get('complete') is True and not clusters.get('fallback', 1):
-            allowed += ('NativeCluster12=1',)
-        compute = check.get('compute', {})
-        if (accepted(compute) and not compute.get('fallback', 1) and not compute.get('mismatches', 1)
-                and {'slots', 'air', 'advance', 'view'} <= set(compute.get('native_stages', ()))):
-            allowed += ('NativeCompute12=1',)
-        leaves = check.get('foliage', {})
-        if (accepted(leaves) and any(r.get('native', 0) > 0 and not r.get('fallback', 1)
-                                     for r in leaves.get('paths', {}).values())):
-            allowed += ('NativeLeaf12=1',)
-        geometry = check.get('geometry', {})
-        if (info.get('verified_shared_depth') is True and
-                all(x in tested for x in ('NativeField12=1', 'NativeFieldShadow12=1', 'NativePostShared12=1',
-                                          'NativeFieldMulti12=1', 'NativeFieldColor12=1', 'NativeMesh12=1')) and
-                all(accepted(geometry.get(k, {})) for k in ('field', 'models', 'colour')) and
-                geometry['field'].get('last', {}).get('draws', 0) > 0 and
-                geometry['colour'].get('merged_reports', 0) > 0):
-            allowed += ('NativeFieldColor12=1', 'NativeMesh12=1')
-        # A proof-only or single-sample-only run cannot qualify the interface.
-        ui = check.get('interface', {})
-        masks = ui.get('masks', {})
-        ms = ui.get('samples', {})
-        if (masks.get('verified') is True and masks.get('fallback') == 0 and masks.get('submitted', 0) > 0
-                and ms.get('verified') is True and ms.get('submitted', 0) > 0 and ms.get('fallback') == 0
-                and ms.get('different') == ms.get('resolvedDifferent') == 0
-                and ms.get('samples', 0) > 0 and ms['samples'] == ms.get('pixels', 0)*8):
-            allowed += ('NativeInterface12=1',)
-    values = tuple(item for item in allowed if item in tested)
-    if not set(DX12).issubset(values):
-        raise ValueError('这版候选包没有完整的分段渲染实测记录。')
-    if ('NativePostShared12=1' in values and 'NativeField12=1' in values and
-            info.get('verified_shared_depth') is not True):
-        # A successful performance run alone cannot establish visibility equivalence.
-        # The early shared depth prototype can pass the offscreen checks and still
-        # differ on live opaque pixels. Leave depth to the normal game on those builds.
-        print('这个包尚未通过实机共享深度一致性检查，本次保留原版地形深度和阴影。')
-        values = tuple(item for item in values if not item.startswith(('NativeField','NativeScars12=')))
-        return (*values, 'NativeField12=0', 'NativeFieldShadow12=0', 'NativeFieldMulti12=0', 'NativeScars12=0')
-    return values
-
-
 def settings(args):
-    values = list(DX12 if args.dx12 else ())
-    if args.shared:
-        if not args.dx12:
-            raise ValueError('--shared 需要 --dx12。')
-        values.append('NativePostShared12=1')
-    if args.field:
-        values.append('NativeField12=1')
-    if args.shadow:
-        values.append('NativeFieldShadow12=1')
+    values = []
     if args.earth is not None:
         lat, lon = args.earth
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
@@ -369,11 +277,6 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--play', action='store_true', help='launch the normal game and wait for it to close')
     action.add_argument('--test-restore', action='store_true', help='verify temporary placement without launching the game')
-    parser.add_argument('--tested-graphics', action='store_true', help='use the graphics paths measured for this bundle')
-    parser.add_argument('--dx12', action='store_true')
-    parser.add_argument('--shared', action='store_true')
-    parser.add_argument('--field', action='store_true')
-    parser.add_argument('--shadow', action='store_true')
     parser.add_argument('--town',choices=('offline','online'),help='generate one local street layer with public data and the installed assets')
     parser.add_argument('--region',choices=('offline','online'),help='cache-only or opt-in regional elevation and land-cover fetch')
     parser.add_argument('--krumlov',action='store_true',help='load the verified local town and its matching terrain')
@@ -381,23 +284,22 @@ def main():
     parser.add_argument('--earth', nargs=2, type=float, metavar=('LAT', 'LON'))
     args = parser.parse_args()
     if args.menu:
-        if args.play or args.test_restore or args.earth or args.region or args.town or args.krumlov or args.tested_graphics or args.dx12 or args.shared or args.field or args.shadow:
+        if args.play or args.test_restore or args.earth or args.region or args.town or args.krumlov:
             parser.error('--menu cannot be mixed with a preset')
         print('EDF6 全军出击 · 本地试用')
-        print('1  日常设置    2  DX12 分段试用    3  本地地理起点    4  仅检查挂载和还原')
+        print('1  当前设置    3  本地地理起点    4  仅检查挂载和还原')
         print('5  克鲁姆洛夫街区    6  在线预取附近地形    7  使用缓存地形')
         print('8  在线预取并生成附近街区    9  使用缓存生成街区    0  退出')
         print('6 和 8 将向公开数据服务请求分块，地形和地表下载上限 72 MiB。')
         print('8 还会向 Overpass API 发送选定地点的精确查询范围，另下载最多 36 MiB。')
         print('其余地理选项只用本机资料。已有街区以原测区为准。')
-        choice = input('选择 0–9  ').strip()
+        choice = input('选择 0、1 或 3–9  ').strip()
         if choice == '0':
             return
-        if choice not in ('1','2','3','4','5','6','7','8','9'):
-            parser.error('请选择 0–9。')
+        if choice not in ('1','3','4','5','6','7','8','9'):
+            parser.error('请选择 0、1 或 3–9。')
         args.play = choice != '4'
         args.test_restore = choice == '4'
-        args.tested_graphics = choice == '2'
         args.krumlov = choice == '5'
         args.region = {'6':'online','7':'offline'}.get(choice)
         args.town = {'8':'online','9':'offline'}.get(choice)
@@ -408,8 +310,6 @@ def main():
                 parser.error('请输入十进制度数。')
         if args.earth or args.krumlov:
             print('进入离线基础试验场 AF_STREAM_RANGE 即可使用所选地理起点。')
-    if args.tested_graphics and (args.dx12 or args.shared or args.field or args.shadow):
-        parser.error('--tested-graphics selects its own graphics switches')
     game = gamedir.find_or_dev()
     info, files = archive_parts(args.archive, Path(game))
     with tempfile.TemporaryDirectory(prefix='edf6-survey-') as work:
@@ -417,45 +317,8 @@ def main():
         launch_prepared(args,game,info,files,town)
 
 
-def verified_hud(info: dict) -> bool:
-    """Reject stale or incomplete evidence for either independently captured layout."""
-    files = info.get('files', {})
-    layouts = info.get('hud_layouts', {})
-    if not isinstance(layouts, dict) or set(layouts) != {'tank', 'infantry'}:
-        return False
-    identities = set()
-    for label, hud in layouts.items():
-        if (not isinstance(hud, dict) or hud.get('layout') != label
-                or not files.get(PLUGINS[0]) or not files.get(PLUGINS[2])
-                or hud.get('sha256') != files[PLUGINS[0]] or hud.get('land_sha256') != files[PLUGINS[2]]
-                or hud.get('verified') is not True or hud.get('direct') is not True
-                or hud.get('problems') != [] or not hud.get('log_sha256')):
-            return False
-        identities.add(hud['log_sha256'])
-        frames = hud.get('frames', [])
-        if not frames or frames[-1].get('visible') is not True:
-            return False
-        qualified = {row.get('sha256') for row in frames if row.get('visible') is True
-                     and row.get('radar', 0) >= 250 and row.get('armour', 0) >= 100
-                     and row.get('weapon', 0) >= 50
-                     and row.get('reticle', 0) >= (85 if label == 'infantry' else 13)}
-        if len(qualified - {None, ''}) < 3:
-            return False
-    return len(identities) == 2
-
-
 def launch_prepared(args,game,info,files,town):
     requested = settings(args)
-    if args.tested_graphics:
-        graphics = tested_graphics(info)
-        # A pass-by-pass comparison cannot prove that the final backbuffer
-        # also contains every HUD element. Require an independent full HUD
-        # observation for this exact build before enabling its presenter.
-        if not verified_hud(info):
-            graphics = tuple('NativePresent12=0' if key=='NativePresent12=1' else key for key in graphics)
-            print('本版尚未通过最终雷达及准星核对，保留日常交换链。')
-        print('本局临时图形选项', ' '.join(graphics))
-        requested = (*graphics, *requested)
     with gamelease.lease(game, 'All Forces local preview'):
         if not (Path(game)/allforces_launch.AF_DIR).is_dir() or allforces_launch.is_mounted(game):
             raise RuntimeError('请先结束现有挂载，日常安装保持原样。')

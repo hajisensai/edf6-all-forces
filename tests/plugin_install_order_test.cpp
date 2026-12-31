@@ -44,7 +44,7 @@ int wmain(int argc,wchar_t** argv) {
     plugintest::FreshDir(dir);
     const auto crew=plugintest::CopyInto(argv[1],dir),turret=plugintest::CopyInto(argv[2],dir);
     const auto ini=plugintest::CopyInto(argv[3],dir);
-    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"2047"},{L"PerfProbe",L"1"}})
+    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"}})
         Check(WritePrivateProfileStringW(L"VehicleCrew",key,value,ini.c_str())!=0,"the test's own ini");
     const auto profile=dir/L"profile";
     fs::create_directories(profile);
@@ -91,6 +91,7 @@ int wmain(int argc,wchar_t** argv) {
     Check(owned(0x1199696),"the step's end");
     Check(owned(0x705946) && owned(0x705957),"volume smoothing and the sound frame");
     Check(owned(0x1198FF9)==measuring && (!measuring || owned(0xA0FC48)),"the step's start and the physics sleep");
+    if(measuring)Has(log,"HOOK perf Havok collide construct=1 dispatch=2/2 sleep=1");   // chained over the sleep, not refused
     std::printf("plugin_install_order: %d checks passed\n",plugintest::checks);
     std::fflush(stdout);
     return 0;

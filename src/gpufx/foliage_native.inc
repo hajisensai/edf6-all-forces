@@ -2,6 +2,8 @@
 // near and far queues both submit through the same DrawIndexed call.
 namespace gpufx::foliage {
 namespace {
+enum class PlantKind : unsigned {grass,leaf,billboard};
+constexpr std::size_t kPlantSites[]{0x15EC6D,0x15EF57,0x15F227};
 constexpr std::size_t kDraw=0x15ec6a;
 constexpr unsigned char kDrawBytes[]={0x48,0x8b,0x01,0xff,0x50,0x60};
 constexpr unsigned char kSetArgs[]={0x48,0x8b,0x4b,0x08,0x45,0x33,0xc9,0x45,0x33,0xc0,0x8b,0xd5};
@@ -59,8 +61,8 @@ bool GrassBuffers(ID3D11DeviceContext* c,bool canopy) noexcept {
     }
     return true;
 }
-void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,plant12::Receiver& receiver) noexcept {
-    const bool canopy=receiver.kind!=plant12::Kind::grass;
+void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,PlantKind kind) noexcept {
+    const bool canopy=kind!=PlantKind::grass;
     const auto& options=Cfg();
     if(!options.enabled || !options.gpuFx || !options.gpuFxAir || !indices || first || base) {
         c->DrawIndexed(indices,first,base);return;
@@ -79,7 +81,7 @@ void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,plant12::
     // it. The billboard has no Forward program. Keep this pass native.
     const bool layout=local.active && pass<3 && !(canopy && pass==1) && GrassBuffers(c,canopy);
     const char* plant=canopy ? "canopy" : "grass";
-    if(!local.active || !layout || !renderer.Draw(c,indices,first,base,pass,programs,local,serial,canopy,&receiver)) {
+    if(!local.active || !layout || !renderer.Draw(c,indices,first,base,pass,programs,local,serial,canopy)) {
         if(options.debug && local.active && !reported[canopy]) {
             Log("FOLIAGE %s stock pass=%u layout=%d indices=%u (unsupported render state)",plant,pass,layout,indices);
             reported[canopy]=true;
@@ -107,12 +109,11 @@ void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,plant12::
 using Indexed=void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,INT);
 template<unsigned Address>
 void STDMETHODCALLTYPE DrawAt(ID3D11DeviceContext* c,UINT n,UINT first,INT base) noexcept {
-    constexpr auto kind=Address==kDraw?plant12::Kind::grass:
-                        Address==0x15ef54?plant12::Kind::leaf:plant12::Kind::billboard;
-    static_assert(plant12::sites[unsigned(kind)]==Address+3);
-    plant12::Receiver receiver{kind,&plant12::Take};
-    DrawPlant(c,n,first,base,receiver);
-    if(!receiver.handled)coverage::Count(Address+3,coverage::Op::DrawIndexed,coverage::Path::Game11);
+    constexpr auto kind=Address==kDraw?PlantKind::grass:
+                        Address==0x15ef54?PlantKind::leaf:PlantKind::billboard;
+    static_assert(kPlantSites[unsigned(kind)]==Address+3);
+    DrawPlant(c,n,first,base,kind);
+    coverage::Count(Address+3,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }
 bool Hook(std::size_t site,Indexed routine) noexcept {
     unsigned char entry[]{0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xe0};

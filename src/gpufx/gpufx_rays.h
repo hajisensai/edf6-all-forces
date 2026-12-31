@@ -3,7 +3,6 @@
 #pragma once
 #include <atomic>
 #include "gpufx_rays_observation.h"
-#include "gpufx_scene12.h"
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -12,6 +11,7 @@ struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
 struct ID3D12Resource;
+struct ID3D12Fence;
 
 namespace crew::gpufx::rays {
 // The CRT destroys the global renderer under the loader lock on both process
@@ -132,18 +132,22 @@ public:
     // GPU synchronization only. A busy command ring skips this frame.
     bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
                const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={},
-               const ActorSnapshot& actorSnapshot={},const scene12::Packed* native=nullptr) noexcept;
+               const ActorSnapshot& actorSnapshot={}) noexcept;
     // The latest completed result in async mode. Reproject it using this
     // exact camera; never reuse the current camera's depth convention.
     const Camera* History() const noexcept;
     unsigned Age() const noexcept;
     bool WorldRebuilt() const noexcept;
-    scene12::History NativeHistory() const noexcept;
     ID3D11ShaderResourceView* Result() const noexcept;
     ID3D11ShaderResourceView* Input() const noexcept;
     const char* Failure() const noexcept;
     long Error() const noexcept;
     void Reset() noexcept;
+#ifdef EDF6_RAYS_TEST
+    // After the first real submission drains, substitute a CPU-controlled
+    // completion fence and device-removal indication for lifetime tests.
+    bool InjectRetirement(ID3D12Fence** control,bool unsignalled,const bool* removed) noexcept;
+#endif
 private:
     struct Impl;
     struct Pending;

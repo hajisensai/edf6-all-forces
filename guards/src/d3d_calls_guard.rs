@@ -3,7 +3,7 @@ use crate::{re, repo::{Repo, Res}};
 pub const READS: &[&str] = &["src/*", "autoturret/*", "common/*", "CMakeLists.txt"];
 
 pub fn run(r: &Repo) -> Res {
-    const OWNER: &str = "src/gpufx/dx12_device.cpp";
+    const OWNER: &str = "src/render_device.cpp";
     let network = re!(r"(?i)winhttp|wininet|internetopen|urldownload|wsastartup");
     let entry = re!(r"\b(?:d3dcalls\s*::\s*Attach|HookPresent|StartRecord)\s*\(");
     let extensions = &[".cpp", ".h", ".inc", ".cc", ".hpp", ".cxx", ".inl", ".c"];
@@ -31,7 +31,7 @@ pub fn run(r: &Repo) -> Res {
 
     let device = r.src(OWNER)?;
     let record = device.body("void RecordCalls(");
-    let install = device.body("bool InstallDx12Renderer(");
+    let install = device.body("bool InstallRenderDevice(");
     let gate = re!(r"const\s+int\s+setting\s*=\s*Cfg\(\)\.d3dCalls\s*;\s*if\s*\(\s*!setting\s*\)\s*return\s*;");
     let hook = re!(r"if\s*\(\s*ok\s*&&\s*Cfg\(\)\.d3dCalls\s*\)\s*$");
     r.expect(entry.find_iter(&device.mask).count() == 3, "one call per recorder entry point");
@@ -39,8 +39,8 @@ pub fn run(r: &Repo) -> Res {
         let prefix = body.split_once(&format!("d3dcalls::{name}(")[..]).map(|p| p.0);
         r.expect(prefix.is_some_and(|p| condition.is_match(p)), format!("{OWNER}: guard {name} with d3dCalls first"));
     }
-    r.expect(install.contains("if(!image || !Cfg().enabled || !(Cfg().frameD3D12 || Cfg().d3dCalls))return false;"),
-             "InstallDx12Renderer must allow either feature");
+    r.expect(install.contains("if(!image || !Cfg().enabled || !Cfg().d3dCalls)return false;"),
+             "InstallRenderDevice requires D3DCalls");
 
     let thunks = r.src("src/d3d_calls/thunks.cpp")?;
     r.expect(thunks.body("STDMETHODCALLTYPE Call(").contains("original[I][S]"), "Call must reload the live slot");

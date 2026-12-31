@@ -610,6 +610,207 @@ void SmallPoseWake(World& w) {
     std::puts("small poses: first job claimable, second wakes, live and large jobs wake immediately");
 }
 
+// The single worker cannot pass the selected point until the test publishes work or starts shutdown.
+struct PausedWorker : Engine {
+    HANDLE arrived=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    HANDLE proceed=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    Point target;
+    explicit PausedWorker(Point point):target(point) {
+        pauseAt=[](Engine& engine,Point here) {
+            auto& self=static_cast<PausedWorker&>(engine);
+            if(here!=self.target)return;
+            SetEvent(self.arrived);
+            WaitForSingleObject(self.proceed,INFINITE);
+        };
+    }
+    ~PausedWorker() {
+        if(arrived)CloseHandle(arrived);
+        if(proceed)CloseHandle(proceed);
+    }
+    bool Start() {
+        if(!arrived || !proceed || !Init(image,1) || threadCount!=1) {
+            CHECK(false,"paused worker init");
+            Shutdown();
+            return false;
+        }
+        WaitForSingleObject(arrived,INFINITE);
+        return true;
+    }
+    void ResumeAt(Point next) {
+        target=next;
+        SetEvent(proceed);
+    }
+    void Advance(Point next) {
+        ResumeAt(next);
+        WaitForSingleObject(arrived,INFINITE);
+    }
+    void Completed(unsigned count) {
+        CHECK(pending==count && stats.ranByGame==0 && stats.committed==0,"tasks still pending before Flush");
+        for(unsigned i=0;i<count;++i) {
+            const auto& task=tasks[i];
+            CHECK(task.done.load(std::memory_order_acquire) && task.r.status==kOk &&
+                  task.ranOn==GetThreadId(threads[0]) && task.ranOn!=gameThread,
+                  "worker must finish task %u before Flush",i);
+        }
+    }
+};
+
+void SleepInterleavings(World& w) {
+    using Point=Engine::Point;
+    for(Point point:{Point::beforeRegister,Point::registered}) {
+        PausedWorker e(point);
+        if(!e.Start())return;
+        const auto l=Build(w,51,2,8,false);
+        calls.clear();
+        e.Open();
+        e.Register(l.containers[0]); // live input always calls WakeFor
+        const bool signalled=point==Point::registered;
+        CHECK(e.stats.wakeCalls==(signalled ? 1u : 0u) && !e.sleepers.load(),"wake only after registration");
+        // Without a signal, the next wait must be AFTER the task. With a signal, the first wait consumes it.
+        e.Advance(signalled ? Point::beforeRegister : Point::beforeWait);
+        e.Completed(1);
+        CHECK(e.sleepers.load()==(signalled ? 0 : 1) && WaitForSingleObject(e.nap,0)==WAIT_TIMEOUT,
+              "no extra sleeper or semaphore permit");
+        e.Close();
+        SetEvent(e.proceed);
+        e.Shutdown();
+    }
+    {
+        PausedWorker e(Point::beforeWait);
+        if(!e.Start())return;
+        const auto l=Build(w,51,3,8,false);
+        calls.clear();
+        e.watchOn.store(true);
+        e.Open();
+        e.Register(l.containers[0]);
+        e.ResumeAt(Point::leavingWatch);
+        while(!e.watch.load())_mm_pause();
+        e.Completed(1);
+        e.Close();
+        WaitForSingleObject(e.arrived,INFINITE);
+        e.watchOn.store(false);
+        e.stats.Reset();
+        e.Open();
+        e.Register(l.containers[1],true);
+        e.Register(l.containers[2],true);
+        CHECK(e.watch.load() && !e.stats.watched,"previous watcher cannot suppress wakes in the off window");
+        e.Advance(Point::beforeWait);
+        e.Completed(2);
+        CHECK(!e.watch.load(),"departing watcher rechecked the new queue");
+        e.Close();
+        SetEvent(e.proceed);
+        e.Shutdown();
+    }
+    for(Point point:{Point::beforeRegister,Point::registered,Point::beforeWait}) {
+        PausedWorker e(point);
+        if(!e.Start())return;
+        HANDLE worker=nullptr;
+        CHECK(DuplicateHandle(GetCurrentProcess(),e.threads[0],GetCurrentProcess(),&worker,SYNCHRONIZE,FALSE,0),
+              "keep a wait handle across Shutdown");
+        std::thread release([&] {
+            while(!e.stop.load() || e.sleepers.load())_mm_pause();
+            SetEvent(e.proceed);
+        });
+        e.Shutdown();
+        release.join();
+        CHECK(!e.threadCount && !e.sleepers.load() && !e.waiting.load() && WaitForSingleObject(worker,0)==WAIT_OBJECT_0,
+              "shutdown joined the paused worker");
+        if(worker)CloseHandle(worker);
+    }
+    std::puts("sleep interleavings: publish before/after registration, departing watcher, shutdown");
+}
+
+void WatchedPoses(World& w) {
+    {
+        Engine e;
+        if(!e.Init(image,0)){CHECK(false,"watch semaphore fixture");return;}
+        e.threadCount=1;
+        for(bool enabled:{true,false})for(bool watching:{true,false}) {
+            e.watchOn.store(enabled);
+            e.watch.store(watching);
+            e.stats.Reset();
+            e.sleepers.store(1);
+            const auto l=Build(w,51,18,8,false);
+            calls.clear();
+            e.Open();
+            const unsigned held=enabled && watching ? 16u : 1u;
+            for(unsigned i=0;i<held;++i)e.Register(l.containers[i],true);
+            CHECK(e.pending==held && !e.stats.wakeCalls && e.stats.watched==(enabled && watching ? 16u : 0u) &&
+                  e.stats.heldSignals==(enabled && watching ? 0u : 1u) && WaitForSingleObject(e.nap,0)==WAIT_TIMEOUT,
+                  "unexpected signal or count for %u frozen poses",held);
+            e.Register(l.containers[held],true);
+            CHECK(e.stats.wakeCalls==1 && !e.sleepers.load() && WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,
+                  "pose %u must wake the sleeper",held+1);
+            e.Flush(Reason::kBoxQuery);
+            // Keep the backlog at one so the upper bound cannot mask a missing small-pose check.
+            e.sleepers.store(1);
+            e.Register(l.containers[17],false);
+            CHECK(e.stats.wakeCalls==2 && WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,
+                  "live input must wake immediately (watch=%d)",watching);
+            e.Close();
+            const auto large=Build(w,41,32,96,false);
+            unsigned char* big=nullptr;
+            for(auto* c:large.containers)if(At<std::uint64_t>(c,kCPartCount)>80){big=c;break;}
+            CHECK(big,"large watched pose fixture");
+            if(big) {
+                e.sleepers.store(1);
+                e.Open();
+                e.Register(big,true);
+                CHECK(e.tasks[0].r.actionCount>Engine::kSmallPose && e.stats.wakeCalls==3 &&
+                      WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"large pose must wake immediately (watch=%d)",watching);
+                e.Close();
+            }
+        }
+        e.threadCount=0;
+        e.sleepers.store(0);
+        e.Shutdown();
+    }
+
+    // Even 200 containers with 24 parts and 11 nodes fit in 8 MiB. Compare the entire fixture on every window.
+    const auto savedSize=w.size;
+    w.size=std::size_t{8}<<20;
+    for(unsigned workers:{1u,2u,8u}) {
+        Engine e;
+        if(!e.Init(image,workers)){CHECK(false,"watch pool init");continue;}
+        CHECK(e.threadCount==workers,"watch pool expected %u workers",workers);
+        if(e.threadCount!=workers){e.Shutdown();continue;}
+        e.watchOn.store(true);
+        // Nobody has a wake permit AND everyone has passed the backlog recheck. The second pose must wake one.
+        const auto parked=[&] {
+            while(e.sleepers.load()!=static_cast<int>(workers) || e.waiting.load()!=workers)_mm_pause();
+        };
+        parked();
+        std::mt19937 rng(53);
+        for(unsigned window=0;window<500;++window) {
+            const unsigned count=window ? 1+rng()%200 : 2+rng()%199;
+            const unsigned seed=rng();
+            calls.clear();
+            RunStock(Build(w,seed,count,24,false));
+            const auto ref=Take(w);
+            const auto l=Build(w,seed,count,24,false);
+            calls.clear();
+            e.stats.Reset();
+            e.Open();
+            for(unsigned i=0;i<count;++i) {
+                e.Register(l.containers[i],true);
+                // Force one actual watch before testing its release, even if the caller usually wins every claim.
+                if(!window && i==0)continue;
+                if(!window && i==1)while(!e.watch.load())_mm_pause();
+                if(rng()%13==0)e.Flush(Reason::kBoxQuery);
+            }
+            e.Close();
+            parked();
+            CHECK(!e.watch.load(),"watch still set after Close: workers=%u window=%u",workers,window);
+            CHECK(e.stats.registered==count && e.stats.committed==e.stats.registered,
+                  "watch commit count: workers=%u window=%u",workers,window);
+            CHECK(Same(ref,Take(w),"watched poses"),"watch mismatch: workers=%u window=%u",workers,window);
+        }
+        e.Shutdown();
+    }
+    w.size=savedSize;
+    std::puts("watched poses: wake boundaries, stock memory and calls, idle pool after 500 windows each with 1/2/8 workers");
+}
+
 void SparseArena() {
     Engine e;
     if(!e.Init(image,0)){CHECK(false,"sparse arena init");return;}
@@ -1722,6 +1923,8 @@ int main(int argc,char** argv) {
     ImmediateBodies(w);
     SpanWrites(w);
     SmallPoseWake(w);
+    SleepInterleavings(w);
+    WatchedPoses(w);
     SparseArena();
     DetachedPose(w);
     FrozenRepose(w);

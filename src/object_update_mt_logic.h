@@ -1045,6 +1045,7 @@ struct Stats {
     BodyStats bodies{},syncBodies{};
     unsigned vehicleCalls=0,fortressCalls=0;
     unsigned heldSignals=0,wakeCalls=0;
+    unsigned watched=0;
     unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0,poseAdvanced=0,captureChecked=0;
     unsigned audited=0,changedOwn=0,changedLate=0,auditLost=0;
     static constexpr unsigned kLateSamples=8;
@@ -1057,7 +1058,7 @@ struct Stats {
         batteries=attachments=preparedNodes=parallelFlushes=0;parallelNodes.store(0,std::memory_order_relaxed);
         bodies={};syncBodies={};
         vehicleCalls=fortressCalls=0;
-        heldSignals=wakeCalls=0;
+        heldSignals=wakeCalls=watched=0;
         captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
         audited=changedOwn=changedLate=auditLost=0;
         for(auto& rva:lateOwners)rva=0;
@@ -1169,6 +1170,9 @@ struct Engine {
         unsigned char* c;
         unsigned mxcsr,span;
         std::atomic<unsigned> done;
+#ifdef OBJMT_TEST
+        DWORD ranOn;
+#endif
         Result r;
         Result* shadow;
         CapturedPose inputs;
@@ -1198,6 +1202,9 @@ struct Engine {
     bool foldCommit=true;   // false: claims and unchanged tails stay in the commit pass, for a comparison in one run
 #ifdef OBJMT_TEST
     void(*beforeClaim)(unsigned)=nullptr;
+    enum class Point { beforeRegister, registered, beforeWait, leavingWatch };
+    void(*pauseAt)(Engine&,Point)=nullptr;
+    std::atomic<unsigned> waiting{0};
 #endif
     std::uint16_t commitGen=0;
     alignas(64) volatile std::uint32_t pending=0;   // 已登记未提交的任务数（cave 的快速路径读）
@@ -1208,6 +1215,11 @@ struct Engine {
     static constexpr unsigned kSpin=256,kWakeBatch=8,kSmallPose=32;
     HANDLE nap=nullptr;
     alignas(64) std::atomic<int> sleepers{0};
+    // One worker stays up while the window is open: a small pose then needs no system call to be taken. One only: eight
+    // spinning threads slowed the game thread's hyper-thread siblings (kSpin above).
+    static constexpr unsigned kWatchBacklog=16;
+    alignas(64) std::atomic<bool> watch{false};
+    std::atomic<bool> watchOn{false};   // game thread, between windows
     HANDLE threads[kMaxThreads]{};
     unsigned threadCount=0;
     DWORD gameThread=0;
@@ -1286,6 +1298,9 @@ struct Engine {
         _mm_setcsr(saved);
         if(t.r.status==kOk && !t.captured && claimAhead && threadCount && stock.parallelCommit)
             ClaimEarly(index);
+#ifdef OBJMT_TEST
+        t.ranOn=GetCurrentThreadId();
+#endif
         t.done.store(1,std::memory_order_release);
     }
     void ClaimEarly(unsigned index) noexcept {
@@ -1597,26 +1612,56 @@ struct Engine {
     // 睡在 nap 上，直到被叫醒；登记成睡眠者之后再看一次积压 / 停止，有就撤回（撤回不成说明已有人
     // 替它减过一，吃掉那次 Release）。
     void Nap() noexcept {
+#ifdef OBJMT_TEST
+        if(pauseAt)pauseAt(*this,Point::beforeRegister);
+#endif
         sleepers.fetch_add(1,std::memory_order_seq_cst);
+#ifdef OBJMT_TEST
+        if(pauseAt)pauseAt(*this,Point::registered);
+#endif
         if(Backlog() || stop.load(std::memory_order_seq_cst)) {
             int s=sleepers.load(std::memory_order_seq_cst);
             while(s>0 && !sleepers.compare_exchange_weak(s,s-1,std::memory_order_seq_cst)) {}
             if(s>0)return;
         }
+#ifdef OBJMT_TEST
+        ++waiting;
+        if(pauseAt)pauseAt(*this,Point::beforeWait);
+#endif
         WaitForSingleObject(nap,INFINITE);
+#ifdef OBJMT_TEST
+        --waiting;
+#endif
     }
     static DWORD WINAPI Worker(void* self) noexcept {
         auto* const e=static_cast<Engine*>(self);
         unsigned idle=0,donePhase=0;
+        bool watching=false;
         while(!e->stop.load(std::memory_order_relaxed)) {
             unsigned index;
             if(e->TryClaim(index)){e->Run(index);idle=0;continue;}
             if(e->TryCommitWork(donePhase)){idle=0;continue;}
+            const bool up=e->active.load(std::memory_order_acquire) && e->watchOn.load(std::memory_order_relaxed);
+            if(watching) {
+                if(up){_mm_pause();continue;}
+                // Cleared before the queue is looked at again: what was published while it stood is claimed here or seen by Nap.
+#ifdef OBJMT_TEST
+                if(e->pauseAt)e->pauseAt(*e,Point::leavingWatch);
+#endif
+                e->watch.store(false,std::memory_order_seq_cst);
+                watching=false;idle=0;
+                continue;
+            }
+            if(up && !e->watch.load(std::memory_order_relaxed) && !e->watch.exchange(true,std::memory_order_seq_cst)) {
+                watching=true;
+                continue;
+            }
             if((e->commitPhase.load(std::memory_order_relaxed)&3u)==1u && ++idle<kSpin){_mm_pause();continue;}
             if(e->active.load(std::memory_order_acquire) && ++idle<kSpin){_mm_pause();continue;}
             idle=0;
             e->Nap();
         }
+        if(watching)e->watch.store(false,std::memory_order_seq_cst);
         return 0;
     }
 
@@ -1696,12 +1741,11 @@ struct Engine {
         const std::uint64_t q=queue.fetch_add(std::uint64_t{1}<<24,std::memory_order_seq_cst)+(std::uint64_t{1}<<24);
         if(!active.load(std::memory_order_relaxed))active.store(true,std::memory_order_release);
         const auto backlog=Published(q)-Claimed(q);
-        // Keep the first small, already frozen pose visible to any
-        // running worker. When the whole pool is asleep and the next
-        // operation is a flush, the caller can claim it without a wake
-        // and a context switch. A second unclaimed pose always wakes a
-        // worker. Never delay live reads or large jobs.
-        if(smallPose && backlog==1) {
+        // Publication must precede the watch check so a departing watcher sees this task before sleeping.
+        // Without a watcher the caller can still claim a lone frozen pose at the next flush without a wake.
+        if(smallPose && backlog<=kWatchBacklog && watchOn.load(std::memory_order_relaxed) &&
+           watch.load(std::memory_order_seq_cst))++stats.watched;
+        else if(smallPose && backlog==1) {
             if(threadCount && sleepers.load(std::memory_order_seq_cst)==static_cast<int>(threadCount))
                 ++stats.heldSignals;
         } else WakeFor(backlog);

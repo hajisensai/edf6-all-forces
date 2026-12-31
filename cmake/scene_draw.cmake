@@ -1,0 +1,10 @@
+# The scene's draws (src/scene_draw): measured first, then rewritten.
+foreach(name scene_measure material_key)
+    add_executable(${name}_test EXCLUDE_FROM_ALL tests/${name}_test.cpp)
+    target_include_directories(${name}_test PRIVATE src common)
+    target_compile_options(${name}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_dependencies(offline_checks ${name}_test)
+    add_test(NAME ${name} COMMAND ${name}_test)
+    set_tests_properties(${name} PROPERTIES TIMEOUT 170)
+endforeach()
+target_sources(EDF6VehicleCrew PRIVATE src/scene_draw/measure.cpp)

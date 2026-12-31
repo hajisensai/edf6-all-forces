@@ -85,10 +85,12 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
-#include "gpufx/dx12_device.h"
+#include "render_device.h"
 #include "wind_runtime.h"
 #include "render_arrays.h"
 #include "perf_probe.h"
+#include "scene_draw/measure.h"
+#include "perf_d0.h"
 #include "nan_watch.h"
 #include "cling_hit.h"
 #include "sync_load_probe.h"
@@ -200,7 +202,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFramePacing,"frame pacing",kLoadOnly) \
     M(kRenderFence,"render fence",kLoadOnly) \
     M(kRenderArrays,"render arrays",kLoadOnly) \
-    M(kDx12Renderer,"DX12 frame backend",kLoadOnly) \
+    M(kRenderDevice,"D3D call record",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
@@ -375,6 +377,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kAirstrikes,"airstrikes",nullptr) \
     M(kCrew,"crew",nullptr) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
+    M(kSceneMeasure,"scene measure",kLoadOnly) \
+    M(kPerfD0,"perf d0",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
     M(kFixedWing,"fixed wing",kLoadOnly) \
     M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
@@ -487,7 +491,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
-    {IP::kBeforeAppInit,Id::kDx12Renderer,&Install<&InstallDx12Renderer>},
+    {IP::kBeforeAppInit,Id::kRenderDevice,&Install<&InstallRenderDevice>},
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
     // ini FrameRateCap (docs/re/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
@@ -669,6 +673,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBlastPresent,&Install<&InstallBlastPresent>},   // the burst effects' shake call sites 0x2E6262 / 0x2E7AB1 (blast_present.cpp)
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
+    {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
+    {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
     // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)
