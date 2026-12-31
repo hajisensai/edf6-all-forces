@@ -17,9 +17,18 @@ bool ViewsInstalled() noexcept {return viewsReady;}
 }
 Config settings;
 unsigned logs=0,msaaLogs=0,inactiveLogs=0;
+unsigned sourceLogs=0,sourceSamples=0,sourceFormat=0;
 const Config& Cfg() noexcept {return settings;}
 void Log(const char* format,...) noexcept {
     ++logs;
+    if(!std::strcmp(format,"OCCL source samples=%u format=%u")) {
+        va_list args;
+        va_start(args,format);
+        ++sourceLogs;
+        sourceSamples=va_arg(args,unsigned);
+        sourceFormat=va_arg(args,unsigned);
+        va_end(args);
+    }
     if(!std::strcmp(format,"OCCL inactive: needs GpuFx=1 and FrameRateCap>60"))++inactiveLogs;
     if(std::strstr(format,"skipped %s")) {
         va_list args;
@@ -549,8 +558,13 @@ void Devices() {
     Lists(2000);
     Eviction();
     HistoryLifetime(w);
+    CHECK(!sourceLogs);
+    settings.debug=true;
     Verify(w,1920,1080,0,0,1920,1080,DXGI_FORMAT_D32_FLOAT,false);
+    CHECK(sourceLogs==1 && sourceSamples==1 && sourceFormat==DXGI_FORMAT_D32_FLOAT);
     Verify(w,3840,2160,0,0,3840,2160,DXGI_FORMAT_R32_TYPELESS,false);
+    CHECK(sourceLogs==1);
+    settings.debug=false;
     Verify(w,3840,2160,1920,0,1920,2160,DXGI_FORMAT_D32_FLOAT,true);
     Verify(w,1920,1080,1,2,1917,1077,DXGI_FORMAT_R32_TYPELESS,true);
     Verify(w,321,247,0,0,321,247,DXGI_FORMAT_D24_UNORM_S8_UINT,false);

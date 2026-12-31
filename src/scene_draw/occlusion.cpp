@@ -307,6 +307,7 @@ void Capture(ID3D11DeviceContext* c,History& h,const Camera& camera) noexcept {
     D3D11_TEXTURE2D_DESC src{};
     static_cast<ID3D11Texture2D*>(depth.Get())->GetDesc(&src);
     if(src.SampleDesc.Count!=1 || src.ArraySize!=1)return Reject(Reason::sampling,"depth samples or array");
+    const auto sourceFormat=src.Format;
     DXGI_FORMAT format;
     switch(src.Format) {
     case DXGI_FORMAT_R32_TYPELESS:case DXGI_FORMAT_D32_FLOAT:
@@ -330,6 +331,11 @@ void Capture(ID3D11DeviceContext* c,History& h,const Camera& camera) noexcept {
     freeSlot->pending=h.frame;
     freeSlot->grid=g;
     freeSlot->camera=camera;
+    static bool reported=false;
+    if(!reported && Cfg().debug) {
+        Log("OCCL source samples=%u format=%u",src.SampleDesc.Count,static_cast<unsigned>(sourceFormat));
+        reported=true;
+    }
 }
 
 void Opaque(ID3D11DeviceContext* context,const unsigned char* view) noexcept {
