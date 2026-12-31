@@ -105,7 +105,8 @@ void PhysicsPose(unsigned char* container) noexcept {
     auto* ant=container-kContainer;
     const int i=Seek(list,count,cursor,ant);
     if(i<0 || states[i]!=State::ready)return original(container);
-    if(ant[kDeath] || Read<std::uint64_t>(container,0xF0)) {
+    // An earlier object of this loop can have killed it or made it a ragdoll: its bones then follow the bodies (0x6EDCA0).
+    if(!Plain(ant,image+kAntTable)) {
         ++totals.late;
         return original(container);
     }
@@ -144,7 +145,8 @@ void BuildPose(unsigned char* model,const float* matrix) noexcept {
 
 constexpr unsigned char window[]={0x49,0x8B,0xCE,0xE8,0x45,0xCB,0xFF,0xFF};
 constexpr unsigned char objects[]={0x4D,0x8B,0xBE,0x48,4,0,0,0x49,0x8B,0x86,0x58,4,0,0};
-constexpr unsigned char slot[]={0x48,0x8D,0x54,0x24,0x38,0x48,0x8B,0xCF,0xFF,0x50,0x28};
+// StepArg is at rsp+38h. The call after it (0x119940D) belongs to target_grid.cpp, which has replaced it by now.
+constexpr unsigned char slot[]={0x48,0x8D,0x54,0x24,0x38,0x48,0x8B,0xCF};
 constexpr unsigned char physics[]={0x48,0x8D,0x8F,0x10,0x0B,0,0,0xE8,0x66,0x44,0x24,0};
 constexpr unsigned char build[]={0x48,0x8B,7,0x48,0x8B,0xCF,0xFF,0x90,0x68,1,0,0,0x48,0x8B,0xD0,
     0x48,0x8D,0x8F,0xD0,6,0,0,0xE8,0x3B,0x73,0xC5,0};
@@ -159,6 +161,14 @@ bool Off(unsigned rva) noexcept {
     Log("CROWDPOSE off: 0x%X",rva);
     return false;
 }
+}
+
+void EndWindow() noexcept {
+    active=false;
+    tracking=false;
+    ready=nullptr;
+    list=nullptr;
+    count=0;
 }
 
 bool Install() noexcept {

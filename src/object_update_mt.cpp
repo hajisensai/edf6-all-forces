@@ -2,6 +2,7 @@
 // 这里只做安装与胶水：指纹核对、窗口与登记两组调用点、11 个闸门 cave、异常 minidump、PerfProbe / Debug 日志。
 #include "object_update_mt.h"
 #include "step_ab.h"
+#include "crowd_pose.h"
 #include "object_update_mt_logic.h"
 #include "object_update_pose_gate.h"
 #include "havok_primer_watch.h"
@@ -90,8 +91,14 @@ void WindowOpen(void* arg) noexcept {
         Log("OBJMT active=%d (update window)",last);
     }
 }
+// Every flush inside the window waits for the workers: that wait is part of what the step costs.
+void Flush(Reason why) noexcept {
+    stepab::Blocked b;
+    engine.Flush(why);
+}
 void WindowClose(void* arg) noexcept {
     edf::ObjectPrefetchWindow(false);
+    crowdpose::EndWindow();
     {stepab::Blocked b;engine.Close();}
     engine.stock.unlock(arg);
     stepab::End();
@@ -194,22 +201,22 @@ void GateHit(unsigned char* src,unsigned gate) noexcept {
     if(!engine.pending || engine.inFlush || !engine.OnGameThread())return;
     switch(static_cast<Gate>(gate)) {
     case Gate::kRay:
-        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x20),layers))engine.Flush(Reason::kRayQuery);
+        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x20),layers))Flush(Reason::kRayQuery);
         break;
     case Gate::kBox:
-        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x10),layers))engine.Flush(Reason::kBoxQuery);
+        if(!layersKnown || FilterMayHitProxies(*reinterpret_cast<const std::uint32_t*>(src+0x10),layers))Flush(Reason::kBoxQuery);
         break;
-    case Gate::kBody: engine.Flush(Reason::kBodyQuery);break;
-    case Gate::kPose: engine.Flush(Reason::kPoseMode);break;
-    case Gate::kSetPosition: engine.Flush(Reason::kSetPosition);break;
+    case Gate::kBody: Flush(Reason::kBodyQuery);break;
+    case Gate::kPose: Flush(Reason::kPoseMode);break;
+    case Gate::kSetPosition: Flush(Reason::kSetPosition);break;
     // 0x118A1C2：bit2（已删）时原版直接跳到尾声 0x118A3C3，什么都不碰，不必等工作线程；
     // 当 vslot 8 为原版 ret 0（0x125690）且延迟删除路径指纹匹配时，0x118A1B0 仅入帧末销毁队列、不碰代理，子对象会递归再入本闸门。
     case Gate::kDelete:
         if(!(src[0x18]&4) &&
            (!engine.stock.deleteNoop || edf::At<const void*>(edf::At<const void*>(src,0),0x40)!=engine.stock.deleteNoop))
-            engine.Flush(Reason::kDelete);
+            Flush(Reason::kDelete);
         break;
-    case Gate::kContainer: if(engine.IsPending(src))engine.Flush(Reason::kRecall);break;
+    case Gate::kContainer: if(engine.IsPending(src))Flush(Reason::kRecall);break;
     }
 }
 
@@ -359,12 +366,12 @@ bool ObjectQueryWindowIdle() noexcept {
 }
 
 void FlushObjectUpdates() noexcept {
-    if(installed && engine.pending && engine.OnGameThread())engine.Flush(Reason::kPlugin);
+    if(installed && engine.pending && engine.OnGameThread())Flush(Reason::kPlugin);
 }
 
 bool PrepareTerrainQueries() noexcept {
     if(!installed || !engine.OnGameThread() || !engine.open || engine.inFlush || engine.disabled)return false;
-    engine.Flush(Reason::kPlugin);
+    Flush(Reason::kPlugin);
     return !engine.pending && !engine.disabled;
 }
 

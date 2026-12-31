@@ -148,7 +148,11 @@ void Signatures() {
     };
     for(const auto& s:signatures)for(unsigned j=0;j<s.size;++j)damage(s.rva+j);
     for(unsigned j=0;j<8;++j)damage(kAntTable+0x168+j);
+    // target_grid.cpp takes the slot-5 call before this module installs (module_table.h: kBeforeAppInit, then kFeatures).
+    constexpr unsigned char stockSlot[]={0xFF,0x50,0x28,0x80,0x4F,0x18,0x08},gridSlot[]={0xE8,1,2,3,4,0x90,0x90};
+    CHECK(edf::PatchCode(image+0x119940D,stockSlot,gridSlot,sizeof gridSlot));
     CHECK(Install());
+    CHECK(edf::PatchCode(image+0x119940D,gridSlot,stockSlot,sizeof gridSlot));
     for(unsigned i=0;i<3;++i)CHECK(std::memcmp(saved[i],image+calls[i],5)!=0);
 }
 
@@ -186,21 +190,41 @@ void Sweep(Scene& scene) {
 }
 
 void Consume(Scene& scene) {
+    // The last ant is made a ragdoll by an earlier one of the same loop: its prepared pose must not be used.
+    static unsigned char ragdoll[0xC0]{};
+    Put<int>(ragdoll,0x9C,4);
     for(unsigned i=0;i<ants;++i) {
         auto& a=scene.actual[i];
         if(i==0)a.raw[kTransform]^=1;
         if(i==1)a.raw[kDeath]=1;
+        if(i==ants-1) {
+            Put<unsigned char*>(a.raw,kContainer+0x78,ragdoll);
+            Put<std::uint64_t>(a.raw,kContainer+0x88,1);
+        }
         if(i==257) a.records[kStride+kWorld]^=1;
         a.Model()[0xB0]=0;
         PhysicsPose(a.raw+kContainer);
-        CHECK(ready==(i==1 ? nullptr : a.raw));
+        CHECK(ready==(i==1 || i==ants-1 ? nullptr : a.raw));
         BuildPose(a.Model(),a.Matrix());
-        CHECK(a.Model()[0xB0]==(i<2 || i==257));
+        CHECK(a.Model()[0xB0]==(i<2 || i==257 || i==ants-1));
         CHECK(!std::memcmp(a.records+kWorld,a.Matrix(),64));
     }
-    CHECK(totals.used==498 && totals.late==1 && totals.moved==1 && totals.stock==2);
+    CHECK(totals.used==497 && totals.late==2 && totals.moved==1 && totals.stock==3);
     CHECK(totals.probed==1 && totals.stale==1);
     scene.Compare(257);
+    // Outside the object loop the list may be freed: nothing of it is read.
+    Prepare(scene.system,{});
+    CHECK(active);
+    EndWindow();
+    list=reinterpret_cast<void* const*>(std::uintptr_t{1});
+    count=ants;
+    const auto before=totals;
+    PhysicsPose(scene.actual[0].raw+kContainer);
+    CHECK(!ready && !active);
+    BuildPose(scene.actual[0].Model(),scene.actual[0].Matrix());
+    CHECK(!std::memcmp(&before,&totals,sizeof before));
+    EndWindow();
+    CHECK(!list && !count);
     settings.crowdPose=false;
     Prepare(scene.system,{});
     CHECK(!active);

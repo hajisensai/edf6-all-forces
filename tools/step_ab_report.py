@@ -56,6 +56,17 @@ def pairs(rows, item):
             yield left, on, right
 
 
+def error95(cost, segments):
+    """Half the 95% interval of the mean. Neighbouring samples share an off segment, so they lean the same way and
+    their own spread tells too little: with independent segments a sample has variance 1.5, a shared neighbour adds 0.25."""
+    n = len(cost)
+    if n < 2:
+        return math.inf
+    shared = sum(b - a == 2 for a, b in zip(segments, segments[1:])) / n
+    widen = math.sqrt((1.5 + 0.5 * shared) / (1.5 - 0.5 * shared / (n - 1)))
+    return T975[min(n - 1, 60) - 1] * statistics.stdev(cost) / math.sqrt(n) * widen
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
@@ -85,7 +96,7 @@ def main(argv=None):
 
     cost = savings('cost')
     mean = statistics.mean(cost)
-    error = T975[min(n - 1, 60) - 1] * statistics.stdev(cost) / math.sqrt(n) if n > 1 else math.inf
+    error = error95(cost, [on['seg'] for _, on, _ in samples])
     low = mean - error
     print(f'saved ms/step cost={mean:.4f} 95%=[{low:.4f}, {mean + error:.4f}] '
           f'cpu={statistics.mean(savings("cpu")):.4f} blocked={statistics.mean(savings("blocked")):.4f}')

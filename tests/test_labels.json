@@ -916,6 +916,14 @@
     "tests/building_wreck_group_guard.py"
    ]
   },
+  "bullet_candidates": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "bullet_expand_cull": {
    "labels": [
     "plugin-core",
@@ -929,6 +937,29 @@
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "bullet_step": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "bullet_step_guard": {
+   "labels": [
+    "guards",
+    "plugin-core"
+   ],
+   "scripts": []
+  },
+  "bullet_step_install": {
+   "labels": [
+    "plugin-core",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -2172,6 +2203,16 @@
     "plugin-net",
     "plugin-ports",
     "plugin-sound",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "crowd_pose": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
     "plugin-support"
    ],
    "scripts": []
@@ -11807,6 +11848,25 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "step_ab": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "step_ab_report": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/step_ab_report_test.py"
+   ]
   },
   "step_fresh": {
    "labels": [

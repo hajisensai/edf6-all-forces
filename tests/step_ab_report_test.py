@@ -1,5 +1,7 @@
 import contextlib
 import io
+import random
+import statistics
 import tempfile
 from pathlib import Path
 
@@ -31,6 +33,18 @@ def run(path, rows, code, floor='0.5'):
     return stream.getvalue()
 
 
+def coverage(step):
+    """How often the 95% interval holds the true saving (0), over independent segments; step 2 = neighbours share an off segment."""
+    rng = random.Random(4242)
+    held = 0
+    for _ in range(4000):
+        cost = [rng.gauss(20, 1) for _ in range(10 * step + 1)]
+        at = range(1, 10 * step, step)
+        saved = [(cost[i - 1] + cost[i + 1]) / 2 - cost[i] for i in at]
+        held += abs(statistics.mean(saved)) <= report.error95(saved, list(at))
+    return held / 4000
+
+
 def main():
     saving = fixture([21, 20] * 14)
     equal = fixture([21, 21] * 14)
@@ -56,7 +70,9 @@ def main():
         run(path, saving + ['CROWDPOSE FAULT 0xC0000005 at 32\n'], 2)
         noisy = saving.copy()
         noisy[7] = noisy[7].replace('cost=20', 'cost=22')
-        check('cost=0.8000 95%=[0.3476, 1.2524]' in run(path, noisy, 1))
+        check('cost=0.8000 95%=[0.2753, 1.3247]' in run(path, noisy, 1))
+    for step in (2, 4):
+        check(0.94 <= coverage(step) <= 0.965)
     print(f'step_ab_report: {checks} assertions')
 
 
