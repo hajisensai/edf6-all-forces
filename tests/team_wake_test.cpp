@@ -571,6 +571,7 @@ void Arguments() {
 
 // EDF6Coop's thunk is known byte for byte, and only from EDF6Coop: the same hook of another module is refused.
 // (The accepted hook, with a real EDF6Coop.dll beside the plugin, is plugin_install_order_test's.)
+const char* neighbour=nullptr;   // the stand-in EDF6Coop.dll
 void Prefilter() {
     using namespace coop_prefilter;
     auto* const head=image+kPrefilter.begin;
@@ -601,6 +602,11 @@ void Prefilter() {
     for(unsigned i=0;i<5;++i)Patch(head+i,jump[i]);
     const auto before=refusals;
     CHECK(!InstallTeamWake() && refusals==before+1);
+    // EDF6Coop there, the handler still not its own: another's hook of the same shape says nothing about wakes.
+    const HMODULE coop=LoadLibraryA(neighbour);
+    CHECK(coop!=nullptr && GetModuleHandleW(L"EDF6Coop.dll")==coop);
+    CHECK(!InstallTeamWake() && refusals==before+2);
+    FreeLibrary(coop);
     for(unsigned i=0;i<5;++i)Patch(head+i,kHead[i]);
     VirtualFree(page,0,MEM_RELEASE);
 }
@@ -634,6 +640,7 @@ void Fingerprints(const IMAGE_NT_HEADERS64* nt) {
 }  // namespace
 
 int main(int argc,char** argv) {
+    if(argc>2)neighbour=argv[2];
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)return 77;
     image=edf::IdentifyImage(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
     CHECK(image!=nullptr);

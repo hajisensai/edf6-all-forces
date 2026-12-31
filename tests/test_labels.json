@@ -13408,9 +13408,14 @@
   },
   "team_wake": {
    "labels": [
+    "plugin-air",
     "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support"
    ],
    "scripts": []
