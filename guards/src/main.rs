@@ -30,6 +30,7 @@ guards!(
     input_source_guard,
     online_gate_bridge_guard,
     online_gate_guard,
+    picture_reads_guard,
     player_identity_guard,
     radar_dots_guard,
     redirect_owner_guard,

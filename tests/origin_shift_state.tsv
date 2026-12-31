@@ -326,6 +326,10 @@ src/ground_scorch.h	Field.Grid	x,z,step	scratch	生成贴片时临时取的格�
 src/ground_scorch.h	Field.Cell	h	moved	焦痕格的高度和 x0..z1 由 Field::MoveOrigin 平移并重新分格，ground_scorch_runtime.cpp 钩子调用并立即重出贴片
 src/ground_scorch_runtime.cpp	BlastMark	at,radius	moved	排队的爆点和正在采样的爆点，ground_scorch_runtime.cpp 钩子平移并重建合并格；radius 是长度
 src/ground_scorch_runtime.cpp	Probe	x,z,y	moved	分几帧采样的地面探点，ground_scorch_runtime.cpp 钩子平移前 count 个
+src/picture_draw_inputs.h	CameraInput	reference	frame	录制窗口内核对投影的相机矩阵，仅在当前 epoch 使用
+src/picture_draw_inputs.h	BenchView	matrix	mission	开发用空测试场的投影记录，连同玩家标识、帧号和本轮编号原样回传，不参与位置计算
+src/picture_inset_logic.h	RecorderRequest	field,world	frame	窗口内复制的录像机画中画请求，供本次副视口绑定
+src/picture_inset_logic.h	InsetPlan	field,world	frame	副视口世界矩阵与当前影子槽和窗口代数绑定，窗口变化即失效
 src/gun_shake.cpp	Written	before,shown	frame	渲染记录期间写进相机的矩阵和原值，记录一返回就还原并清掉
 src/gunmuzzle.h	Airframe	centre,half	local	机体坐标里的包围盒
 src/gunmuzzle.h	Motion	vel,spin	vector	速度和角速度

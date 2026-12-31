@@ -4934,6 +4934,8 @@ target_include_directories(picture_draw_inputs_test PRIVATE src)
 target_compile_options(picture_draw_inputs_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks picture_draw_inputs_test)
 add_test(NAME picture_draw_inputs COMMAND picture_draw_inputs_test)
+# This checks regressions only. Existing reads and writes are explicit in tests/picture_reads_pending.tsv.
+add_test(NAME picture_reads_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" picture_reads_guard)
 # The firing shake of the player's picture by calibre (src/gun_shake.h, src/gun_shake.cpp), the game's readers replaced.
 add_executable(gun_shake_test EXCLUDE_FROM_ALL tests/gun_shake_test.cpp)
 target_include_directories(gun_shake_test PRIVATE src common third_party/EDFModLoader)
