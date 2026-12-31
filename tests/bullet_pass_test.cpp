@@ -5,6 +5,7 @@
 #include "../src/jet_hooks.cpp"
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include "../src/config.h"
 #include "../src/plugin_log.h"
 #include "../src/plugin_body.h"
@@ -15,6 +16,7 @@
 
 namespace {
 int failures=0,lookups=0,sidecarAsks=0,stockCalls=0,passengersNow=0;
+int sessionReads=0;
 bool sidecarPasses=false,sessionOn=false;
 bool motionScenario=false,localPilot=true,npcPilot=true;
 unsigned char owner[0x2000]{},target[0x100]{},core[0xA00]{},collector[0x100]{};
@@ -40,7 +42,8 @@ BulletAddBodyFn BulletCollectorFastPath() noexcept { return nullptr; }   // test
 int FaultLog(const char*,const EXCEPTION_POINTERS*) noexcept { return EXCEPTION_EXECUTE_HANDLER; }
 ULONGLONG GameMs() noexcept { return 1000; }
 ULONGLONG GameFrame() noexcept { return 60; }
-bool InSession() noexcept { return sessionOn; }
+bool InSession() noexcept { ++sessionReads;return sessionOn; }
+void TakeShieldRules(ShieldRules& rules) noexcept { rules=ShieldRules{};rules.all=false; }
 bool ShieldLetsThrough(void*,std::uint32_t) noexcept { return false; }
 int SidecarPassengers() noexcept { return passengersNow; }
 bool SidecarBulletPass(const void* o,const void* t,const void*) noexcept { ++sidecarAsks;return sidecarPasses && o==owner && t==target; }
@@ -150,6 +153,45 @@ int main() {
     owner[edf::kHumanPlayer]=1;Put<const void*>(owner,kHumanVehicle,owner);
     addBody(collector,7);
     Check(stockCalls==8,"a local player's round at another vehicle keeps the stock collision");
+
+    Put<const void*>(owner,kHumanVehicle,target);
+    const int beforeOnline=sessionReads;
+    {
+        bulletcandidates::Scope sweep;
+        sessionOn=false;
+        addBody(collector,7);
+        Check(stockCalls==8 && sessionReads==beforeOnline+1,"online sweep still spares the ride after going offline");
+        const int beforeWorker=lookups;
+        bool correct=true;
+        std::thread worker([&] {
+            const auto hook=reinterpret_cast<AddBodyFn>(*slot);
+            for(int i=0;i<1000;++i) {
+                Put<const void*>(owner,kHumanVehicle,i%2 ? owner : target);
+                const int before=stockCalls;
+                hook(collector,7);
+                if(stockCalls!=before+i%2)correct=false;
+            }
+        });
+        worker.join();
+        Check(correct && stockCalls==508 && lookups==beforeWorker+1000,"worker spares only the 500 own-ride hits");
+        Check(sessionReads==beforeOnline+1,"worker never probes the session");
+    }
+    Put<const void*>(owner,kHumanVehicle,target);
+    const int beforeOffline=lookups;
+    addBody(collector,7);
+    Check(stockCalls==509 && lookups==beforeOffline && sessionReads==beforeOnline+2,"after the sweep offline is stock again");
+    {
+        bulletcandidates::Scope sweep;
+        sessionOn=true;
+        addBody(collector,7);
+        Check(stockCalls==510 && lookups==beforeOffline && sessionReads==beforeOnline+3,
+              "offline sweep keeps stock without lookup after going online");
+    }
+    addBody(collector,7);
+    Check(stockCalls==510 && lookups==beforeOffline+1 && sessionReads==beforeOnline+5,
+          "after the sweep both gates probe the live session and spare the ride");
+    Put<const void*>(owner,kHumanVehicle,owner);
+
     // No clock advancement. A command valid even a millisecond ago on
     // the former authority must never reach the next physics step.
     motionScenario=true;
