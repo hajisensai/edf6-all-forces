@@ -333,6 +333,30 @@ void Compare(unsigned pass,int missing=-1,bool empty=false) {
     }
 }
 
+void ObjectSnapshot() {
+    fixture.Init();
+    initial=fixture;
+    Reset();
+    t::View v;
+    v.Edge(true);
+    Rewrite(v);
+    const auto calls=trace;
+    fixture=initial;
+    // Publish a different leaf and transform during the vertex bind, before either matrix upload.
+    fixture.methods[Vertex]=reinterpret_cast<void*>(+[](void* ctx,unsigned first,unsigned count,void** buffers,
+                                                       unsigned* strides,unsigned* offsets) {
+        SetVertex(ctx,first,count,buffers,strides,offsets);
+        static Byte emptyLeaf[0x190]{};
+        Put(fixture.object,0xC8,emptyLeaf);
+        std::memset(fixture.object+0xD0,0,64);
+    });
+    Reset();
+    Rewrite(v);
+    CHECK(At<Byte*>(fixture.object,0xC8)!=fixture.leaf);
+    CHECK(trace==calls && Count(DrawIndexed)==3);
+    for(const auto& mat:fixture.materials)CHECK(!std::memcmp(mat.bytes[4],initial.object+0xD0,64));
+}
+
 void DifferentChunks() {
     fixture.Init();
     auto& mat=fixture.materials[0];
@@ -488,6 +512,7 @@ int main(int argc,char** argv) {
     Compare(1,1);
     Compare(0,6);
     Compare(3,-1,true);
+    ObjectSnapshot();
     DifferentChunks();
     ResourceIdentity();
     Repeat();

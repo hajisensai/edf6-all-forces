@@ -110,13 +110,17 @@ public:
         if(!enabled || !depth)return reinterpret_cast<DrawFn>(base+kDraw)(object,ctx,pass,camera);
         if(pass!=0 && pass!=1 && pass!=3)return;
 
+        // Streaming can replace the leaf and transform during a draw, so reuse the entry values for every chunk.
+        auto* const leaf=At<Byte*>(object,0xC8);
+        alignas(16) Byte world[64];
+        std::memcpy(world,object+0xD0,sizeof world);
+
         using Toggle=void(*)(Byte*,Byte*,unsigned);
         using Vertices=void(*)(Byte*,unsigned,Byte*);
         using Bind=void(*)(Byte*,Byte*);
         using Flush=void(*)(Byte*,ID3D11DeviceContext*);
         const auto toggle=reinterpret_cast<Toggle>(base+0x112D0F0);
         toggle(base+0x2139A90,ctx,1);
-        auto* leaf=At<Byte*>(object,0xC8);
         State(ctx,0x198,1,2);
         State(ctx,0x19C,1,2);
         State(ctx,0x1D4,3,4);
@@ -124,7 +128,7 @@ public:
         reinterpret_cast<Vertices>(base+0x113E840)(ctx,0,At<Byte*>(leaf,0x160));
         State(ctx,0x1F8,4,8);
         auto* d3d=At<ID3D11DeviceContext*>(ctx,8);
-        WorldMatrix(base,ctx,d3d,object+0xD0);
+        WorldMatrix(base,ctx,d3d,world);
 
         const unsigned offset=pass==1 ? 0x48 : 0x28;
         for(Index i=0;i<At<Index>(leaf,0x180);++i) {
@@ -148,7 +152,7 @@ public:
             Constant(mat,definition,n[1],chunk+0x38,8);
             Constant(mat,definition,n[2],chunk+0x40,8);
             Constant(mat,definition,n[3],base+0x1769780,8);
-            Constant(mat,definition,n[4],object+0xD0,64);
+            Constant(mat,definition,n[4],world,sizeof world);
             Resource(base,mat,n[5],chunk+0x50);
             Resource(base,mat,n[6],chunk+0x78);
             material::Apply(base,ctx,mat,technique,0);
