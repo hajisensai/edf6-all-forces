@@ -933,6 +933,68 @@ bool InstallBillboardPass0Dedup() noexcept {
     return edf::PatchVtableSlot(slot,image+kBillboardDrawFn,reinterpret_cast<void*>(&BillboardDrawSlot02Fast));
 }
 
+// Commander submits bit-28 nodes at 11E255C, drains batched nodes at 11E2572,
+// then 11E2589 -> Map +38 -> 170FED draws the two leaf renderers. The normal
+// group reset is later (11E3A6C -> Map +58 -> 1716A0), not between passes 0/1.
+void __fastcall CollectTreeCard(unsigned char* tree,void* context,unsigned pass,void* view) {
+    if(pass!=0 && !ReplacePrepass(pass))return;
+    const auto collect=edf::At<BillboardDrawFn>(edf::At<void*>(tree,0),0x30);
+    collect(tree,context,0,view);
+}
+using CollectLeavesFn=void(__fastcall*)(void*,unsigned,float,void*);
+void __fastcall CollectTreeLeaves(void* tree,unsigned lod,float fraction,unsigned pass) {
+    if(pass==0 || pass==3 || ReplacePrepass(pass))
+        reinterpret_cast<CollectLeavesFn>(image+0x178010)(tree,lod,fraction,nullptr);
+}
+void __fastcall ComputeTreeLeaves(unsigned char* group,void* context,void* camera,unsigned pass) {
+    if(pass==0 || pass==3 || ReplacePrepass(pass))
+        reinterpret_cast<BillboardCsFn>(image+0x16B370)(group,context,camera);
+}
+void __fastcall CollectGrass(unsigned char* block,void* context,unsigned pass,void* view) {
+    // The entire GrassBlock slot is pass-0-only. Keep its distance checks and
+    // 16778F submission (also used by terrain destruction) in the native body.
+    reinterpret_cast<BillboardDrawFn>(image+0x167620)(block,context,ReplacePrepass(pass) ? 0 : pass,view);
+}
+
+// Replace a complete condition + call at an existing Win64 call boundary.
+// The prefix only moves arguments into volatile registers. The original
+// function still owns its stack, unwind information, LOD tests and loop.
+bool PatchTreeCall(unsigned site,unsigned end,void* hook,std::initializer_list<unsigned char> args) noexcept {
+    const auto size=end-site;
+    if(size>edf::kMostRedirectBytes || size<args.size()+5)return false;
+    unsigned char stock[edf::kMostRedirectBytes],code[edf::kMostRedirectBytes];
+    std::memcpy(stock,image+site,size);
+    std::copy(args.begin(),args.end(),code);
+    auto* const thunk=edf::AllocateNearThunk(image+site,hook);
+    if(!thunk)return false;
+    if(edf::BuildRedirect(image+site+args.size(),size-args.size(),thunk,edf::Branch::kCall,code+args.size()) &&
+       edf::PatchCode(image+site,stock,code,size))return true;
+    VirtualFree(thunk,0,MEM_RELEASE);
+    return false;
+}
+const char* InstallTreePasses() noexcept {
+    if(!NativeCodeMatches(0x17A020,0x17A155,0xE4C7AA60D0438940ull))return "tree collection";
+    if(!NativeCodeMatches(0x17A170,0x17A605,0xE1046E6129582EC7ull))return "skinned tree collection";
+    if(!NativeCodeMatches(0x16CB10,0x16CCF5,0x9B734236849E9A1Full) ||
+       !edf::Readable(image+0x178FB88,sizeof(void*)) || edf::At<void*>(image,0x178FB88)!=image+0x16CB10)
+        return "leaf draw";
+    if(!NativeCodeMatches(0x167620,0x1677DF,0xF11FB475189CA1B6ull))return "grass collection";
+    auto* const card=reinterpret_cast<void*>(&CollectTreeCard);
+    if(!PatchTreeCall(0x17A0E1,0x17A0EC,card,{}))return "17A0E1";
+    if(!PatchTreeCall(0x17A249,0x17A257,card,{0x49,0x8B,0xCE}))return "17A249"; // tree from r14
+    // Keep edx (LOD) and xmm2 (fraction), supply the pass from edi in r9d.
+    if(!PatchTreeCall(0x17A112,0x17A123,reinterpret_cast<void*>(&CollectTreeLeaves),
+                      {0x44,0x8B,0xCF}))return "17A112";
+    // Inside the original 0xA8 loop, after +38 and before +A0. The four
+    // arguments are group (rbx-16), context (rsi), camera (r14), pass (ebp).
+    if(!PatchTreeCall(0x16CC1B,0x16CC33,reinterpret_cast<void*>(&ComputeTreeLeaves),
+                      {0x48,0x8D,0x4B,0xF0,0x48,0x8B,0xD6,0x4D,0x8B,0xC6,0x44,0x8B,0xCD}))return "16CC1B";
+    auto** const grass=reinterpret_cast<void**>(image+0x178CED0);
+    if(!edf::Readable(grass,sizeof(void*)) ||
+       !edf::PatchVtableSlot(grass,image+0x167620,reinterpret_cast<void*>(&CollectGrass)))return "grass block slot";
+    return nullptr;
+}
+
 bool InstallSceneCall(unsigned site,unsigned stock,void* hook) noexcept {
     bool changed=false;
     return edf::Readable(image+site,5) && image[site]==0xE8 &&
@@ -941,6 +1003,7 @@ bool InstallSceneCall(unsigned site,unsigned stock,void* hook) noexcept {
 
 const char* InstallSceneViews() noexcept {
     if(!scenedraw::ViewsInstalled())return "ProcessView/WorldCommand";
+    if(const char* failure=InstallTreePasses())return failure;
     if(!NativeCodeMatches(0x11B41F0,0x11B43CC,0xDBD1115950D74CD6ull) ||
        !NativeCodeMatches(0x11B51F0,0x11B5409,0xCBC0BD0EC566A7B3ull))return "view command layout";
     if(!InstallSceneCall(0x1198656,0x11B6AA0,reinterpret_cast<void*>(&RecordMainView)))return "record view";
@@ -962,7 +1025,7 @@ unsigned InstallSceneOcclusion() noexcept {
                               !billboard ? "billboard draw" : InstallSceneViews();
     if(failure)Log("SceneOcclusion disabled: %s",failure);
     else sceneReady.store(true,std::memory_order_release);
-    return query+cameras+billboard;
+    return query+cameras+billboard+(failure==nullptr);
 }
 
 // ---- Shared stock hknpWorld reader + body property map inline reader (0xDAC200, 0xDAC070, 0xDAB360, 0xE3E770) ----
