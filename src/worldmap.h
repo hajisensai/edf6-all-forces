@@ -8,6 +8,7 @@
 // place's panel (right, over the window skins' empty frame), choosing by left / right, pins and panel lines
 // (docs/plans/plan-2026-11-10-worldmap.md §5). Further overlays can draw and read input through the two hooks below.
 #include "ui_gpu.h"
+#include "ui_fit.h"
 #include <cstddef>
 #include "worldmap_logic.h"
 #include "ui_skin_logic.h"
@@ -20,8 +21,48 @@ bool InstallWorldMap() noexcept;
 
 namespace worldmapui {
 
-// One frame of the map as drawn: the view (worldmap_logic.h), the design screen (1920 x 1080, `px` the viewport's real
-// width), the viewport in render target pixels, the pointer in design units (pointerShown: the game in front and
+// The same fitted page for both draw passes, tile detail, mouse picking and the IME.
+// The client can differ from the render target, and the viewport can start inside it.
+struct Page {
+    uigpu::Viewport viewport{};
+    float targetW=0.f,targetH=0.f;
+
+    constexpr uifit::Map Mapping() const noexcept { return uifit::Fit(viewport.w,viewport.h); }
+    constexpr worldmap::Screen Screen() const noexcept {
+        return {uifit::kW,uifit::kH,uifit::kW*Mapping().sx};
+    }
+    bool Valid(float cw,float ch) const noexcept {
+        return cw>0.f && ch>0.f && targetW>0.f && targetH>0.f && viewport.w>0.f && viewport.h>0.f;
+    }
+    worldmap::Pixel FromClient(float x,float y,float cw,float ch) const noexcept {
+        if(!Valid(cw,ch) || x<0.f || y<0.f || x>=cw || y>=ch)return {-1.f,-1.f};
+        const auto m=Mapping();
+        return {(x*targetW/cw-viewport.x-m.ox)/m.sx,(y*targetH/ch-viewport.y-m.oy)/m.sy};
+    }
+    worldmap::Pixel ToClient(worldmap::Pixel p,float cw,float ch) const noexcept {
+        if(!Valid(cw,ch))return {};
+        const auto m=Mapping();
+        return {(viewport.x+m.ox+p.x*m.sx)*cw/targetW,(viewport.y+m.oy+p.y*m.sy)*ch/targetH};
+    }
+};
+
+// Cover the stock screen even in the margins. Tiles often extend beyond the
+// requested view, so don't let partial tiles or markers escape the fitted page.
+inline uigpu::Renderer::Begun BeginPage(uigpu::Renderer& renderer,ID3D11DeviceContext* dc,
+                                        const uigpu::Viewport& viewport,std::uint32_t base) noexcept {
+    renderer.SetFit(true);
+    const auto begun=renderer.Begin(dc,viewport);
+    if(begun==uigpu::Renderer::Begun::ok) {
+        const auto m=uifit::Fit(viewport.w,viewport.h);
+        const float dx=m.ox/m.sx+1.f,dy=m.oy/m.sy+1.f;
+        renderer.Rect(-dx,-dy,uifit::kW+dx,uifit::kH+dy,base);
+        renderer.Clip(0.f,0.f,uifit::kW,uifit::kH);
+    }
+    return begun;
+}
+
+// One frame of the map as drawn: the view (worldmap_logic.h), the design screen (1920 x 1080, `px` the fitted
+// width), the full viewport in render target pixels, the pointer in design units (pointerShown: the game in front and
 // the pointer over the screen), the select object (its fields: docs/re/worldmap-select-re.md §3).
 struct Frame {
     worldmap::View view;
