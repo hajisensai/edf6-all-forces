@@ -14401,20 +14401,31 @@
    ],
    "scripts": []
   },
-  "vm_trees": {
+  "vm_slot": {
    "labels": [
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/vm_trees_test.py"
+    "tests/vm_slot_test.py",
+    "tools/remote_check.py"
    ]
   },
   "voxel_bake": {

@@ -14,10 +14,9 @@ What it does, in order:
      or for --write-labels the configure / test_domains.py --write / configure here. The lease is renewed every
      4 minutes and given back at the end (`release`), also on Ctrl+C; the host turns the VM off when no lease is left
      and reaps a lease not renewed for 15 minutes (a killed run).
-  3. Pushes the snapshot and origin/main. pylib/vm_trees.py prepares a registered checkout under auto/
-     (keeping build/ for incremental builds), collecting old clean trees only when alone. Runs check.py there with
-     the configured environment (the game folders). Its output streams here; its exit code is this one's.
-  4. Copies the remote build/check-*.log into build/remote/ here.
+  3. Pushes the snapshot and origin/main. Holds one of four reusable worktrees for the whole job.
+     Runs check.py there with the configured environment (the game folders). Its output streams here.
+  4. Copies build/check-*.log to build/remote/<snapshot>-<time>/. Missing logs turn success into exit 6.
 
 --write-labels runs, in step 3, the configure check.py runs (build.cmd with EDF6_CONFIGURE_ONLY=1 and the game's -D),
 tools/test_domains.py --write and the configure again, and copies tests/test_labels.json and cmake/test_labels.cmake
@@ -41,28 +40,36 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
-from build_vm import CONFIG, ROOT, SSH_OPTS, _git, leased, prepare, ssh
+from build_vm import CONFIG, ROOT, _git, hidden_files, leased, nested_repos, slot
 
 LABELS = ('tests/test_labels.json', 'cmake/test_labels.cmake')
+CHECK = 'python tools/check.py'
+WRITE_LABELS = 'python tools/test_domains.py --write'
 
 
 def snapshot() -> str:
     """One commit of the working tree as it is (tracked edits, untracked files not ignored); HEAD when clean."""
-    index = _git('rev-parse', '--git-path', 'index')
-    tmp = _git('rev-parse', '--git-path', 'remote-check.index')
-    index, tmp = (p if os.path.isabs(p) else os.path.join(ROOT, p) for p in (index, tmp))
-    if os.path.exists(index):
-        shutil.copyfile(index, tmp)
-    env = dict(os.environ, GIT_INDEX_FILE=tmp)
-    try:
+    hidden = hidden_files()
+    if hidden:
+        print('无法快照，存在隐藏标志的文件：', *hidden, sep='\n', file=sys.stderr)
+        raise SystemExit(2)
+    index = _git('rev-parse', '--path-format=absolute', '--git-path', 'index')
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(index)) as directory:
+        tmp = os.path.join(directory, 'index')
+        if os.path.exists(index):
+            shutil.copyfile(index, tmp)
+        env = dict(os.environ, GIT_INDEX_FILE=tmp)
         _git('add', '-A', env=env)
         tree = _git('write-tree', env=env)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    nested = nested_repos(tree)
+    if nested:
+        print('无法快照，存在嵌套仓库：', *nested, sep='\n', file=sys.stderr)
+        raise SystemExit(2)
     head = _git('rev-parse', 'HEAD')
     if tree == _git('rev-parse', 'HEAD^{tree}'):
         return head
@@ -71,14 +78,16 @@ def snapshot() -> str:
 
 def run_here(labels: bool, argv: list[str]) -> int:
     """The job on this machine: what the build machine would have run, with this machine's game folders."""
+    def local(command):
+        return [sys.executable, *shlex.split(command)[1:]]
+
     if not labels:
-        return subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'check.py'), *argv], cwd=ROOT).returncode
+        return subprocess.run([*local(CHECK), *argv], cwd=ROOT).returncode
     configure = ['cmd', '/d', '/c', os.path.join(ROOT, 'build.cmd')]
     env = dict(os.environ, EDF6_CONFIGURE_ONLY='1')
     os.makedirs(os.path.join(ROOT, 'build'), exist_ok=True)
     with open(os.path.join(ROOT, 'build', 'labels-configure.log'), 'w', encoding='utf-8') as log:
-        steps = ((configure, log), ([sys.executable, os.path.join(ROOT, 'tools', 'test_domains.py'), '--write'], None),
-                 (configure, log))
+        steps = ((configure, log), (local(WRITE_LABELS), None), (configure, log))
         for cmd, out in steps:
             rc = subprocess.run(cmd, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT if out else None).returncode
             if rc:
@@ -93,14 +102,46 @@ def check_args(argv: list[str]) -> list[str]:
     while i < len(argv):
         a = argv[i]
         if a == '--base' and i + 1 < len(argv):
-            out += ['--base', _git('rev-parse', '--verify', argv[i + 1] + '^{commit}')]
-            i += 2
-            continue
+            i += 1
+            a = '--base=' + argv[i]
         if a.startswith('--base='):
-            a = '--base=' + _git('rev-parse', '--verify', a.split('=', 1)[1] + '^{commit}')
-        out.append(a)
+            out += ['--base', _git('rev-parse', '--verify', a.split('=', 1)[1] + '^{commit}')]
+        else:
+            out.append(a)
         i += 1
     return out
+
+
+def write_labels(current, env):
+    configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
+                 '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
+    command = f'mkdir -p build && {configure} && {WRITE_LABELS} && {configure}'
+    try:
+        rc = current.run(command, env).returncode
+        if not rc:
+            for rel in LABELS:
+                current.fetch([rel], os.path.dirname(os.path.join(ROOT, rel)))
+    finally:
+        current.run(f'git checkout -- {shlex.join(LABELS)}', env, check=True)
+    print(f'remote_check: --write-labels exited {rc}', flush=True)
+    return rc
+
+
+def check(current, env, args, snap):
+    rc = current.run(f'{CHECK} {shlex.join(args)}', env).returncode
+    local = os.path.join(ROOT, 'build', 'remote', f'{snap[:10]}-{time.strftime("%H%M%S")}')
+    try:
+        listing = current.run('ls -1 build/check-*.log', env, capture_output=True, text=True)
+        logs = listing.stdout.splitlines()
+        if listing.returncode or not logs:
+            raise RuntimeError(listing.stderr or '未找到日志')
+        os.makedirs(local, exist_ok=True)
+        current.fetch(logs, local)
+    except (OSError, RuntimeError, SystemExit) as exc:
+        print(f'remote_check: 日志没取回 ({exc})，check.py 退出码 {rc}', file=sys.stderr)
+        return rc or 6
+    print(f'remote_check: check.py exited {rc}; logs in {local}', flush=True)
+    return rc
 
 
 def main(argv: list[str]) -> int:
@@ -115,37 +156,15 @@ def main(argv: list[str]) -> int:
     if labels and args:
         print('remote_check: --write-labels takes no other option', file=sys.stderr)
         return 2
-    vm = cfg['ssh']
-    q = shlex.quote
-    with leased(cfg, name) as leases:
-        if leases is None:
+    with leased(cfg, name) as acquired:
+        if acquired is None:
             print('remote_check: the build machine is not free; running on this machine', flush=True)
-            return run_here(labels, [a for a in argv if a != '--write-labels'])
+            return run_here(labels, args)
         snap = snapshot()
         print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
-        wt = prepare(cfg, name, snap, leases, include_main=True)
-        env = ' '.join(f'{k}={q(v)}' for k, v in cfg.get('env', {}).items())
-        if labels:
-            configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
-                         '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll" > build/labels-configure.log 2>&1')
-            run = (f'cd {q(wt)} && export {env} PYTHONIOENCODING=utf-8 && mkdir -p build && {configure} && '
-                   f'python tools/test_domains.py --write && {configure}')
-            try:
-                rc = ssh(vm, run).returncode
-                for rel in LABELS:
-                    rc = rc or subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/{rel}',
-                                               os.path.join(ROOT, *rel.split('/'))]).returncode
-            finally:
-                ssh(vm, f'git -C {q(wt)} checkout -- {shlex.join(LABELS)}', check=True)
-            print(f'remote_check: --write-labels exited {rc}', flush=True)
-            return rc
-        run = f'cd {q(wt)} && {env} PYTHONIOENCODING=utf-8 python tools/check.py {" ".join(q(a) for a in args)}'
-        rc = ssh(vm, run).returncode
-        local = os.path.join(ROOT, 'build', 'remote')
-        os.makedirs(local, exist_ok=True)
-        subprocess.run(['scp', '-q', *SSH_OPTS, f'{vm}:{wt}/build/check-*.log', local])
-        print(f'remote_check: check.py exited {rc}; logs in {local}', flush=True)
-        return rc
+        env = dict(cfg.get('env', {}), PYTHONIOENCODING='utf-8')
+        with slot(cfg, name, snap, include_main=True) as current:
+            return write_labels(current, env) if labels else check(current, env, args, snap)
 
 
 if __name__ == '__main__':

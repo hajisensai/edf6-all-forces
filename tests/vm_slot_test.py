@@ -1,0 +1,359 @@
+"""Exercise VM checkout ownership with local Git and real processes, without a VM."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import build_vm
+import remote_check as rc
+import vm_slot as vm
+
+PYTHON = [sys.executable, '-B', '-X', 'utf8']
+LIB = Path(vm.__file__).parent
+
+
+def git(path, *args):
+    return subprocess.run(['git', '-C', path, *args], capture_output=True, check=True,
+                          encoding='utf-8').stdout.strip()
+
+
+def junction(path, target):
+    if os.name == 'nt':
+        subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', path, target], capture_output=True, check=True)
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+class Slots(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, GIT_AUTHOR_NAME='fixture', GIT_AUTHOR_EMAIL='t@example.org',
+                                       GIT_COMMITTER_NAME='fixture', GIT_COMMITTER_EMAIL='t@example.org',
+                                       GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull))
+        cls.seed = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        git(cls.seed, 'init', '-q')
+        (cls.seed / 'pylib').mkdir()
+        for file in ('vm_slot.py', 'checklock.py', 'heartbeat.py', 'procpriority.py'):
+            shutil.copyfile(LIB / file, cls.seed / 'pylib' / file)
+        (cls.seed / '.gitignore').write_text('build/\n__pycache__/\nreserved\n')
+        (cls.seed / 'a').write_text('one')
+        git(cls.seed, 'add', '-A')
+        git(cls.seed, 'commit', '-qm', 'first')
+        cls.first = git(cls.seed, 'rev-parse', 'HEAD')
+        (cls.seed / 'a').write_text('two')
+        (cls.seed / '.gitignore').write_text('build/\n__pycache__/\n')
+        (cls.seed / 'reserved').write_text('tracked')
+        git(cls.seed, 'add', 'reserved')
+        git(cls.seed, 'commit', '-qam', 'second')
+        cls.snap = git(cls.seed, 'rev-parse', 'HEAD')
+
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.base = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.repo, self.root = self.base / 'test.git', self.base / 'slots'
+        git(self.base, 'clone', '-q', '--bare', '--no-hardlinks', self.seed, self.repo)
+
+    def start(self, args):
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                encoding='utf-8')
+        self.stack.callback(proc.communicate, timeout=30)
+        return proc
+
+    def request(self, name='job', snap=None):
+        return self.start([*PYTHON, vm.__file__, 'hold', name, snap or self.snap, self.repo, 'false'])
+
+    def hold(self, *args):
+        proc = self.request(*args)
+        line = proc.stdout.readline()
+        if not line:
+            self.fail(proc.communicate()[1])
+        info = json.loads(line)
+        return proc, Path(info['path']), info['token']
+
+    def release(self, proc):
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual((proc.returncode, out), (0, ''), err)
+        return err
+
+    def command(self, path, token, command):
+        return self.start([*PYTHON, path / 'pylib/vm_slot.py', 'run', path, token, '--', command])
+
+    def test_reuse(self):
+        proc, path, token = self.hold('job', self.first)
+        self.assertEqual(path, self.root / 's1')
+        self.assertEqual((self.root / 'README.txt').read_text('utf-8'), vm.README)
+        self.assertEqual(git(path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD')
+        self.assertRegex(token, '^[a-f0-9]{32}$')
+        (path / 'build').mkdir()
+        marker = path / 'build/cache'
+        marker.write_text('cached')
+        self.release(proc)
+        proc, again, new = self.hold()
+        self.assertEqual(again, path)
+        self.assertNotEqual(new, token)
+        self.assertEqual((path / 'a').read_text(), 'two')
+        self.assertEqual(marker.read_text(), 'cached')
+        self.release(proc)
+
+    def test_capacity(self):
+        leases = [self.hold() for _ in range(4)]
+        self.assertEqual({path.name for _, path, _ in leases}, {'s1', 's2', 's3', 's4'})
+        fifth = self.request()
+        self.assertEqual(fifth.communicate(timeout=30)[0], '')
+        self.assertEqual(fifth.returncode, 3)
+        for i, (proc, path, _) in enumerate(leases):
+            self.release(proc)
+            data = vm.metadata(path)
+            data['used'] = [4, 3, 1, 2][i]
+            path.with_suffix('.json').write_text(json.dumps(data))
+        self.assertEqual(self.hold('other')[1], leases[2][1])
+
+    def test_ignored_collision(self):
+        proc, path, _ = self.hold('job', self.first)
+        (path / 'reserved').write_text('keep')
+        self.release(proc)
+        proc, alternate, _ = self.hold()
+        self.assertNotEqual(alternate, path)
+        self.assertEqual((path / 'reserved').read_text(), 'keep')
+        self.assertEqual((alternate / 'reserved').read_text(), 'tracked')
+        self.release(proc)
+
+    def test_orphan_run(self):
+        proc, path, token = self.hold()
+        running = self.command(path, token, 'echo ready; read -r finish; exit 17')
+        self.assertEqual(running.stdout.readline(), 'ready\n')
+        proc.kill()
+        proc.wait(timeout=30)
+        other, alternate, _ = self.hold()
+        self.assertNotEqual(alternate, path)
+        running.communicate('done\n', timeout=30)
+        self.assertEqual(running.returncode, 17)
+        self.assertEqual(self.hold()[1], path)
+        self.release(other)
+
+    def test_local_shell(self):
+        # Exercise both SSH command strings with the actual shell and snapshot. No transport or push.
+        popen = subprocess.Popen
+        cfg = dict(ssh='fixture', repo=self.repo.as_posix())
+
+        def local(args, **kw):
+            if args[0] == 'ssh':
+                self.assertEqual(args[-2], 'fixture')
+                args = ['bash', '-c', args[-1]]
+            return popen(args, **kw)
+
+        with patch.object(build_vm, '_git') as push, patch.object(subprocess, 'Popen', local):
+            with build_vm.slot(cfg, "two'jobs", self.snap, include_main=True) as current:
+                result = current.run('printf "%s" "$TEST_ARG"; git rev-parse HEAD',
+                                     {'TEST_ARG': "quoted ' $x "}, capture_output=True, encoding='utf-8')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "quoted ' $x " + self.snap)
+            self.assertEqual(current.process.returncode, 0)
+            push.assert_called_once_with('push', '-q', f'fixture:{self.repo.as_posix()}',
+                                         f"+{self.snap}:refs/heads/rc/two'jobs",
+                                         '+refs/remotes/origin/main:refs/remotes/origin/main')
+
+    def test_unusable(self):
+        self.root.mkdir()
+        for i in range(1, 5):
+            (self.root / f's{i}').mkdir()
+        proc = self.request()
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual((proc.returncode, out), (4, ''), err)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object')
+    def test_job(self):
+        _, path, token = self.hold()
+        running = self.command(path, token, 'echo ready; read -r finish; echo survived')
+        self.assertEqual(running.stdout.readline(), 'ready\n')
+        running.kill()
+        running.wait(timeout=30)
+        # Keep stdin open. Only the death of the command closes its end of stdout.
+        writer = os.dup(running.stdin.fileno())
+        try:
+            self.assertEqual(running.communicate(timeout=30)[0], '')
+        finally:
+            os.close(writer)
+
+    def test_identity(self):
+        proc, path, token = self.hold()
+
+        def rejected(value):
+            run = self.command(path, value, 'echo unsafe > ran')
+            _, err = run.communicate(timeout=30)
+            self.assertEqual(run.returncode, 5, err)
+            self.assertFalse((path / 'ran').exists())
+
+        rejected('wrong')
+        git(path, 'checkout', '-q', '--detach', self.first)
+        rejected(token)
+        self.release(proc)
+
+    def test_stash(self):
+        proc, path, _ = self.hold()
+        self.release(proc)
+        (path / 'a').write_text('changed')
+        (path / 'extra').write_text('extra')
+        proc, again, _ = self.hold()
+        self.assertEqual(again, path)
+        self.assertIn(git(path, 'rev-parse', 'refs/stash'), self.release(proc))
+        self.assertEqual(git(path, 'show', 'stash:a'), 'changed')
+        self.assertEqual(git(path, 'show', 'stash^3:extra'), 'extra')
+        self.assertEqual(git(path, 'status', '--porcelain'), '')
+
+    def test_foreign(self):
+        self.root.mkdir()
+        plain, foreign, link = [self.root / f's{i}' for i in range(1, 4)]
+        plain.mkdir()
+        git(self.seed, 'clone', '-q', '--bare', '--no-hardlinks', '.', self.base / 'other.git')
+        git(self.base / 'other.git', 'worktree', 'add', '--detach', foreign, self.first)
+        target = self.base / 'target'
+        git(self.repo, 'worktree', 'add', '--detach', target, self.first)
+        junction(link, target)
+        for path in (plain, foreign, target):
+            (path / 'a').write_text('keep')
+        proc, selected, _ = self.hold()
+        self.assertEqual(selected.name, 's4')
+        err = self.release(proc)
+        for path in (plain, foreign, link):
+            self.assertIn(path.name, err)
+            self.assertEqual((path / 'a').read_text(), 'keep')
+        self.assertTrue(link.samefile(target))
+        self.assertFalse((plain / '.git').exists())
+        self.assertEqual(git(foreign, 'rev-parse', 'HEAD'), self.first)
+
+    def test_git_junction(self):
+        self.root.mkdir()
+        path, target = self.root / 's1', self.base / 'target'
+        path.mkdir()
+        git(self.repo, 'worktree', 'add', '--detach', target, self.first)
+        junction(path / '.git', Path(git(target, 'rev-parse', '--absolute-git-dir')))
+        proc, selected, _ = self.hold()
+        self.assertEqual(selected.name, 's2')
+        self.assertIn('重解析点', self.release(proc))
+        self.assertEqual(git(target, 'rev-parse', 'HEAD'), self.first)
+
+    def test_space(self):
+        with patch.object(vm.shutil, 'disk_usage', return_value=Mock(free=15 * 1024**3 - 1)), \
+                contextlib.redirect_stderr(io.StringIO()) as err, patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO())):
+            self.assertEqual(vm.hold('job', self.snap, self.repo, 'false'), 4)
+        self.assertIn('GiB', err.getvalue())
+        self.assertFalse(self.root.exists())
+
+    def test_eof(self):
+        proc, path, _ = self.hold()
+        with path.with_suffix('.session').open('a+b') as lock:
+            self.assertFalse(vm.lock(lock.fileno()))
+            self.release(proc)
+            self.assertTrue(vm.lock(lock.fileno()))
+
+    def test_wait_limit(self):
+        with (self.base / 'busy').open('a+b') as owner, (self.base / 'busy').open('a+b') as waiter:
+            self.assertTrue(vm.lock(owner.fileno()))
+            with patch.object(vm.time, 'monotonic', side_effect=[0, 60]), patch.object(vm.time, 'sleep') as sleep:
+                self.assertFalse(vm.wait_lock(waiter.fileno()))
+                sleep.assert_not_called()
+
+    def test_snapshot(self):
+        local = self.base / 'local'
+        git(self.base, 'clone', '-q', '--no-hardlinks', self.seed, local)
+        with patch.object(build_vm, 'ROOT', str(local)), patch.object(rc, 'ROOT', str(local)):
+            self.assertEqual(rc.snapshot(), self.snap)
+
+            def refused(file):
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+                    rc.snapshot()
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn(file, err.getvalue().splitlines())
+
+            for flag in ('assume-unchanged', 'skip-worktree'):
+                git(local, 'update-index', '--' + flag, 'a')
+                refused('a')
+                git(local, 'update-index', '--no-' + flag, 'a')
+            git(local, 'clone', '-q', '--no-hardlinks', self.seed, 'nested')
+            refused('nested')
+            self.assertEqual(git(local, 'write-tree'), git(local, 'rev-parse', 'HEAD^{tree}'))
+
+    def test_base(self):
+        config = self.base / 'config.json'
+        config.write_text('{}')
+        with patch.object(build_vm, 'ROOT', str(self.seed)), patch.object(rc, 'CONFIG', config), \
+                patch.object(rc, 'leased', return_value=contextlib.nullcontext(None)), \
+                patch.object(rc, 'run_here', return_value=0) as local:
+            expected = ['--base', self.first]
+            self.assertEqual(rc.check_args(['--base', 'HEAD~1']), expected)
+            self.assertEqual(rc.check_args(['--base=HEAD~1']), expected)
+            self.assertEqual(rc.main(['--base=HEAD~1']), 0)
+            local.assert_called_once_with(False, expected)
+
+    def test_logs(self):
+        current = Mock()
+        with patch.object(rc, 'ROOT', str(self.base)):
+            for code in (0, 9):
+                current.run.side_effect = [Mock(returncode=code), Mock(returncode=0, stdout='build/check-test.log\n')]
+                current.fetch.side_effect = SystemExit(1)
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(rc.check(current, {}, [], self.snap), code or 6)
+                self.assertIn('日志没取回', err.getvalue())
+                self.assertIn(str(code), err.getvalue())
+                self.assertEqual(current.fetch.call_args.args[0], ['build/check-test.log'])
+                self.assertRegex(Path(current.fetch.call_args.args[1]).name, self.snap[:10] + r'-\d{6}$')
+            current.fetch.reset_mock()
+            current.run.side_effect = [Mock(returncode=0), Mock(returncode=2, stdout='', stderr='missing')]
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(rc.check(current, {}, [], self.snap), 6)
+            current.fetch.assert_not_called()
+            self.assertIn('日志没取回', err.getvalue())
+
+
+class Contract(unittest.TestCase):
+    def test_hold_exit(self):
+        proc = Mock(stdin=io.StringIO(), stdout=io.StringIO())
+        proc.wait.return_value = 3
+        with patch.object(build_vm, '_git'), patch.object(build_vm, 'ssh'), \
+                patch.object(subprocess, 'run', return_value=Mock(returncode=1, stdout='')), \
+                patch.object(subprocess, 'Popen', return_value=proc) as start, self.assertRaises(SystemExit) as cm:
+            with build_vm.slot(dict(ssh='fixture', repo='repo'), 'job', 'snap'):
+                self.fail('unexpected slot')
+        self.assertEqual(cm.exception.code, 3)
+        self.assertTrue(start.call_args.args[0][-1].endswith('hold job snap repo false'))
+        self.assertTrue(proc.stdin.closed)
+
+    def test_source(self):
+        for module in (vm, build_vm):
+            source = Path(module.__file__).read_text('utf-8')
+            self.assertNotRegex(source, r'rmtree|rmdir|unlink|worktree[\s,\x22\x27]+remove|prune|reset|clean |--force|-f ')
+            self.assertNotRegex(source, r'''['"](?:clean|-f)['"]''')
+
+    def test_disconnect(self):
+        for op, args in [('run', ('true', {})), ('fetch', (['log'], '.')), ('send', (['log'], 'build'))]:
+            proc = Mock()
+            proc.poll.side_effect = [None, 255]
+            current = build_vm.Slot('fixture', proc, 's1', 'token')
+            with patch.object(subprocess, 'run', return_value=Mock(returncode=0)), \
+                    self.assertRaisesRegex(SystemExit, '构建机槽位连接已断，本次结果作废'):
+                getattr(current, op)(*args)
+
+    def test_label_restore(self):
+        current = Mock()
+        current.run.return_value.returncode = 0
+        current.fetch.side_effect = SystemExit(1)
+        with self.assertRaises(SystemExit):
+            rc.write_labels(current, {})
+        current.run.assert_called_with('git checkout -- tests/test_labels.json cmake/test_labels.cmake', {}, check=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

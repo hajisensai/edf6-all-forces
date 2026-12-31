@@ -1460,18 +1460,28 @@ def combat_batch() -> None:
     def ssh(host, command, **kw):
         commands.append(command)
         output = ''
-        if 'rev-parse --verify HEAD' in command:
-            output = '1234\n'
+        if host == 'fixture' and not command.startswith('test -d'):
+            assert 'vm_slot.py run C:/slots/s1 token -- ' in command
         if 'sha256sum ' in command:
             output = ''.join(f'{v}  build/{k}\n' for k,v in hashes.items()).encode()
         if 'ls -1 ' in command:
             output = 'combat.json\nsummary.md\nbudget170.json\n'
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
-    def scp(args, **kw):
+    def hold(args, **kw):
+        from unittest.mock import Mock
+        assert args[0] == 'ssh' and '1234:pylib/vm_slot.py' in args[-1]
+        proc = Mock(stdin=io.StringIO(), stdout=io.StringIO('{"path":"C:/slots/s1","token":"token"}\n'))
+        proc.poll.return_value = None
+        return proc
+
+    def transfer(args, **kw):
+        if args[0] == 'git':
+            assert args[-2:] == ['--get', 'core.autocrlf']
+            return subprocess.CompletedProcess(args, 0, stdout='false')
         assert args[0] == 'scp'
         target = args[-1]
-        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1]]
+        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1] if arg != '-r']
         if str(target).startswith('fixture:'):
             transfers.append(names)
         elif 'combat.json' in names:
@@ -1490,11 +1500,12 @@ def combat_batch() -> None:
         build = root/'build'
         (build/'combat-range-abc').mkdir(parents=True)
         dll = build/remote.BINARIES[0]
-        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', worktrees='wt', repo='repo',
+        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', repo='repo',
                                                lease_cmd='lease', env={'EDF6_DIR':'game'}))
         with (patch.object(cb,'ROOT',root), patch.object(remote,'ROOT',root),
               patch.object(remote.rc,'ssh',ssh), patch.object(remote.rc,'_git',git),
-              patch.object(remote.subprocess,'run',scp), patch.object(perfrun,'DEFAULT_DLL',str(dll)),
+              patch.object(remote.subprocess,'run',transfer), patch.object(remote.subprocess,'Popen',hold),
+              patch.object(perfrun,'DEFAULT_DLL',str(dll)),
               patch.object(gamedir,'find_or_dev',return_value=str(root)), patch.object(cb,'collect',capture),
               patch.object(drive,'test_mount',return_value=contextlib.nullcontext()),
               patch.object(gamelease,'lease',return_value=contextlib.nullcontext()),
