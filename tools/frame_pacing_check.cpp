@@ -268,6 +268,26 @@ int main() {
     Expect(policy.Submit(~0u),"foreign or nested command outside scope");
     policy={};
     Expect(policy.Submit(4),"first draw of a fresh view submits");
+    const auto checkInterval=[](bool latent,unsigned every,unsigned expected) {
+        WorldFlushPolicy view{0,latent,every};
+        Expect(!view.Submit(0),"command 0 batches",latent,every);
+        Expect(!view.Submit(1),"command 1 batches",latent,every);
+        Expect(view.Submit(2),"command 2 submits",latent,every);
+        Expect(view.Submit(5)==!latent,"only synchronous queries submit",latent,every);
+        unsigned submitted=0;
+        for(unsigned i=0;i<100;++i) {
+            const bool flush=view.Submit(4);
+            if(i==0)Expect(flush,"first draw submits at every interval",latent,every);
+            if(flush)++submitted;
+        }
+        Expect(submitted==expected,"submissions per 100 draw batches",latent,every);
+    };
+    checkInterval(true,8,13);
+    checkInterval(true,32,4);
+    checkInterval(true,0,1);
+    checkInterval(false,8,13);
+    checkInterval(false,32,13);
+    checkInterval(false,0,13);
     if(failures){std::printf("frame pacing: %d of %d checks failed\n",failures,checks);return 1;}
     std::printf("frame pacing: %d checks ok\n",checks);
     return 0;

@@ -107,8 +107,14 @@ constexpr std::uint64_t SleepCounts(std::uint64_t remaining,std::uint64_t freque
 struct WorldFlushPolicy {
     unsigned batches=0;
     bool latent=false;
+    unsigned every=8;   // draw batches between two submissions; 0: the view's first alone
     bool Submit(unsigned command) noexcept {
-        if(command==4)return (batches++ & 7u)==0; // first and every eighth draw batch in this view
+        if(command==4) {
+            const auto n=batches++;
+            // Same-frame queries are waited on inside the view: they keep the short interval.
+            const auto step=latent ? every : 8u;
+            return step ? n%step==0 : n==0;
+        }
         if(command==5 && latent)return false;
         return command!=0 && command!=1;
     }
