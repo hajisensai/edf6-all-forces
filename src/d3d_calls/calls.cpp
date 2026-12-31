@@ -12,7 +12,6 @@
 #include "thunks.h"
 
 namespace crew::d3dcalls {
-__declspec(thread) ThreadState tls{};
 void* const* original[kIfaces]{};
 Mode mode=Mode::off;
 std::uintptr_t wrapperStart{},wrapperLength{};

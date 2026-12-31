@@ -21,7 +21,8 @@ struct ThreadState {
     std::uint32_t random,remaining;
     bool claimed;
 };
-extern __declspec(thread) ThreadState tls;
+// With only a declaration in sight, every access would first check for a dynamic initializer.
+inline __declspec(thread) ThreadState tls{};
 extern void* const* original[kIfaces];
 extern Mode mode;
 extern std::uintptr_t wrapperStart,wrapperLength;
