@@ -30,6 +30,7 @@
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "render_transfer11.h"
 #include "swap_flip.h"
+#include "frame_pacing.h"
 #include "swap_flip_hud.h"
 #include "render_coverage.h"
 #include "edf_layout.h"
@@ -246,7 +247,12 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
     if(const SwapFlipPresentFn calls=callsPresent.load(std::memory_order_acquire))calls(chain);
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
-    coverage::Present(chain,hr==S_OK && !(flags&DXGI_PRESENT_TEST));
+    const bool presented=hr==S_OK && !(flags&DXGI_PRESENT_TEST);
+    coverage::Present(chain,presented);
+    if(presented && MeasurementSurfaceActive()) {
+        static unsigned long long frames=0;
+        if(++frames==1 || frames%600==0)Log("FLIP presented frames=%llu",frames);
+    }
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
     else if(FAILED(hr))++failedCalls;
     ++windowCalls;

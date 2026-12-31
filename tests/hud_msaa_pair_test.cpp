@@ -1,5 +1,9 @@
 #include "../src/swap_flip.cpp"
-namespace crew { unsigned char* image=nullptr; void Log(const char*,...) noexcept {} }
+namespace crew {
+unsigned char* image=nullptr;
+void Log(const char*,...) noexcept {}
+bool MeasurementSurfaceActive() noexcept {return false;}
+}
 #include <cstring>
 #include <d3dcompiler.h>
 #include <cstdio>

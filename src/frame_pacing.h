@@ -16,6 +16,8 @@ struct WorldFlushStats { std::uint64_t views,requests,submits,queries; };
 WorldFlushStats TakeWorldFlushStats() noexcept;
 // Device setup hook for MaxFrameLatency and the offline PerfMsaa measurement.
 bool InstallFrameLatency() noexcept;
+// Actual offline surface activation, including shutdown on entering a network session.
+bool MeasurementSurfaceActive() noexcept;
 // Whether the frame step's wait is TickWait (frame_rate.cpp's gate waits through it).
 bool FramePacingTickWaitInstalled() noexcept;
 // With the frame gate on (frame_rate.cpp), TickWait waits the QPC counts this gives (to the next presentation slot)
