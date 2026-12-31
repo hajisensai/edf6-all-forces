@@ -14,6 +14,10 @@ namespace crew {
 unsigned char* image=nullptr;
 // Link the actual frame_rate.cpp; the sync path must never enter other frame modules.
 unsigned unexpectedCalls=0;
+namespace picture {
+void Latch() noexcept {++unexpectedCalls;}
+void NoteSteps(std::uint32_t) noexcept {++unexpectedCalls;}
+}
 namespace framerateview {
 bool Install() noexcept {++unexpectedCalls;return {};}
 void BeginFrame(std::uint32_t,float) noexcept {++unexpectedCalls;}

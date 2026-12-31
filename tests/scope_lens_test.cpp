@@ -14,6 +14,8 @@
 //    refused once, logged, until the mission's reset (which lets the weak reference go).
 // Not the game: whether the engine renders viewport 3 as docs/re/scope-pip-re.md §4 reads it is for the game (§7).
 #include "../src/scope_lens.cpp"
+#include "../src/picture_modes.h"
+#include "../src/config.h"
 #include <cstddef>
 #include <cstdio>
 #include <string>
@@ -21,6 +23,17 @@
 
 namespace crew {
 unsigned char* image=nullptr;
+bool inFront=false;
+std::uint64_t fence=1;
+bool RenderFencesPassed(std::uint64_t& value) noexcept {value=fence;return true;}
+const Config& Cfg() noexcept {static Config samples;return samples;}
+namespace picture {
+const Modes& Now() noexcept {static const Modes modes{true};return modes;}
+std::uint64_t WindowStep() noexcept {return 0;}
+void ResetWindow() noexcept {}
+void Refuse(const char*) noexcept {std::abort();}
+}
+namespace renderrecord {bool FrontHalf() noexcept{return inFront;}}
 int logs=0;
 std::string lastLog;
 void Log(const char* format,...) noexcept { ++logs;lastLog=format; }
@@ -137,7 +150,7 @@ void Wire() {
 void Record(bool full=true) {
     events.clear();
     for(unsigned i=0;i<4;++i) {
-        unsigned char* s=SlotAt(i);
+        unsigned char* s=Slot(Recording(),i);
         auto object=At<unsigned char*>(s,8);auto control=At<Control*>(s,0x10);
         if(!object || !control || control->uses<=0)continue;
         recordingSlot=static_cast<int>(i);
@@ -411,6 +424,52 @@ int wmain() {
         Reset();
     }
 
+    {
+        // Drive the production alias mapper and native ownership model.
+        // The stock join selects the real slot once, then only the copy
+        // may ever contain the lens during recording.
+        Main(1920,1080);Wire();stepfresh::See(10);
+        image=reinterpret_cast<unsigned char*>(0x180000000ull);
+        alignas(16) unsigned char layers[2][0x2A0]{};
+        unsigned index=0;
+        for(auto* c:{cam0,lensCam}) {
+            Put<std::uintptr_t>(c,0,reinterpret_cast<std::uintptr_t>(image)+0x1769218);
+            Put<void*>(c,0x178,layers[index++]);
+            Put<std::uint64_t>(c,0x180,2);Put<std::uint64_t>(c,0x188,2);
+        }
+        const auto begin=[]() {
+            Put<void*>(sys,0x2A0,nullptr);
+            Check(picture::RefreshShadow(sys)==picture::Shadow::kOk,"bind real recording");
+            Check(Recording()!=sys && picture::RecordSystem()==Recording(),"current System is the recording copy");
+            for(unsigned i=0;i<4;++i) {
+                const auto* rect=reinterpret_cast<const int*>(Slot(Recording(),i)+0x34);
+                Check(SlotOf(Recording(),rect)==static_cast<int>(i) && SlotOf(sys,rect)==-1,"map the slot within the right System");
+            }
+        };
+        const auto close=[]() {picture::KeepShadow();++fence;picture::CollectShadow();};
+        Want(cam0,kScopeFov);
+        const int count=factories;
+        begin();Record();close();
+        Check(factories==count+1 && followed==cam0,"factory follows real camera");
+        Join();
+        begin();Record();
+        Check(Trace()=="P0 T0a T0c P3 S " && !CurrentOf(SlotAt(3)) && !CurrentOf(Slot(Recording(),3)),
+              "handoff from native join clears its original weak slot once");
+        close();
+        const auto weak=lensControl.weaks;
+        Check(lensLast,"previous lens ready");
+        inFront=true;pipShown.store(true);
+        SubmitHook(commandContext);
+        Check(lensLast && PipShown(),"a first-half submit preserves both display histories");
+        inFront=false;
+        begin();Record();
+        const auto* inset=Find(Kind::project,1);
+        Check(Trace()=="P0 C0 T0a T0c P3 S " && inset && inset->c==picture::ShadowOf(lensCam) &&
+              !CurrentOf(SlotAt(3)) && !CurrentOf(Slot(Recording(),3)),"private viewport and actual lens command");
+        close();
+        Check(lensControl.weaks==weak && lensControl.uses==1,"balanced alias weak and strong references");
+        Teardown();Reset();picture::DropShadow();
+    }
     std::printf("scope_lens: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

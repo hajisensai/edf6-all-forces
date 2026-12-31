@@ -63,9 +63,10 @@ public:
     std::uint32_t Epoch() const noexcept {return epoch_.load(std::memory_order_acquire);}
     std::uint64_t Step() const noexcept {return step_;}
     void Complete(std::uint32_t steps) noexcept {complete_+=steps;}
+    void Skip() noexcept {Invalidate();first_=true;}
     void Reset() noexcept {
-        Invalidate();
-        step_=complete_=0;first_=true;
+        Skip();
+        step_=complete_=0;
     }
     bool Run() noexcept {
         if(inside_)return false;
