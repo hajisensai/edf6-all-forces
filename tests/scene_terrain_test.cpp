@@ -1,6 +1,8 @@
 #include "scene_draw/terrain.cpp"
+#include "render_coverage.cpp"
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <vector>
 
 namespace crew {
@@ -28,7 +30,7 @@ Index CountLookup(Byte* base,Byte* slot,unsigned i) {
     return t::Lookup{}(base,slot,i);
 }
 
-// Only the private mapping's CRT imports need resolving. No game initialization or code patches.
+// Resolve CRT imports on the private mapping without initializing the game.
 template<class Fn> bool Import(unsigned rva,Fn fn) {
     DWORD old=0,ignored=0;
     if(!VirtualProtect(image+rva,8,PAGE_READWRITE,&old))return false;
@@ -474,26 +476,56 @@ void Repeat() {
 }
 
 void Hook() {
+    namespace cov=crew::coverage;
     crew::scenedraw::InstallTerrain();
     auto draw=At<t::DrawFn>(image,0x1769600);
     CHECK(draw!=reinterpret_cast<t::DrawFn>(image+t::kDraw));
     fixture.Init();
+    CHECK(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",L"6"));
+    CHECK(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",L"0"));
+    CHECK(cov::Install(true));
+    CHECK(cov::hooks.installed&cov::logic::Bit(cov::logic::Find(0x10F8CE)));
+    auto* context=At<ID3D11DeviceContext*>(fixture.ctx,8);
+    int chain=0;
+    cov::Tick(true);
+    cov::World(context,true);
+    cov::Present(&chain,true);
+    const auto submit=[&] {
+        cov::World(context,true);
+        Reset();
+        draw(fixture.object,fixture.ctx,1,nullptr);
+        const auto& frame=cov::current.frame;
+        CHECK(Count(DrawIndexed)==3 && frame.calls==Count(DrawIndexed));
+        CHECK(!frame.conflict && !frame.untrusted && frame.used==1);
+        const auto& row=frame.rows[0];
+        CHECK(row.source==0x10F8CE && row.op==cov::Op::DrawIndexed && row.path==cov::Path::Game11 && row.count==3);
+        cov::Present(&chain,true);
+    };
     crew::config.sceneTerrain=1;
-    Reset();
-    draw(fixture.object,fixture.ctx,1,nullptr);
+    submit();
     CHECK(allocations==9 && MaterialUploads()==15);
     NoteViewEdge(nullptr,nullptr,true);
     for(int enabled:{1,0,1}) {
         crew::config.sceneTerrain=enabled;
-        Reset();
-        draw(fixture.object,fixture.ctx,1,nullptr);
+        submit();
         CHECK(allocations==(enabled ? 0u : 9u));
         CHECK(MaterialUploads()==(enabled ? 0u : 15u));
     }
     NoteViewEdge(nullptr,nullptr,false);
-    Reset();
-    draw(fixture.object,fixture.ctx,1,nullptr);
+    submit();
     CHECK(allocations==9 && MaterialUploads()==15);
+    CHECK(cov::reported==5);
+    cov::World(context,true);
+    std::thread worker([context]{cov::TerrainDraw(context);});
+    worker.join();
+    CHECK(cov::otherThread.load()==1 && !cov::current.frame.calls);
+    cov::TerrainDraw(nullptr);
+    CHECK(cov::current.frame.untrusted==1 && cov::current.frame.rows[0].path==cov::Path::Unknown);
+    cov::Present(&chain,true);
+    CHECK(!cov::Enabled() && cov::reported==6);
+    cov::TerrainDraw(context);
+    CHECK(!cov::current.frame.calls && cov::RestoreStopped());
+    CHECK(t::Matches(image));
 }
 }
 

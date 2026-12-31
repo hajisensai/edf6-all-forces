@@ -1,5 +1,6 @@
 #pragma once
 #include "../native_material.h"
+#include "../render_coverage.h"
 #include <d3d11.h>
 #include <intrin.h>
 
@@ -161,6 +162,7 @@ public:
             const auto count=At<unsigned>(ib,0x28);
             if(At<unsigned>(ctx,0x78))reinterpret_cast<Flush>(base+0x11597E0)(ctx+0x20,d3d);
             d3d->DrawIndexed(count,0,0);
+            coverage::TerrainDraw(d3d);
         }
         toggle(base+0x2139A90,ctx,0);
         if(At<int>(ctx,0x18)!=-1)Put(ctx,0x18,-1);

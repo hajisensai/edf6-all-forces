@@ -235,6 +235,12 @@ void End(const char* why) noexcept {
 }
 } // namespace
 
+void TerrainDraw(ID3D11DeviceContext* context) noexcept {
+    constexpr auto field=logic::Find(0x10F8CE);
+    static_assert(field<logic::kSiteCount && logic::kSites[field].op==Op::DrawIndexed);
+    Raw(field,context);
+}
+
 void Owner(unsigned rva) noexcept {
     Lock lock;
     const auto index=logic::Find(rva);

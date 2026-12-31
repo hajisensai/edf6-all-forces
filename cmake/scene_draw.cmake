@@ -14,6 +14,7 @@ foreach(name scene_measure material_key ${scene_native_tests})
     endif()
     set_tests_properties(${name} PROPERTIES TIMEOUT 170)
 endforeach()
+target_compile_definitions(scene_terrain_test PRIVATE EDF_RENDER_COVERAGE=1)
 # These tests locate frame_pacing.cpp via __FILE__, which a shared cache hit can point at another worktree.
 set_property(TARGET scene_measure_test scene_view_events_test PROPERTY CXX_COMPILER_LAUNCHER "")
 target_sources(EDF6VehicleCrew PRIVATE
