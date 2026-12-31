@@ -65,6 +65,7 @@
 #include "boarding_motion.h"
 #include "mission_crew.h"
 #include "ground_snap.h"
+#include "mech_worm.h"
 #include "origin_shift.h"
 #include "underground_recover_logic.h"
 #include "body506.h"
@@ -1128,6 +1129,12 @@ void WatchUnder(const unsigned char* object,const char* what,const unsigned char
 void UnderPlayer() noexcept {
     unsigned char* const human=PlayerHuman();
     if(!human)return;
+    // Neither the transit distance nor the time in the worm is a fall.
+    // Keep the last safe ground and the cooldown from any real recovery.
+    if(worm::Carries(human)) {
+        playerRecover.underSince=0;
+        return;
+    }
     WatchUnder(human,"player",human);
     if(!Cfg().enabled || !Cfg().undergroundRecover)return;
     if(human[kDead] || (At<std::uint8_t>(human,0x128)&1)!=0 || HumanInVehicle(human)) {
@@ -1166,7 +1173,8 @@ void ExitGroundTick() noexcept {
     const ULONGLONG ms=GameMs();
     if(exitWatch.riding){exitWatch.riding=false;exitWatch.off=ms;}
     if(!exitWatch.off)return;
-    if(ms-exitWatch.off>kExitWatchMs){exitWatch.off=0;return;}
+    // A bite just after dismount can also overlap this short floor snap.
+    if(ms-exitWatch.off>kExitWatchMs || worm::Carries(human)){exitWatch.off=0;return;}
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return;
     float to=0.0f;
@@ -1184,10 +1192,16 @@ void ExitGroundTick() noexcept {
 }
 
 void UnderVehicle(unsigned char* v) noexcept {
+    if(!v)return;
+    if(worm::Carries(v)) {
+        // The recovery record belongs to the player's last ridden vehicle.
+        if(vehicleRecover.tracked==v)vehicleRecover.underSince=0;
+        return;
+    }
     const int c=ClassOf(v);
     const char* const name=ClassLabel(c);
     WatchUnder(v,name,nullptr);
-    if(!Cfg().enabled || !Cfg().undergroundRecover || !v || v[kDead])return;
+    if(!Cfg().enabled || !Cfg().undergroundRecover || v[kDead])return;
     if((At<std::uint8_t>(v,0x128)&1)!=0 || !PlayerRidesVehicle(v))return;
     const ULONGLONG ms=GameMs();
     if(vehicleRecoverProbeMs && ms>=vehicleRecoverProbeMs && ms-vehicleRecoverProbeMs<kUnderEveryMs)return;
