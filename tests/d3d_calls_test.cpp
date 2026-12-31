@@ -4,6 +4,7 @@
 #include <objbase.h>
 #include <d3d11_4.h>
 #include <wrl/client.h>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -192,8 +193,33 @@ void CheckWorkers(ID3D11Device* device) {
         if(r.iface==kDevice && r.slot==3) counts[r.thread]+=r.count;
         CHECK(!r.samples && !r.ticks && !r.maxTicks);
     }
-    CHECK(counts[1]==1000 && counts[2]==1000);
+    // The second worker takes over the first one's table when they do not overlap.
+    CHECK(counts[0]==2 && counts[1]+counts[2]==2000);
     CHECK(Total(data,kDevice,"CreateBuffer")==2002);
+}
+
+// Each mission load starts about ninety threads, in bursts, that create buffers and exit.
+void ShortThreads(ID3D11Device* device) {
+    constexpr unsigned missions=3,bursts=12,burst=8,buffers=20;
+    const auto before=Total(Read(),kDevice,"CreateBuffer");
+    for(unsigned mission=1;mission<=missions;++mission) {
+        for(unsigned i=0;i<bursts;++i) {
+            std::vector<std::thread> threads;
+            for(unsigned j=0;j<burst;++j) threads.emplace_back([device] {
+                D3D11_BUFFER_DESC desc{};
+                desc.ByteWidth=64;
+                desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+                for(unsigned k=0;k<buffers;++k) {
+                    ComPtr<ID3D11Buffer> buffer;
+                    if(FAILED(device->CreateBuffer(&desc,nullptr,&buffer))) std::abort();
+                }
+            });
+            for(auto& thread:threads) thread.join();
+        }
+        CHECK(ReadHealth().lostThreads==0 && LostCalls(kDevice,3)==0);
+        CHECK(Total(Read(),kDevice,"CreateBuffer")==before+mission*bursts*burst*buffers);
+    }
+    for(const auto& r:Read()) CHECK(r.thread<=burst);
 }
 
 void Warp() {
@@ -218,6 +244,7 @@ void Warp() {
     CheckVersion<ID3D11DeviceContext3>(context.Get(),3);
     CheckVersion<ID3D11DeviceContext4>(context.Get(),4);
     CheckWorkers(device.Get());
+    ShortThreads(device.Get());
     CHECK(ReadHealth().lostThreads==0 && ReadHealth().lostRows==0);
     DetachForTest();
     CHECK(Vptr(device.Get())==dv && Vptr(context.Get())==cv);
@@ -493,6 +520,15 @@ void Sampling() {
         if(r.slot==13) CHECK(r.count==100000 && r.samples>=1200 && r.samples<=2100);
         else CHECK(r.slot==111 && r.count==100 && r.samples==r.count);
     }
+    // The first call of a new thread is slow and must not be timed every time.
+    const auto samples=[] {
+        std::uint64_t sum=0;
+        for(const auto& r:Read()) if(r.slot==13) sum+=r.samples;
+        return sum;
+    };
+    const auto before=samples();
+    for(unsigned i=0;i<640;++i) std::thread([c] { c->Draw(3,0); }).join();
+    CHECK(samples()-before<60);
     DetachForTest();
     CHECK(EmptyTicks()==0);
 }
@@ -512,17 +548,37 @@ void ThreadLimit() {
     Pair p;
     p.context.slots[13]=reinterpret_cast<void*>(&EmptyDraw);
     CHECK(p.Install()==AttachResult::ok);
-    // Main and two WARP workers already own tables. Thread exit must not recycle them.
-    constexpr unsigned workers=19,perThread=100;
-    const auto worker=[c=p.context.Context()] {
-        for(unsigned i=0;i<perThread;++i) c->Draw(3,0);
-    };
-    for(unsigned i=0;i<workers;++i) std::thread(worker).join();
-    const auto health=ReadHealth();
-    CHECK(health.lostThreads==workers+3-kThreads);
-    CHECK(health.lostRows==0);
-    CHECK(LostCalls(kContext,13)==health.lostThreads*perThread);
-    CHECK(Total(Read(),kContext,"Draw")+LostCalls(kContext,13)==workers*perThread);
+    // The main thread keeps its table, so four of these find none.
+    constexpr unsigned workers=kThreads+3,perThread=100;
+    auto* const c=p.context.Context();
+    const auto draw=[c] { for(unsigned i=0;i<perThread;++i) c->Draw(3,0); };
+    std::atomic<unsigned> drawn{};
+    std::atomic<bool> release{},again{};
+    std::vector<std::thread> threads;
+    std::thread waiting;
+    for(unsigned i=0;i<workers;++i) threads.emplace_back([&] {
+        draw();
+        ++drawn;
+        while(!release) std::this_thread::yield();
+    });
+    while(drawn<workers) std::this_thread::yield();
+    waiting=std::thread([&] {
+        draw();
+        ++drawn;
+        while(!again) std::this_thread::yield();
+        draw();
+    });
+    while(drawn<=workers) std::this_thread::yield();
+    CHECK(ReadHealth().lostThreads==5 && ReadHealth().lostRows==0);
+    CHECK(LostCalls(kContext,13)==5*perThread);
+    release=true;
+    for(auto& thread:threads) thread.join();
+    // A thread that started without a table gets one once others have exited.
+    again=true;
+    waiting.join();
+    for(unsigned i=0;i<3*kThreads;++i) std::thread(draw).join();
+    CHECK(ReadHealth().lostThreads==5 && LostCalls(kContext,13)==5*perThread);
+    CHECK(Total(Read(),kContext,"Draw")==(workers-4+1+3*kThreads)*perThread);
     DetachForTest();
 }
 }  // namespace

@@ -10,7 +10,8 @@ struct alignas(64) Row {
     std::atomic<std::uint64_t> count,samples,ticks,maxTicks,spare;
 };
 static_assert(sizeof(Row)==64);
-constexpr unsigned kRows=4096, kThreads=16, kProbes=32;
+// Tables of threads alive at once. An exiting thread hands its table to the next one, rows included.
+constexpr unsigned kRows=4096, kThreads=64, kProbes=32;
 constexpr std::size_t kWrapperSpan=0x5000;
 constexpr std::uint16_t kUnknownFrame=0xffff;
 constexpr auto relaxed=std::memory_order_relaxed;
@@ -19,7 +20,7 @@ struct ThreadState {
     Row* rows;
     unsigned number;
     std::uint32_t random,remaining;
-    bool claimed;
+    bool lost,exited;
 };
 // With only a declaration in sight, every access would first check for a dynamic initializer.
 inline __declspec(thread) ThreadState tls{};
@@ -34,7 +35,7 @@ __declspec(noinline) std::uint16_t ResolveFrame(std::uintptr_t ret, std::uintptr
 
 inline Row* Find(unsigned iface, unsigned slot, std::uint64_t site, std::uint64_t caller) noexcept {
     if(!tls.rows) {
-        if(!tls.claimed) ClaimTable();
+        ClaimTable();
         if(!tls.rows) {
             RecordLoss(iface,slot,false);
             return nullptr;

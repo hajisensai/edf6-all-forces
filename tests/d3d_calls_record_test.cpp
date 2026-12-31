@@ -69,7 +69,7 @@ void Differences() {
     b.thread=1;
     auto diff=segments.Since({a,b});
     CHECK(diff.size()==2 && diff[0].count==17);
-    segments.Close({a,b});
+    segments.Close({a,b},{});
     a.count+=10;
     ++a.samples;
     a.ticks+=45;
@@ -79,7 +79,7 @@ void Differences() {
     CHECK(diff.size()==2 && diff[0].thread==0 && !diff[0].caller);
     CHECK(diff[0].count==10 && diff[0].samples==1 && diff[0].ticks==45 && diff[0].maxTicks==75);
     CHECK(diff[1].caller==&caller && diff[1].count==27 && diff[1].samples==3 && diff[1].ticks==165);
-    segments.Close({b,a,c});
+    segments.Close({b,a,c},{});
     c.count+=3;
     ++c.samples;
     c.ticks+=88;
@@ -92,6 +92,25 @@ void Differences() {
     CHECK(diff.size()==4);
     CHECK(diff[0].count==3 && diff[0].samples==1 && diff[0].ticks==88 && diff[0].maxTicks==88);
     CHECK(diff[1].count==27 && diff[2].count==27 && diff[3].count==27);
+}
+
+void LossesPerSegment() {
+    Segments segments;
+    Losses now{1,86,3,4};
+    now.calls[kDevice][3]=4668;
+    now.calls[kContext][13]=2;
+    auto own=segments.Since(now);
+    CHECK(own.vptrLost==1 && own.lostThreads==86 && own.calls[kDevice][3]==4668);
+    segments.Close({},now);
+    own=segments.Since(now);
+    CHECK(!own.vptrLost && !own.lostThreads && !own.lostRows && !own.unresolvedFrames);
+    for(const auto& iface:own.calls) {
+        for(const auto count:iface)CHECK(!count);
+    }
+    now.lostThreads=90;
+    now.calls[kDevice][3]=4700;
+    own=segments.Since(now);
+    CHECK(own.lostThreads==4 && own.calls[kDevice][3]==32 && !own.calls[kContext][13]);
 }
 
 void Format() {
@@ -187,7 +206,7 @@ void Warp(const fs::path& path) {
     CHECK(Attach(device.Get(),context.Get(),{Mode::count})==AttachResult::ok);
     Segments segments;
     context->Draw(3,0);
-    segments.Close(Capture());
+    segments.Close(Capture(),ReadLosses());
     for(unsigned i=0;i<37;++i)context->Draw(3,0);
     auto h=Example();
     h.health=ReadHealth();
@@ -228,6 +247,7 @@ int main() {
     int result=0;
     try {
         Differences();
+        LossesPerSegment();
         Format();
         Truncation();
         Files(path);

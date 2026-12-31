@@ -31,12 +31,21 @@ struct Module { std::string name; std::uint32_t stamp=0; };
 using Located=std::pair<Sample,std::pair<Place,Place>>;
 using Loss=std::array<std::uint64_t,3>;
 
+// Running totals of what the process failed to record.
+struct Losses {
+    std::uint64_t vptrLost=0,lostThreads=0,lostRows=0,unresolvedFrames=0;
+    std::uint64_t calls[kIfaces][kMaxSlots]{};
+};
+Losses ReadLosses() noexcept;
+
 class Segments {
     using Key=std::tuple<unsigned,unsigned,unsigned,std::uintptr_t,std::uintptr_t>;
     static Key Identity(const Sample& s) noexcept;
     std::map<Key,Sample> base;
+    Losses lossBase;
 public:
-    void Close(const std::vector<Sample>& now);
+    void Close(const std::vector<Sample>& now,const Losses& losses);
+    Losses Since(const Losses& now) const noexcept;
     std::vector<Sample> Since(const std::vector<Sample>& now) const;
 };
 

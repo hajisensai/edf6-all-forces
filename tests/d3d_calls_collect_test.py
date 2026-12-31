@@ -78,7 +78,7 @@ class Collection(unittest.TestCase):
         files = records.collect(self.plugins, set(), self.out)
         self.assertFalse(self.folder.exists())
         self.assertEqual(records.summary(files, self.out),
-                         f'D3D11 calls: 3 files, 3 segments, {self.out}, vptrLost=2, overflow=18')
+                         f'D3D11 calls: 3 files, 3 segments, {self.out}, vptrLost=3, overflow=21')
 
     def test_failed_or_short_copy(self):
         self.folder.mkdir(parents=True)

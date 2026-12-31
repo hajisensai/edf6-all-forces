@@ -19,6 +19,7 @@ enum class AttachResult : int { ok, off, nullArgument, badOptions, alreadyAttach
 AttachResult Attach(ID3D11Device* device, ID3D11DeviceContext* context, const Options& options) noexcept;
 bool FramePresented() noexcept;
 
+// thread is the table number. Threads that never overlap can share one, so counts only ever grow.
 struct Sample {
     unsigned thread,iface,slot;
     const void* site;

@@ -238,7 +238,7 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 - `1` 按线程、方法和调用位置计数。
 - `2` 在计数的同时抽样计时。
 
-**模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 插件把文件写到 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据。
+**模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 插件把文件写到 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据，`final` 停在 false，这是正常情况。`vptrLost`、`lostThreads`、`lostRows`、`unresolvedFrames`、`lost` 只算本段。`missedSegments` 是整个会话的累计。线程号是计数表号，先后运行的短线程会共用同一个号。
 
 `tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。判定帧耗时或 AI 步耗时的 `stock_ai_step.py`、`bigworld_run.py`、`streamworld_run.py`、`streamworld_props_run.py` 固定关闭。模式 0 也会写进本次运行的 ini，安装的 ini 手动开着记录时不会影响这一局。自己放置 ini 的运行（`--place …=Plugins/EDF6VehicleCrew.ini`）不记录。没有安装 ini 时跳过记录。
 
@@ -253,6 +253,8 @@ python tools/testhub.py calls push tmp/d3d-calls/01dc7a3b5e9f1200
 python tools/testhub.py calls pull --month 2026-12 --out tmp/d3d-calls/hub
 python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
 ```
+
+汇总工具不计 0 帧的段（加载途中退出）。`zero` 只在 B 丢过目标函数用到的方法时答「无法判断」，0 帧段里出现的调用仍算有调用。
 
 `tools/perfrun.py`、`tools/combined_bench.py` 和 `tools/combat_bench.py` 默认传 `--calls 0`，可显式改为 1 或 2。结果的 `d3dCalls` 写入启动时请求的模式，记录保存在本次输出目录下的 `d3d-calls/<会话号>/`。`perfrun.py` 的各段共用启动模式，不能用 `--flip` 切换。旧结果缺少该字段时按 0 处理。
 

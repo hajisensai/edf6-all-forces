@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
+#include <algorithm>
 #include <cstdio>
 #include <cwchar>
 #include <exception>
@@ -106,20 +107,24 @@ class Writer {
     }
 
     void Publish(const Boundary& end,bool final,bool changed) {
-        snapshot.resize(kThreads*kRows);
-        snapshot.resize(Snapshot(snapshot.data(),snapshot.size()));
+        // Threads can add rows between the two passes; what does not fit belongs to the next write.
+        snapshot.resize(Snapshot(nullptr,0)+kRows);
+        snapshot.resize(std::min(Snapshot(snapshot.data(),snapshot.size()),snapshot.size()));
+        const auto totals=ReadLosses();
+        const auto own=segments.Since(totals);
         std::uint64_t total=0,lost=0;
         for(const auto& s:snapshot)total+=s.count;
         std::vector<Loss> losses;
         for(unsigned i=0;i<kIfaces;++i) {
             for(unsigned slot=0;slot<kMaxSlots;++slot) {
-                const auto count=LostCalls(i,slot);
+                const auto count=own.calls[i][slot];
                 if(count)losses.push_back({i,slot,count});
                 lost+=count;
+                total+=totals.calls[i][slot];
             }
         }
-        if(!changed && !dirty && previous==total+lost)return;
-        previous=total+lost;
+        if(!changed && !dirty && previous==total)return;
+        previous=total;
 
         Header h;
         h.plugin=EDF6VC_VERSION;
@@ -136,6 +141,11 @@ class Writer {
         h.mode=static_cast<int>(mode);
         h.presentHook=presentHook;
         h.health=ReadHealth();
+        h.health.vptrLost=own.vptrLost;
+        h.health.lostThreads=own.lostThreads;
+        h.health.lostRows=own.lostRows;
+        h.health.unresolvedFrames=own.unresolvedFrames;
+        // Stays a session total: the segment that swallowed a missed boundary is written after later losses are known.
         h.missedSegments=missed.load(relaxed);
         if(mode==Mode::time) {
             h.tscHz=session.Hertz();
@@ -161,13 +171,12 @@ class Writer {
             dirty=false;
             Log("D3DCALLS segment=%d phase=%s frames=%llu rows=%zu lost=%llu vptrLost=%llu",
                 current.number,current.phase,h.frames,rows.size(),lost,h.health.vptrLost);
-            segments.Close(snapshot);
+            segments.Close(snapshot,totals);
         }
     }
 
 public:
     void Run() {
-        snapshot.reserve(kThreads*kRows);
         for(;;) {
             const DWORD wake=WaitForSingleObject(session.event,10000);
             if(wake==WAIT_FAILED) {

@@ -81,17 +81,13 @@ def collect(plugins: str, before: set[str], out: str) -> list[str]:
 
 def summary(files: list[str], out: str) -> str:
     segments = set()
-    totals = {}
-    dropped = 0
+    vptr = overflow = 0
     for path in files:
         with open(path, encoding='utf-8') as stream:
             record = json.load(stream)
-        session = record['session']
-        segments.add((session, record['segment']))
+        segments.add((record['session'], record['segment']))
         health = record['health']
-        # The DLL snapshots process counters but truncates the output rows separately for each segment.
-        vptr, lost = totals.get(session, (0, 0))
-        totals[session] = (max(vptr, health['vptrLost']), max(lost, sum(row[2] for row in health['lost'])))
-        dropped += health['droppedCalls']
+        vptr += health['vptrLost']
+        overflow += sum(row[2] for row in health['lost']) + health['droppedCalls']
     return (f'D3D11 calls: {len(files)} files, {len(segments)} segments, {out}, '
-            f'vptrLost={sum(v for v, _ in totals.values())}, overflow={sum(n for _, n in totals.values()) + dropped}')
+            f'vptrLost={vptr}, overflow={overflow}')

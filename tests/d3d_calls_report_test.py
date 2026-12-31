@@ -192,7 +192,11 @@ def comparison(root):
     lossy = record(tail)
     lossy["health"]["droppedRows"] = 1
     bad = record(row(0x210))
-    bad["health"]["lostThreads"] = 1
+    bad["health"].update(lostThreads=1, lost=[["context", "Draw", 1]])
+    unrelated = record(row(0x210))
+    unrelated["health"].update(lostThreads=1, lost=[["device", "CreateBuffer", 9]])
+    blind = record(tail)
+    blind["health"].update(lostThreads=1, lost=[["device", "CreateBuffer", 9]])
     for before, after, target, code, expected in [
         (record(row()), record(other), "0x100", 0, "ZERO 0x100"),
         (source, record(row(0x210)), "0x100,0x500,0x113B100", 0, "ZERO 0x113B100"),
@@ -202,7 +206,7 @@ def comparison(root):
         (record(), record(), "0x100", 2, "次数为 0"),
         (source, record(), "0x100", 2, "B 没有任何调用"),
         (lossy, record(other), "0x100", 2, "A 不完整 droppedRows=1"),
-        (record(tail, final=False), record(other), "0x100", 2, "A 不完整 final=false"),
+        (record(tail, final=False), record(other), "0x100", 0, "ZERO 0x100"),
         (record(tail, mission=-1), record(other, mission=-1), "0x100", 2, "任务不重合"),
         (source, record(other, presentThread=-1), "0x100", 0, "ZERO 0x100"),
         (source, record(other, segment=2), "0x100", 2, "B 不完整 缺少段 1"),
@@ -221,8 +225,10 @@ def comparison(root):
         (source, record(other, mission=13), "0x100", 2, "任务不重合"),
         (source, record(other, content=1), "0x100", 2, "任务不重合"),
         (source, record(other, frames=599), "0x100", 2, "不足 600"),
-        (source, bad, "0x100", 2, "lostThreads"),
-        (source, record(other, final=False), "0x100", 2, "final=false"),
+        (source, bad, "0x100", 2, "B 丢过 context.Draw"),
+        (source, unrelated, "0x100", 0, "ZERO 0x100"),
+        (blind, unrelated, "0x100", 2, "B 丢过 device.CreateBuffer"),
+        (source, record(other, final=False), "0x100", 0, "ZERO 0x100"),
         (source, record(row(WRAP + 16, parent=-3)), "0x100", 2, "unresolved"),
         (source, record(row(0x140)), "0x500", 2, "indirect"),
     ]:
@@ -254,6 +260,32 @@ def comparison(root):
     write(root / "b2", record(other, phase="boot", content=-1, mission=-1))
     write(root / "b2", record(other, segment=4))
     check("缺少段 3" in cli(root, *args, status=2), "lost file")
+
+
+def exits(root):
+    """The game exits inside the third mission's loading; an interim write is all that remains of it."""
+    menu = dict(phase="menu", content=-1, mission=-1)
+    loading = record(row(0x110, 5000), segment=3, final=False, frames=0)
+    loading["health"].update(lostThreads=9, lost=[["context", "Draw", 9]])
+    write(root / "exit", record(row(0x210)))
+    write(root / "exit", record(row(0x210), segment=2, **menu))
+    path = write(root / "exit", loading)
+    out = cli(root, "report", root / "exit")
+    check(out.count("健康 完整") == 1 and "另有 1 段 0 帧" in out and "name_100" not in out, out)
+    check("没有符合" in cli(root, "report", path), "only an idle segment")
+    before = write(root / "exit-a", record(row()))
+    args = ("zero", "--a", before, "--b", root / "exit", "--function", "0x100")
+    check("仍有调用 0x100" in cli(root, *args, status=1), "a call while loading is still a call")
+    write(root / "exit", record(row(0x210), segment=3, final=False, frames=0))
+    check("ZERO 0x100" in cli(root, *args), "idle")
+    # Without the present hook every segment has 0 frames, which must not pass for loading.
+    hookless = record(row(0x210), segment=3, frames=0)
+    hookless["health"]["presentHook"] = False
+    write(root / "exit", hookless)
+    check("presentHook=false" in cli(root, *args, status=2), "hookless")
+    # An interim file with later segments behind it lost its final write, even when a filter hides those.
+    write(root / "exit", record(row(0x210), final=False))
+    check("final=false" in cli(root, "report", root / "exit").splitlines()[0], "cut")
 
 
 def invalid(root):
@@ -298,6 +330,7 @@ def main():
         attribution(root)
         inputs(root)
         comparison(root)
+        exits(root)
         invalid(root)
     print(f"d3d_calls_report: {checks} assertions passed")
 

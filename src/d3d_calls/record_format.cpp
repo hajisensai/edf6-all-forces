@@ -14,9 +14,31 @@ Segments::Key Segments::Identity(const Sample& s) noexcept {
     return {s.thread,s.iface,s.slot,reinterpret_cast<std::uintptr_t>(s.site),reinterpret_cast<std::uintptr_t>(s.caller)};
 }
 
-void Segments::Close(const std::vector<Sample>& now) {
+Losses ReadLosses() noexcept {
+    const auto h=ReadHealth();
+    Losses all{h.vptrLost,h.lostThreads,h.lostRows,h.unresolvedFrames};
+    for(unsigned i=0;i<kIfaces;++i) {
+        for(unsigned slot=0;slot<kMaxSlots;++slot)all.calls[i][slot]=LostCalls(i,slot);
+    }
+    return all;
+}
+
+void Segments::Close(const std::vector<Sample>& now,const Losses& losses) {
     base.clear();
     for(const auto& s:now)base.emplace(Identity(s),s);
+    lossBase=losses;
+}
+
+Losses Segments::Since(const Losses& now) const noexcept {
+    auto diff=now;
+    diff.vptrLost-=lossBase.vptrLost;
+    diff.lostThreads-=lossBase.lostThreads;
+    diff.lostRows-=lossBase.lostRows;
+    diff.unresolvedFrames-=lossBase.unresolvedFrames;
+    for(unsigned i=0;i<kIfaces;++i) {
+        for(unsigned slot=0;slot<kMaxSlots;++slot)diff.calls[i][slot]-=lossBase.calls[i][slot];
+    }
+    return diff;
 }
 
 std::vector<Sample> Segments::Since(const std::vector<Sample>& now) const {

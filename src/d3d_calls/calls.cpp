@@ -26,7 +26,13 @@ const GUID contextIds[]={__uuidof(ID3D11DeviceContext1),__uuidof(ID3D11DeviceCon
                          __uuidof(ID3D11DeviceContext3),__uuidof(ID3D11DeviceContext4)};
 
 Row* rows{};
-std::atomic<unsigned> nextTable{};
+struct Owner {
+    std::atomic<bool> taken;
+    // The sampling stream continues across owners. Restarting it would time every short thread's first call.
+    std::uint32_t random,remaining;
+};
+Owner owners[kThreads]{};
+std::atomic<unsigned> usedTables{};
 std::atomic<std::uint64_t> lostCalls[kIfaces][kMaxSlots]{};
 std::atomic<std::uint64_t> frames{},vptrLost{},lostThreads{},lostRows{},unresolvedFrames{};
 std::atomic<int> presentThread{-1};
@@ -92,18 +98,38 @@ std::uint16_t FixedFrame(std::uintptr_t ret,std::uintptr_t rsp) noexcept {
     if(!size || size>=kUnknownFrame || size%8) return kUnknownFrame;
     return static_cast<std::uint16_t>(size);
 }
+
+// Runs while the thread detaches from the module.
+struct ReturnTable {
+    ~ReturnTable() {
+        auto& owner=owners[tls.number];
+        owner.random=tls.random;
+        owner.remaining=tls.remaining;
+        tls.rows=nullptr;
+        tls.exited=true;
+        // The next owner must see every row and count written here.
+        owner.taken.store(false,std::memory_order_release);
+    }
+};
 }  // namespace
 
+// Without a free table this runs on every call, so a thread recovers as soon as another one exits.
 __declspec(noinline) void ClaimTable() noexcept {
-    tls.claimed=true;
-    tls.number=nextTable.fetch_add(1,relaxed);
-    if(tls.number>=kThreads) {
-        lostThreads.fetch_add(1,relaxed);
+    if(tls.exited) return;
+    for(unsigned i=0;i<kThreads;++i) {
+        auto& owner=owners[i];
+        if(owner.taken.load(relaxed) || owner.taken.exchange(true,std::memory_order_acquire)) continue;
+        auto used=usedTables.load(relaxed);
+        while(used<=i && !usedTables.compare_exchange_weak(used,i+1,relaxed)) {}
+        tls.number=i;
+        tls.rows=rows+i*kRows;
+        tls.random=owner.random ? owner.random : 0x9e3779b9u*(i+1);
+        tls.remaining=owner.remaining ? owner.remaining : 1;
+        thread_local ReturnTable atExit;
         return;
     }
-    tls.rows=rows+tls.number*kRows;
-    tls.random=0x9e3779b9u*(tls.number+1);
-    tls.remaining=1;
+    if(!tls.lost) lostThreads.fetch_add(1,relaxed);
+    tls.lost=true;
 }
 
 __declspec(noinline) void RecordLoss(unsigned iface,unsigned slot,bool full) noexcept {
@@ -180,7 +206,7 @@ AttachResult Attach(ID3D11Device* device,ID3D11DeviceContext* context,const Opti
 bool FramePresented() noexcept {
     if(mode==Mode::off) return false;
     frames.store(frames.load(relaxed)+1,relaxed);
-    if(!tls.claimed) ClaimTable();
+    if(!tls.rows) ClaimTable();
     presentThread.store(tls.rows ? static_cast<int>(tls.number) : -1,relaxed);
     const bool deviceOk=ReadTable(objects[kDevice])==tables[kDevice];
     const bool contextOk=ReadTable(objects[kContext])==tables[kContext];
@@ -191,7 +217,7 @@ bool FramePresented() noexcept {
 
 std::size_t Snapshot(Sample* out,std::size_t capacity) noexcept {
     if(!rows) return 0;
-    const unsigned owned=std::min(nextTable.load(relaxed),kThreads);
+    const unsigned owned=usedTables.load(relaxed);
     std::size_t n=0;
     for(unsigned i=0;i<owned*kRows;++i) {
         const Row& r=rows[i];

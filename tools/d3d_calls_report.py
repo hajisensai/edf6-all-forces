@@ -196,6 +196,12 @@ def segments(paths):
             raise ValueError(f"{path}：{exc}") from exc
     if not selected:
         raise ValueError("未找到记录文件")
+    last = {}
+    for session, segment in selected:
+        last[session] = max(segment, last.get(session, 0))
+    for (session, segment), data in selected.items():
+        # The last segment of a session is an interim write when the game exits. It holds whole frames, just fewer.
+        data["cut"] = not data["final"] and segment < last[session]
     return list(selected.values())
 
 
@@ -463,13 +469,15 @@ def surface_methods():
 
 class Summary:
     def __init__(self, data, index, symbols):
-        self.files = len(data)
+        self.files = 0
         self.frames = sum(d["frames"] for d in data)
         self.versions = sorted({f'{d["plugin"]} ({d["build"]})' for d in data})
         self.modes = {d["mode"] for d in data}
         self.tasks = Counter()
         self.phases = sorted({d["phase"] for d in data})
         self.problems = set()
+        self.lost = set()
+        self.idle = 0
         self.uncertain = set()
         self.modules = defaultdict(Stats)
         self.functions = defaultdict(Stats)
@@ -481,6 +489,15 @@ class Summary:
         self.deferred = 0
         surface = surface_methods()
         for segment in data:
+            if segment["health"]["presentHook"] and not segment["frames"]:
+                # Loading cut short by the exit: no frame to average over, but a call there is still a call.
+                self.idle += 1
+                for row in segment["rows"]:
+                    for role in set(origin(index, symbols, segment["modules"], row).roles()):
+                        if isinstance(role, int):
+                            self.roles[role][f"{row[1]}.{row[2]}"] += row[7]
+                continue
+            self.files += 1
             self.health(segment)
             task = None
             if segment["phase"] == "mission":
@@ -523,7 +540,7 @@ class Summary:
 
     def health(self, segment):
         health = segment["health"]
-        if not segment["final"]:
+        if segment["cut"]:
             self.problems.add("final=false")
         if not health["presentHook"]:
             self.problems.add("presentHook=false")
@@ -532,6 +549,7 @@ class Summary:
                 self.problems.add(f"{name}={health[name]}")
         for kind, method, count in health["lost"]:
             if count:
+                self.lost.add(f"{kind}.{method}")
                 self.problems.add(f"lost {kind}.{method}={count}")
 
     def header(self, prefix, show_time):
@@ -540,7 +558,8 @@ class Summary:
             return
         missions = ", ".join(f"{content}/{mission} ({frames} 帧)"
                              for (content, mission), frames in sorted(self.tasks.items()))
-        print(f"**{prefix}文件 {self.files}** · 插件 {escape(', '.join(self.versions))} · "
+        idle = f" (另有 {self.idle} 段 0 帧，不计入)" if self.idle else ""
+        print(f"**{prefix}文件 {self.files}**{idle} · 插件 {escape(', '.join(self.versions))} · "
               f"阶段 {', '.join(self.phases)} · 任务 (content/mission) {missions or '—'} · "
               f"{self.frames} 帧 · 模式 {', '.join(map(str, sorted(self.modes)))} · "
               f"健康 {'不完整' if self.problems else '完整'}\n")
@@ -669,7 +688,8 @@ def compare(args, index, a, b, comparable):
 def zero(targets, index, a, b, gaps):
     reasons = []
     for name, group, gap in zip("AB", (a, b), gaps):
-        problems = sorted(group.problems | gap)
+        # Unrecorded calls keep their method, so each function answers for its own below.
+        problems = sorted({p for p in group.problems if not p.startswith("lost")} | gap)
         if problems:
             reasons.append(f"{name} 不完整 " + ", ".join(problems))
     if b.uncertain:
@@ -693,6 +713,10 @@ def zero(targets, index, a, b, gaps):
             status = max(status, 1)
             continue
         why = list(reasons)
+        # What A failed to record may be a method of this function that nobody saw.
+        unseen = b.lost & (a.lost | a.roles[target].keys())
+        if unseen:
+            why.append("B 丢过 " + ", ".join(sorted(unseen)))
         if not before:
             why.append("A 的同一任务中次数为 0")
         if target in b.hidden or any(index.chain(target, *call) is not None for call in b.foreign):
