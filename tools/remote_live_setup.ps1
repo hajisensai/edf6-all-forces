@@ -105,6 +105,7 @@ try {
     try { Set-Clipboard $info } catch { }
     Write-Host "`n弄好了！把下面两行发给朋友（已经复制好，直接去微信里粘贴就行）：`n" -ForegroundColor Green
     Write-Host $info -ForegroundColor Yellow
+    Write-Host "`n如果这台电脑还没玩过 EDF6：请先从 Steam 打开一次，看到主菜单后退出。"
     Write-Host "`n平时保持开机、插着电、开着盖、Steam 登录着就可以。插电时的自动睡眠已经关掉（屏幕照常会黑）。"
 } catch {
     Write-Host "`n没弄成，把这个窗口截图发给朋友：" -ForegroundColor Red

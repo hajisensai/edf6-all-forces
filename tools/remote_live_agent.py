@@ -201,6 +201,18 @@ def start(job: str) -> int:
         time.sleep(1)
 
 
+def epic_services() -> bool:
+    """Epic Online Services installed: Steam installs it (the game's installscript.vdf) at the first launch from Steam,
+    which the tests skip; without it the game stops at "ErrorCode: 2_0" (2026-12-31, the first laptop)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Epic Games\EOS\UserHelper', 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as key:
+            return os.path.isfile(winreg.QueryValueEx(key, 'Path')[0])
+    except OSError:
+        return False
+
+
 def check() -> int:
     sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import gamedir
@@ -215,6 +227,7 @@ def check() -> int:
             (stamp == gamedir.EDF_STAMP, f'EDF.dll stamp: {stamp:#x}' if stamp else 'EDF.dll stamp: none'),
             (os.path.isfile(os.path.join(game or '', 'winmm.dll')), 'EDFModLoader (winmm.dll)'),
             (os.path.isfile(os.path.join(plugins, 'EDF6VehicleCrew.ini')), 'EDF6VehicleCrew installed'),
+            (epic_services(), 'Epic Online Services (start EDF6 once from Steam, up to its main menu)'),
             ('steam.exe' in tasks.lower(), 'Steam running'),
             (not on_battery(), 'on mains power'),
             (bool(gpu), f'GPU: {gpu}'),

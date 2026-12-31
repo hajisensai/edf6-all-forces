@@ -207,6 +207,20 @@ def hide(hwnd: int) -> None:
     user32.SetWindowPos(hwnd, 1, left, 0, 0, 0, 0x0001 | 0x0010)   # HWND_BOTTOM, SWP_NOSIZE | SWP_NOACTIVATE
 
 
+def where(hwnd: int) -> str:
+    """Where the game's window is, measured: off screen, or what the screen shows at the middle of it."""
+    box = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(box))
+    if box.left >= user32.GetSystemMetrics(76) + user32.GetSystemMetrics(78):
+        return 'off screen'
+    at = wt.POINT((box.left + box.right) // 2, (box.top + box.bottom) // 2)
+    user32.WindowFromPoint.restype, user32.WindowFromPoint.argtypes = wt.HWND, [wt.POINT]
+    user32.GetAncestor.restype, user32.GetAncestor.argtypes = wt.HWND, [wt.HWND, wt.UINT]
+    top = user32.GetAncestor(user32.WindowFromPoint(at), 2)   # GA_ROOT
+    return (f'on screen ({box.left}, {box.top}, {box.right}, {box.bottom}), '
+            + ('in front' if top == hwnd else f'covered at its middle by window {top or 0:#x}'))
+
+
 class DesktopWatch:
     """What a background run does to the user's desktop, sampled every 20 ms from outside the game: the foreground
     window's process, the cursor clip and the cursor. `nudge()` moves the real cursor 40 px and back and tells whether
@@ -662,7 +676,7 @@ def launch(game: str) -> gamelaunch.Game:
     global priority
     priority = set_priority(started.pid)
     print(f'EDF6.exe {started.pid} at {priority} priority')
-    print('window', hex(started.hwnd), f'off screen (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
+    print('window', hex(started.hwnd), f'{where(started.hwnd)} (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
     return started
 
 
