@@ -110,6 +110,7 @@
     bool poseCommitAudit=false;     // audit captured poses at the next registration or flush and again at window close; sampled per update window
     bool objectCommitFold=false;    // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
     bool slot5Work=false;
+    bool airframeCoarseShape=false; // offline only, after construction the selected flight body keeps its shape until release
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
     bool bulletBlocks=false;        // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
@@ -845,6 +846,7 @@
     n.poseCommitAudit=ReadBool(L"PoseCommitAudit",n.poseCommitAudit);
     n.objectCommitFold=ReadBool(L"ObjectCommitFold",n.objectCommitFold);
     n.slot5Work=ReadBool(L"Slot5Work",n.slot5Work);
+    n.airframeCoarseShape=ReadBool(L"AirframeCoarseShape",n.airframeCoarseShape);
     n.scenePool=ReadBool(L"ScenePool",n.scenePool);
     n.scenePoolHelp=ReadBool(L"ScenePoolHelp",n.scenePoolHelp);
     n.bulletBlocks=ReadBool(L"BulletBlocks",n.bulletBlocks);

@@ -20,7 +20,7 @@ set(EDF6_GAME_DIR "" CACHE PATH "Optional EDF6 game directory for read-only gene
 set(EDF6_NATIVE_DLL "" CACHE FILEPATH "Optional supported EDF.dll for isolated native checks (tools/check.py sets it from pylib/gamedir)")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp src/modules_load.cpp src/heli.cpp src/ground.cpp src/jet.cpp src/jet_flight.cpp src/jet_combat.cpp src/jet_carrier.cpp src/jet_bay.cpp src/jet_spawn.cpp src/jet_hooks.cpp src/airstrike.cpp src/loadout.cpp src/subcarrier.cpp src/carrierlaser.cpp src/hud.cpp src/hud_text.cpp src/hud_vehicle.cpp src/hud_air.cpp src/hud_map.cpp src/hud_scope.cpp src/launcher.cpp src/barga_aim.cpp src/katyusha.cpp src/highcam.cpp src/helisight.cpp src/jetsound.cpp src/jetaudio.cpp src/playerjet.cpp src/missile.cpp src/stores.cpp src/bigworld.cpp src/edf41sound.cpp src/edf41ai.cpp src/edf41leaf.cpp src/edf41classes.cpp src/edf41_persist.cpp src/edf41mother.cpp src/edf41fortress.cpp src/edf41dragon.cpp src/fieldshare.cpp src/jetprops.cpp src/booster.cpp src/shield.cpp src/body_box.cpp src/view.cpp src/mission.cpp src/mission_watch.cpp src/crash_dump.cpp src/body506.cpp src/physics.cpp src/drill.cpp src/gear.cpp src/netprobe.cpp src/glyphs.cpp src/edf5campaign.cpp src/edf5online.cpp src/turretaim.cpp src/rounds.cpp src/vhud.cpp src/stockgauge.cpp src/warn.cpp src/payload.cpp src/seatswitch.cpp src/sidecar.cpp src/turretcam.cpp src/vehsound.cpp src/blastsound.cpp src/sightzoom.cpp src/drivegear.cpp src/ground_drive.cpp)
+add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp src/modules_load.cpp src/heli.cpp src/ground.cpp src/jet.cpp src/jet_flight.cpp src/jet_combat.cpp src/jet_carrier.cpp src/jet_bay.cpp src/jet_spawn.cpp src/jet_hooks.cpp src/airstrike.cpp src/loadout.cpp src/subcarrier.cpp src/carrierlaser.cpp src/hud.cpp src/hud_text.cpp src/hud_vehicle.cpp src/hud_air.cpp src/hud_map.cpp src/hud_scope.cpp src/launcher.cpp src/barga_aim.cpp src/katyusha.cpp src/highcam.cpp src/helisight.cpp src/jetsound.cpp src/jetaudio.cpp src/playerjet.cpp src/missile.cpp src/stores.cpp src/bigworld.cpp src/edf41sound.cpp src/edf41ai.cpp src/edf41leaf.cpp src/edf41classes.cpp src/edf41_persist.cpp src/edf41mother.cpp src/edf41fortress.cpp src/edf41dragon.cpp src/fieldshare.cpp src/jetprops.cpp src/booster.cpp src/shield.cpp src/body_box.cpp src/view.cpp src/mission.cpp src/mission_watch.cpp src/crash_dump.cpp src/body506.cpp src/airframe_shape.cpp src/physics.cpp src/drill.cpp src/gear.cpp src/netprobe.cpp src/glyphs.cpp src/edf5campaign.cpp src/edf5online.cpp src/turretaim.cpp src/rounds.cpp src/vhud.cpp src/stockgauge.cpp src/warn.cpp src/payload.cpp src/seatswitch.cpp src/sidecar.cpp src/turretcam.cpp src/vehsound.cpp src/blastsound.cpp src/sightzoom.cpp src/drivegear.cpp src/ground_drive.cpp)
 # The sources the vehicles' sounds are made by (src/trace_rec.cpp records a run of them, tests/vehsound_replay_test.cpp
 # plays it back): their hash in a recording's header and in the replay, which holds a recording made from the same sources
 # to exactly what the game did (docs/notes/trace-replay.md).
@@ -2540,6 +2540,11 @@ set_tests_properties(npc_mech_aim_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONM
 add_test(NAME npc_backpack_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_backpack_guard.py")
 add_test(NAME npc_backpack_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_backpack_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(npc_backpack_native PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(airframe_shape_test EXCLUDE_FROM_ALL tests/airframe_shape_test.cpp)
+target_include_directories(airframe_shape_test PRIVATE src)
+target_compile_options(airframe_shape_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks airframe_shape_test)
+add_test(NAME airframe_shape COMMAND airframe_shape_test)
 add_executable(airframe_constructor_test EXCLUDE_FROM_ALL tests/airframe_constructor_test.cpp)
 target_link_libraries(airframe_constructor_test PRIVATE edf6common)
 target_compile_options(airframe_constructor_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
@@ -2751,6 +2756,14 @@ target_compile_options(voxel_shape_native_test PRIVATE /W4 /WX /utf-8 /permissiv
 add_dependencies(offline_checks voxel_shape_native_test)
 add_test(NAME voxel_shape_native COMMAND voxel_shape_native_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(voxel_shape_native PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(airframe_shape_native_test EXCLUDE_FROM_ALL tests/airframe_shape_native_test.cpp
+    src/airframe_shape.cpp src/voxel_havok_shape.cpp src/voxel_collision.cpp src/voxel_motion_rules.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(airframe_shape_native_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(airframe_shape_native_test PRIVATE edf6common)
+target_compile_options(airframe_shape_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks airframe_shape_native_test)
+add_test(NAME airframe_shape_native COMMAND airframe_shape_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(airframe_shape_native PROPERTIES SKIP_RETURN_CODE 77)
 # The voxel surface's compute shaders (src/voxel_shaders.h), compiled here: whatever builds src/voxel_surface.cpp calls
 # edf6_voxel_shaders(<target>) to have their bytecode, voxel_shaders_code.inc.
 add_executable(voxel_shader_compile EXCLUDE_FROM_ALL tools/voxel_shader_compile.cpp)

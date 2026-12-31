@@ -98,6 +98,7 @@
 #include "nan_watch.h"
 #include "cling_hit.h"
 #include "sync_load_probe.h"
+#include "airframe_shape.h"
 #include "fixed_wing.h"
 #include "physical_recoil.h"
 #include "loadtime.h"
@@ -388,6 +389,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSceneMeasure,"scene measure",kLoadOnly) \
     M(kPerfD0,"perf d0",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
+    M(kAirframeShape,"airframe shape",nullptr) \
     M(kFixedWing,"fixed wing",kLoadOnly) \
     M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
     M(kLoadTime,"load time","the launch's load count and the load in progress: a load spans the mission start's reset (loadtime.h)") \
@@ -709,6 +711,7 @@ constexpr ResetEntry kResets[]={
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
     {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
     {RP::kMissionState,Id::kSimLod,&Call<&simlod::Reset>},
+    {RP::kMissionState,Id::kAirframeShape,&Call<&airframe::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},

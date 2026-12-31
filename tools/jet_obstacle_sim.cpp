@@ -249,6 +249,11 @@ bool StoreLands(const Store& s,float,float* at,float* sec,const rounds::AimWindo
 void NpcGear(unsigned char*,float,float) noexcept {}
 void JetFlames(const unsigned char*,float,bool,ULONGLONG) noexcept {}
 void JetSmoke(const unsigned char*,bool,ULONGLONG) noexcept {}
+// The flight simulators have no Havok world or tagged ragdoll.
+namespace airframe {
+bool Install() noexcept {return false;}
+void* CoarseFor(void*) noexcept {return nullptr;}
+}
 bool JetBodyStep(unsigned char*,float*,float*) noexcept { return false; }
 bool JetHeldStep(unsigned char*,float*,float*) noexcept { return false; }
 bool SubBodyStep(unsigned char*,float*,float*) noexcept { return false; }
