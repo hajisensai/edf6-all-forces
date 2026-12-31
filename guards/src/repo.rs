@@ -120,7 +120,7 @@ impl Repo {
             let name = entry.file_name().into_string().map_err(|n| format!("{folder}: {n:?}"))?;
             let rel = format!("{folder}/{name}");
             if entry.file_type().map_err(|e| format!("{rel}: {e}"))?.is_dir() {
-                if deep {
+                if deep && name != "__pycache__" {   // what Python left there, not a source
                     out.extend(self.list(&rel, ext, true)?);
                 }
             } else if ext.iter().any(|e| name.ends_with(e)) {

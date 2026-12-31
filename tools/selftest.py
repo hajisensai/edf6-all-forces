@@ -8253,8 +8253,11 @@ def air_chase_wired() -> None:
     assert srcscan.has(heli, 'f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); });') and heli.count('held())return;') >= 3
     assert srcscan.has(src('src/ground.cpp'), 'if(HoldFire(p.self,object))return;')
     hook = src('src/damagestats.cpp').split('std::uintptr_t __fastcall DamageHook(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const Before b=Read(obj);' in hook and 'if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a))' in hook
-    assert '\n        }\n        NoteWasted(obj,a,b);' in hook, 'feedback must run outside the statistics/kill block'
+    # Read before stock and again after it: a lethal call can take the enemy's lock points before it returns.
+    before, _, after = hook.partition('damageNext(obj,gdi,r8,r9)')
+    assert 'b=Read(obj);' in before and 'const bool observe=b.ok && (!b.dead || on)' in before
+    assert 'after=observe ? Read(obj)' in after and 'if(after.ok && ' in after
+    assert '\n        NoteWasted(obj,a,b);' in after, 'feedback must run outside the statistics/kill block'
     assert hook.count('HitTag(a,tag)') == 1 and '!b.dead && a.dead && VehiclerLogisticsWanted()' in hook
     assert resets('ResetWastedFire')
     cm = src('CMakeLists.txt')

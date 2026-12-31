@@ -139,6 +139,7 @@ bool InsetVisible(IDXGISwapChain* chain) {
     REQUIRE(painted);
     return true;
 }
+bool noDesktop=false;
 bool PresentOrder(ID3D11Device* d) {
     ComPtr<IDXGIDevice> dxgi;OK(d->QueryInterface(IID_PPV_ARGS(&dxgi)));
     ComPtr<IDXGIAdapter> adapter;OK(dxgi->GetAdapter(&adapter));
@@ -150,7 +151,13 @@ bool PresentOrder(ID3D11Device* d) {
     REQUIRE(desc.OutputWindow);
     ComPtr<IDXGISwapChain> chain;
     crew::colourHook=crew::hudHooks=true;
-    OK(crew::CreateSwapChainHook(factory.Get(),d,&desc,&chain));
+    const HRESULT made=crew::CreateSwapChainHook(factory.Get(),d,&desc,&chain);
+    if(made==DXGI_ERROR_NOT_CURRENTLY_AVAILABLE) {   // a service session (the build machine's ssh) has no desktop to present on
+        noDesktop=true;
+        DestroyWindow(desc.OutputWindow);
+        return true;
+    }
+    OK(made);
     static bool restored=false,probed=false,recorded=false;
     crew::beforePresent=[](void* c) noexcept {restored=PaintInset(static_cast<IDXGISwapChain*>(c));};
     crew::probePresent=[](void* c) noexcept {probed=InsetVisible(static_cast<IDXGISwapChain*>(c));};
@@ -203,5 +210,6 @@ int main(int argc,char** argv) {
     if(argc!=2 || std::strcmp(argv[1],"--hud-warp"))return 2;
     if(!HudWarp())return 1;
     std::printf("hud_msaa_pair: %u checks\n",checks);
-    return 0;
+    if(noDesktop)std::printf("SKIP the present order: no desktop in this session\n");
+    return noDesktop ? 77 : 0;
 }

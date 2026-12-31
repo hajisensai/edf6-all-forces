@@ -158,6 +158,7 @@ SCANNED: dict[str, tuple[str, ...]] = {
     'tests/perfrun_test.py::scenario_files': (),                # a temporary game folder's mission
     'tests/save_backup_test.py::<module>': (),                  # a temporary save folder
     'tests/test_worldmap_pack.py::DeveloperFolder': (),         # the developer's model folder (not tracked)
+    'tools/remote_check.py::publish_labels': (),                # the snapshot's own labels, only by --write-labels
     'tools/voxel_check.py::generated': (),                      # the model pack's plans (not tracked)
     'tools/selftest.py::_cmake_plugins': ('CMakeLists.txt', '*/CMakeLists.txt'),
     'tools/selftest.py::edf41_outfits_shipped': ('edf41port/outfits/*',),   # edf41_outfits.FILES
