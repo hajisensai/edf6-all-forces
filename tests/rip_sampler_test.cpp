@@ -50,6 +50,22 @@ bool Run(bool exits) {
     } else ok = false;
     if (!exits) {
         ok &= Check(ResumeThread(child.hThread) == 0, "zero suspend count after sampling");
+        NT_TIB bounds{};
+        const bool bounded = rip::Bounds(child.hProcess, child.hThread, bounds);
+        const auto result = rip::Take(child.hProcess, child.hThread, ctx);
+        ok &= Check(ResumeThread(child.hThread) == 0, "zero suspend count before unwind");
+        const auto top = reinterpret_cast<DWORD64>(bounds.StackBase);
+        ok &= Check(bounded && result == rip::Capture::ready && rip::stack.base == ctx.Rsp &&
+                    ctx.Rsp < top && rip::stack.size == (std::min<DWORD64>)(65536, top - ctx.Rsp),
+                    "capture stops at stack base or 64 KiB");
+        bool restored = true;
+        HANDLE queryOnly = OpenThread(THREAD_QUERY_INFORMATION, FALSE, child.dwThreadId);
+        if (queryOnly) {
+            // No suspend right on this handle. A failed resume must not be reported as success.
+            rip::Suspension guard(queryOnly, restored);
+        }
+        ok &= Check(queryOnly && !restored, "resume failure reported");
+        if (queryOnly) CloseHandle(queryOnly);
         std::ofstream(done) << "done";
     }
     if (WaitForSingleObject(child.hProcess, 3000) != WAIT_OBJECT_0) {
