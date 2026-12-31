@@ -22,6 +22,7 @@ import allforces_launch
 import drive
 import gamedir
 import perfrun
+import live_place
 import save_backup
 import sgo
 
@@ -262,4 +263,4 @@ def main():
 
 
 if __name__=='__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__, lambda a: '--run' in a))

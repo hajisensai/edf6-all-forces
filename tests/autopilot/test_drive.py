@@ -14,6 +14,7 @@ from contextlib import contextmanager, redirect_stdout
 from unittest.mock import Mock, patch
 
 
+os.environ['EDF6_LIVE_HERE'] = '1'   # its launches are fakes: nothing to hand to a laptop (pylib/live_place.py)
 spec = importlib.util.spec_from_file_location('autopilot_drive', Path(__file__).with_name('drive.py'))
 drive = importlib.util.module_from_spec(spec)
 with patch.object(ctypes, 'WinDLL', side_effect=lambda *a, **k: Mock()):
@@ -397,6 +398,25 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(drive.command_main(['restore']), 0)
             self.assertFalse((af / (drive.NAME + '.session.json')).exists())
 
+    def test_restore_unmounts_only_what_a_dead_process_mounted(self):
+        import allforces_launch
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        own = self.plugins / 'owner.dll'
+        own.write_bytes(b'owner')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), redirect_stdout(io.StringIO()):
+            allforces_launch.mount(self.game, for_game=True)
+            drive.install(self.game)
+            self.assertEqual(drive.command_main(['restore']), 0)    # this process has it mounted: it is alive
+            self.assertTrue(allforces_launch.is_mounted(self.game))
+            drive.install(self.game)
+            with patch.object(allforces_launch, 'processes', return_value=[]):
+                self.assertEqual(drive.command_main(['restore']), 0)
+        self.assertFalse(allforces_launch.is_mounted(self.game))
+        self.assertEqual(own.read_bytes(), b'owner')
+        self.assertTrue((af / 'EDF6VehicleCrew.dll').is_file())
+
     def test_restore_conflicting_profiles(self):
         af = Path(self.game, 'Mods-AllForces', 'Plugins')
         af.mkdir(parents=True)
@@ -751,7 +771,7 @@ class DriverTest(unittest.TestCase):
         payload = json.dumps(dict(session=session, segment=0, health=dict(vptrLost=1, lost=[], droppedCalls=3)))
 
         def launch(game):
-            self.assertEqual(ini.read_bytes(), original + b'D3DCalls=1\r\n')
+            self.assertEqual(ini.read_bytes(), original + b'CommandHintShown=1\r\nD3DCalls=1\r\n')
             record.parent.mkdir()
             record.write_text(payload, encoding='utf-8')
             self.path('.log').write_text(SILENT)
@@ -828,7 +848,7 @@ class DriverTest(unittest.TestCase):
         for failure, options in ((None, {'calls': 0}), (OSError('locked'), {'ini': ('D3DCalls=1',)})):
             with patch.object(drive.records, 'existing', side_effect=failure), patch.object(drive.records, 'collect') as collect, \
                  patch.object(drive, 'launch', side_effect=lambda game: self.assertEqual(
-                     ini.read_bytes(), b'[VehicleCrew]\nD3DCalls=0\n')) as launch, \
+                     ini.read_bytes(), b'[VehicleCrew]\nD3DCalls=0\nCommandHintShown=1\n')) as launch, \
                  patch.object(drive, 'wait_for', return_value=False), redirect_stdout(io.StringIO()):
                 drive.run(self.game, 'RM015', 1, 0, None, **options)
             launch.assert_called_once()
@@ -904,7 +924,7 @@ class DriverTest(unittest.TestCase):
             drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll', f'{sgo}=OBJECT/X.SGO'),
                       ini=('AirdropTest=2',), calls=0)
         self.assertEqual(seen[0][0], b'our build')
-        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nAirdropTest=2\r\nD3DCalls=0\r\n')
+        self.assertEqual(seen[0][1], b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\nCommandHintShown=1\r\nAirdropTest=2\r\nD3DCalls=0\r\n')
         self.assertEqual(seen[0][2], b'sgo')
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertEqual(ini.read_bytes(), b'\xef\xbb\xbf; comment\r\n[VehicleCrew]\r\nEnabled=1\r\n')
@@ -1711,7 +1731,7 @@ class DriverTest(unittest.TestCase):
             on_window(123)
             return self.child(9, 123, 8)
         with patch.object(drive, 'user32', u), patch.object(drive, 'set_priority'), \
-                patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide,              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
+                patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide, patch.object(drive, 'where', return_value='off screen'),              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
             self.assertEqual(drive.launch(self.game).pid, 9)
         self.assertEqual(seen, [self.game])
         hide.assert_called_once_with(123)

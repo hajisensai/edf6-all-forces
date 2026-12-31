@@ -25,7 +25,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EDF6_APP = 2291060
 IDLE_MIN_S = 300        # the owner touched the mouse or keyboard less than this ago: the laptop is in use
 START_WAIT_S = 60
+STEAM_WAIT_S = 120
 KEEP_JOBS = 5
+BUSY = 77               # another test took the laptop first: remote_live.py waits
 REFUSED = 76            # not one of ours elsewhere (gamelease's WAIT_EXPIRED is 75)
 JOB_NAME = re.compile(r'\d{8}-\d{6}-[0-9a-f]{4}')
 
@@ -94,6 +96,64 @@ def in_use() -> str | None:
     return 'the laptop runs on battery' if on_battery() else None
 
 
+def wrong_mods(keep: list[str]) -> str | None:
+    """Why the game folder is not as the tests need it. The pack is in Mods-AllForces, in Mods only while it is mounted
+    (allforces_launch.py). `keep`: folders the owner wants left alone; one that is gone may be his Mods of the moment."""
+    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+    import gamedir
+    game = gamedir.find_or_dev()
+    gone = [name for name in keep if not os.path.isdir(os.path.join(game, name))]
+    if gone:
+        return f'{", ".join(gone)} not in {game}: the owner plays with it now?'
+    if any(os.path.isfile(os.path.join(game, mods, '.edf6vc_files.json')) for mods in ('Mods-AllForces', 'Mods')):
+        return None
+    return f'the pack is not installed in {game}'
+
+
+def steam_up() -> str | None:
+    """Steam running and signed in, started in the background when the owner does not have it start with Windows."""
+    import winreg
+
+    def value(key: str, name: str):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                return winreg.QueryValueEx(k, name)[0]
+        except OSError:
+            return None
+
+    def running() -> bool:
+        found = subprocess.run(['tasklist', '/fi', 'imagename eq steam.exe'], capture_output=True, text=True, errors='replace',
+                               creationflags=subprocess.CREATE_NO_WINDOW).stdout
+        return 'steam.exe' in found.lower()
+
+    def signed_in() -> bool:
+        return running() and bool(value(r'Software\Valve\Steam\ActiveProcess', 'ActiveUser'))
+
+    if signed_in():
+        return None
+    exe = value(r'Software\Valve\Steam', 'SteamExe')
+    if not exe or not os.path.isfile(exe):
+        return 'Steam is not installed for this user'
+    if not running():    # normal priority: this task is below it, and the owner's games would inherit that from this Steam
+        subprocess.Popen([exe, '-silent'], cwd=os.path.dirname(exe), creationflags=subprocess.NORMAL_PRIORITY_CLASS)
+    deadline = time.time() + STEAM_WAIT_S
+    while time.time() < deadline:
+        time.sleep(2)
+        if signed_in():
+            time.sleep(10)    # signed in; its own windows and updates settle
+            return None
+    return f'Steam is not signed in ({STEAM_WAIT_S} s waited)'
+
+
+def make_folders(job: str, args: list[str]) -> None:
+    """The folders of the outputs ARGS name: they exist where the command was typed."""
+    for arg in args[1:]:
+        word = arg.partition('=')[2] if arg.startswith('--') else arg
+        rel = os.path.normpath(word)
+        if re.fullmatch(r'[^=:*?"<>|]+', word) and os.path.dirname(rel) and not os.path.isabs(rel) and not rel.startswith('..'):
+            os.makedirs(os.path.join(job, os.path.dirname(rel)), exist_ok=True)
+
+
 def back_up_saves(job: str) -> None:
     saves = os.path.join(os.environ['LOCALAPPDATA'], 'EarthDefenceForce6', 'SAVE_DATA')
     if os.path.isdir(saves):
@@ -114,7 +174,7 @@ def pack_results(job: str, since: float) -> None:
     out = os.path.join(job, 'results.tar.gz')
     with tarfile.open(out + '.tmp', 'w:gz') as tar:
         for base, dirs, files in os.walk(job):
-            dirs[:] = [d for d in dirs if d not in ('__pycache__', 'saves-before', 'symbols')]
+            dirs[:] = [d for d in dirs if d not in ('__pycache__', 'saves-before', 'symbols', '.temp')]
             for name in files:
                 path = os.path.join(base, name)
                 if not name.startswith('results.tar.gz') and os.path.getmtime(path) >= since:
@@ -133,18 +193,30 @@ def exec_job(job: str) -> int:
     with open(os.path.join(job, 'job.log'), 'w', encoding='utf-8', buffering=1) as log:
         try:
             # One at a time: a second one would wait for the game and start whenever that is free, the owner back or not.
-            turn = lock(os.path.join(os.path.dirname(job), 'running'))
-            why = None if spec['anyway'] else in_use() if turn else 'another test runs there'
+            running = os.path.join(os.path.dirname(job), 'running')
+            turn = lock(running)
+            until = time.time() + 4    # remote_live.py's probe holds it for a moment
+            while not turn and time.time() < until:
+                time.sleep(1)
+                turn = lock(running)
+            why = None if not turn else (None if spec['anyway'] else in_use()) or wrong_mods(spec.get('keep', [])) or steam_up()
             bad = wrong_files(job, spec['sha256'])
-            if why:
+            if not turn:
+                rc = BUSY
+            elif why:
                 rc = REFUSED
-                log.write(f'remote_live: not started: {why}; --anyway runs all the same (ask the owner first)\n')
+                log.write(f'remote_live: not started: {why} (--anyway: although the owner uses it; ask them first)\n')
             elif bad:
                 log.write(f'remote_live: not started: these arrived damaged: {bad}\n')
             else:
                 back_up_saves(job)
                 python = os.path.join(os.path.dirname(sys.executable), 'python.exe')
-                env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+                env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
+                           EDF6_LIVE_HERE='1')    # pylib/live_place.py: this is where it runs
+                os.makedirs(os.path.join(job, 'out'), exist_ok=True)
+                make_folders(job, spec['args'])
+                env['TEMP'] = env['TMP'] = os.path.join(job, '.temp')    # with everything else of ours, off the system drive
+                os.makedirs(env['TEMP'], exist_ok=True)
                 if spec.get('visible'):
                     env['EDF6_LIVE_VISIBLE'] = env['EDF6_NORMAL_PRIORITY'] = '1'
                     # A task starts below normal, and what it starts inherits that: nobody is there to make way for.
@@ -169,7 +241,7 @@ def clean_up_cut_off(job: str) -> bool:
     runs, say): the job stays open, so the next fetch tries again."""
     back = True
     with open(os.path.join(job, 'job.log'), 'a', encoding='utf-8') as log:
-        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 6 h limit); putting the game back\n')
+        log.write('\nremote_live: the test was cut off there (restart, sign-out or the 12 h limit); putting the game back\n')
         log.flush()
         drive = os.path.join(job, 'tests', 'autopilot', 'drive.py')
         if os.path.isfile(drive):
@@ -197,7 +269,15 @@ def prune(jobs: str) -> None:
         path = os.path.join(jobs, name)
         if not os.path.exists(os.path.join(path, 'started')) and time.time() - os.path.getmtime(path) > 86400:
             shutil.rmtree(path, ignore_errors=True)
-    for name in done[:-KEEP_JOBS]:
+    ran = []
+    for name in done:
+        with open(os.path.join(jobs, name, 'rc'), encoding='utf-8') as f:
+            if f.read().strip() not in (str(BUSY), str(REFUSED)):    # those hold no results
+                ran.append(name)
+                continue
+        if time.time() - os.path.getmtime(os.path.join(jobs, name, 'rc')) > 3600:
+            shutil.rmtree(os.path.join(jobs, name), ignore_errors=True)
+    for name in ran[:-KEEP_JOBS]:
         shutil.rmtree(os.path.join(jobs, name), ignore_errors=True)
 
 
@@ -210,7 +290,7 @@ def launch_task(job: str) -> None:
     script = f'''$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $a = New-ScheduledTaskAction -Execute {q(pythonw)} -Argument {q(f'"{os.path.abspath(__file__)}" exec "{job}"')}
 $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 6)
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 12)
 Register-ScheduledTask -TaskName {q(name)} -Action $a -Principal $p -Settings $s -Force | Out-Null
 Start-ScheduledTask -TaskName {q(name)}'''
     subprocess.run(['powershell', '-NoProfile', '-Command', script], check=True)
@@ -226,13 +306,17 @@ def start(job: str) -> int:
     started, rc, log = (os.path.join(job, n) for n in ('started', 'rc', 'job.log'))
     if not os.path.exists(started):
         prune(os.path.dirname(job))
-        launch_task(job)
+        try:
+            launch_task(job)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(f'remote_live: the task could not be made: {e}', flush=True)
+            return REFUSED
         deadline = time.time() + START_WAIT_S
         while not os.path.exists(started):
             if time.time() > deadline:
                 drop_task(job)
                 print('remote_live: the task did not start: is the owner logged in to Windows?', flush=True)
-                return 1
+                return REFUSED
             time.sleep(0.5)
     at = 0
     while True:

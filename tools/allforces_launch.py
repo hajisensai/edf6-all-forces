@@ -25,6 +25,7 @@ from typing import Callable, Iterator
 
 import modfiles
 from i18n import tr
+from processes import processes
 
 AF_DIR = modfiles.AF_DIR
 BACKUP_DIR = 'Mods-VanillaBackup'
@@ -220,6 +221,12 @@ def recover(game: str) -> bool:
     if edf6_running():
         return False
     return unmount(game)
+
+
+def abandoned(game: str) -> bool:
+    """Mounted by a process that is gone (cut off, a restart): nobody else will unmount it."""
+    state = _read_state(_paths(game)[3])
+    return state is not None and state.get('pid') not in {pid for pid, _, _ in processes()}
 
 
 def mount(game: str, *, for_game: bool = False) -> None:

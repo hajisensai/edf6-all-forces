@@ -30,6 +30,7 @@ import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+import live_place  # noqa: E402
 import smokecap_analyze  # noqa: E402
 
 DEFAULT_MISSION = 'range:1'
@@ -129,4 +130,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

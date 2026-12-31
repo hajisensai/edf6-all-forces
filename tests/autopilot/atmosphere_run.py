@@ -21,6 +21,7 @@ import drive
 import gamedir
 import gamelease
 import perfrun
+import live_place
 
 
 def digest(path: Path):
@@ -803,4 +804,4 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__))

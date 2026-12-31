@@ -1,0 +1,113 @@
+"""A real-game test goes to a laptop when there is one (pylib/live_place.py), with the local files its command names
+(tools/remote_live.py localize). Offline: no laptop, no game."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import live_place
+import remote_live
+
+SCRIPT = os.path.join(live_place.ROOT, 'tests', 'autopilot', 'drive.py')
+
+
+class HandOver(unittest.TestCase):
+    def go(self, args, laptops, env=None, launches=None):
+        """(ran here, the command handed over)"""
+        with tempfile.TemporaryDirectory() as d:
+            config = os.path.join(d, 'remote-live.json')
+            if laptops is not None:
+                with open(config, 'w', encoding='utf-8') as f:
+                    json.dump(laptops, f)
+            here, child = Mock(return_value=0), Mock(return_value=Mock(returncode=live_place.NOT_RUN))
+            base = {k: v for k, v in os.environ.items() if k != live_place.HERE}
+            with patch.object(live_place, 'CONFIG', config), patch.object(live_place.subprocess, 'run', child), \
+                    patch.object(sys, 'argv', ['x', *args]), patch.dict(os.environ, base | (env or {}), clear=True):
+                rc = live_place.run(here, SCRIPT, launches)
+        self.assertEqual(rc, 0 if here.called else live_place.NOT_RUN)
+        return here.called, child.call_args and child.call_args[0][0][2:]
+
+    def test_goes_to_the_laptop(self):
+        self.assertEqual(self.go(['run', 'range'], {'a': {}}), (False, ['run', 'tests/autopilot/drive.py', 'run', 'range']))
+
+    def test_stays_here(self):
+        for args, laptops, env, launches in (
+                (['run'], None, None, None), (['run'], {}, None, None), (['run'], {'a': {}}, {live_place.HERE: '1'}, None),
+                (['--help'], {'a': {}}, None, None), (['--report=x'], {'a': {}}, None, None), (['restore'], {'a': {}}, None, lambda a: a[:1] == ['run'])):
+            with self.subTest(args=args, laptops=laptops, env=env):
+                self.assertEqual(self.go(args, laptops, env, launches), (True, None))
+
+
+class Localize(unittest.TestCase):
+    def test_paths(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
+            def make(folder, *names):
+                for name in names:
+                    path = os.path.join(folder, *name.split('/'))
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, 'w', encoding='utf-8') as f:
+                        f.write(name)
+                return os.path.join(folder, *names[0].split('/'))
+            case = make(root, 'tmp/case.json')
+            dll = make(other, 'EDF6VehicleCrew.dll', 'EDF6AutoTurret.dll', 'notes.txt')
+            make(other, 'assets/a/b.sgo')
+            with patch.object(remote_live, 'ROOT', root):
+                args, files = remote_live.localize([
+                    's.py', 'run', 'range:8', '--ini', 'KEY=1', case, f'{dll}=Plugins/EDF6VehicleCrew.dll',
+                    os.path.join(other, 'assets'), os.path.join(root, 'build', 'new'), os.path.join(other, 'run.log'), 'run.log'])
+        self.assertEqual(args, ['s.py', 'run', 'range:8', '--ini', 'KEY=1', 'tmp/case.json',
+                                'inputs/1/EDF6VehicleCrew.dll=Plugins/EDF6VehicleCrew.dll', 'inputs/3/assets', 'build/new',
+                                'out/run.log', 'run.log'])
+        self.assertEqual(sorted(files), ['inputs/1/EDF6AutoTurret.dll', 'inputs/1/EDF6VehicleCrew.dll',
+                                         'inputs/3/assets/a/b.sgo', 'tmp/case.json'])
+
+
+    def test_a_build_folder_sends_only_what_is_read(self):
+        with tempfile.TemporaryDirectory() as build:
+            for name in ('Mods/Plugins/EDF6VehicleCrew.dll', 'EDF6VehicleCrew.map', 'huge.obj'):
+                path = os.path.join(build, *name.split('/'))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, 'w').close()
+            args, files = remote_live.localize(['s.py', '--build', build])
+        at = 'inputs/0/' + os.path.basename(build)
+        self.assertEqual(args, ['s.py', '--build', at])
+        self.assertEqual(sorted(files), [f'{at}/EDF6VehicleCrew.map', f'{at}/Mods/Plugins/EDF6VehicleCrew.dll'])
+
+    def test_this_builds_plugins_whatever_folder_it_is_typed_in(self):
+        args = remote_live.with_plugins(['tests/autopilot/drive.py', 'run', 'range'])
+        self.assertIn(os.path.join(remote_live.ROOT, remote_live.CREW) + '=Plugins/EDF6VehicleCrew.dll', args)
+        self.assertEqual(remote_live.under(args[4].partition('=')[0], remote_live.ROOT), remote_live.CREW)
+
+
+class WhichLaptop(unittest.TestCase):
+    def go(self, probes, answers):
+        """(exit code, laptops it was sent to) of a run: each laptop's probe answers in turn, each upload's outcome."""
+        sent, states = [], {name: iter(p) for name, p in probes.items()}
+
+        def upload(cfg, args, anyway):
+            sent.append(cfg)
+            if answers[len(sent) - 1] is None:
+                raise ConnectionError('cut')
+            return 'job'
+        with patch.object(remote_live, 'OUT', 'none'), patch.object(remote_live, 'laptop', lambda n: n), \
+                patch.object(remote_live, 'probe', lambda c: next(states[c])), patch.object(remote_live, 'upload', upload), \
+                patch.object(remote_live.os, 'makedirs'), patch('builtins.open'), patch.object(remote_live.time, 'sleep'), \
+                patch.object(remote_live, 'fetch', lambda c, j: answers[len(sent) - 1]):
+            return remote_live.run(list(probes), ['s.py'], False), sent
+
+    def test_order(self):
+        no, busy = remote_live.REFUSED, remote_live.BUSY
+        for probes, answers, want in (
+                ({'a': [1], 'b': [0]}, [0], (0, ['b'])),                      # the free one
+                ({'a': [1, 1, 0], 'b': [1, 1]}, [0], (0, ['a'])),             # both run tests: the first to be free
+                ({'a': [0, 0]}, [busy, 0], (0, ['a', 'a'])),                  # another session was faster: again
+                ({'a': [0], 'b': [0]}, [None, 1], (1, ['a', 'b'])),           # a failed test is the answer
+                ({'a': [0], 'b': [255]}, [no], (no, ['a']))):                 # its owner is there, the other is off
+            with self.subTest(probes=probes, answers=answers):
+                self.assertEqual(self.go(probes, answers), want)
+
+
+if __name__ == '__main__':
+    unittest.main()

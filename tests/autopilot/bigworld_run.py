@@ -81,6 +81,7 @@ import combined_arms_mission  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+import live_place  # noqa: E402
 import launch_log  # noqa: E402
 import machine_load  # noqa: E402
 import make_bigmap  # noqa: E402
@@ -603,4 +604,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

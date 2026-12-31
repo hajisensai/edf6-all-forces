@@ -704,7 +704,10 @@
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/machine_load.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_objects_analyze.py",
     "tests/autopilot/streamworld_objects_run.py",
@@ -790,7 +793,10 @@
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/machine_load.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_objects_analyze.py",
     "tests/autopilot/streamworld_objects_run.py",
@@ -1019,6 +1025,9 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/busy_gate_test.py",
     "tools/terrain_check.py"
    ]
@@ -2097,6 +2106,9 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/test_combined_arms_mission.py",
     "tests/test_destruct_data.py",
     "tools/terrain_check.py"
@@ -5973,6 +5985,9 @@
     "tests/autopilot/gunpunch_analyze.py",
     "tests/autopilot/gunpunch_run.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/test_gunpunch_analyze.py",
@@ -7148,6 +7163,43 @@
    ],
    "scripts": [
     "tests/test_level_list.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "live_place": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
+    "tests/live_place_test.py",
     "tools/terrain_check.py"
    ]
   },
@@ -9258,6 +9310,9 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/perf_standard_test.py",
     "tools/terrain_check.py"
    ]
@@ -9303,6 +9358,9 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/perfrun_test.py",
     "tests/step_ab_report_test.py",
     "tools/terrain_check.py"
@@ -10613,6 +10671,9 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/render_stacks_test.py",
     "tools/terrain_check.py"
    ]
@@ -12007,7 +12068,10 @@
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/machine_load.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/stock_ai_step.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_objects_analyze.py",
@@ -12232,6 +12296,9 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_earth_trip.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_fringe_run.py",
@@ -12449,6 +12516,9 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_earth_trip.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_local_trip.py",
@@ -12691,6 +12761,9 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_recovery_run.py",
     "tests/test_streamworld_recovery.py",
     "tools/terrain_check.py"
@@ -14542,7 +14615,10 @@
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/machine_load.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_objects_analyze.py",
     "tests/autopilot/streamworld_objects_run.py",
@@ -14830,7 +14906,10 @@
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/machine_load.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_objects_analyze.py",
     "tests/autopilot/streamworld_objects_run.py",
@@ -14889,7 +14968,10 @@
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/machine_load.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_objects_analyze.py",
     "tests/autopilot/streamworld_objects_run.py",

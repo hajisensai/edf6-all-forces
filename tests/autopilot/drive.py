@@ -130,6 +130,7 @@ import d3d_calls_collect as records
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
+import live_place  # noqa: E402
 import modfiles  # noqa: E402
 TOOLS = os.path.join(ROOT, 'tools')   # tools/support_config.py (the ini's own editor)
 
@@ -741,7 +742,13 @@ def restore(game: str) -> bool:
     if other:
         with test_mount(game):
             return anything_left(game) and restore_placed(game)
-    return restore_placed(game)
+    if not restore_placed(game):
+        return False
+    import allforces_launch
+    if allforces_launch.abandoned(game):    # the owner's own Mods comes back too
+        allforces_launch.unmount(game)
+        print('unmounted what a test cut off had left mounted')
+    return True
 
 
 def unrecorded_placed(game: str, entries: list[dict]) -> list[str]:
@@ -774,12 +781,17 @@ def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
     return edit_ini(raw, settings)
 
 
+# What the plugin writes into its ini by itself once (npcai.cpp, the first mission of a new installation): written before,
+# or the file a run placed no longer holds what it placed and is taken for somebody else's.
+SELF_WRITTEN = ('CommandHintShown=1',)
+
+
 def edit_ini(raw: bytes, settings: tuple[str, ...]) -> bytes:
-    """Apply only the given settings to an ini's bytes."""
+    """The given settings applied to an ini's bytes, over SELF_WRITTEN's."""
     import support_config
     bom = raw.startswith(b'\xef\xbb\xbf')
     text = raw[3 if bom else 0:].decode('utf-8')
-    for setting in settings:
+    for setting in (*SELF_WRITTEN, *settings):
         key, _, value = setting.partition('=')
         text = support_config.put(text, key.strip(), value.strip())
     return (b'\xef\xbb\xbf' if bom else b'') + text.encode('utf-8')
@@ -828,6 +840,9 @@ def launch(game: str) -> gamelaunch.Game:
     token = run_token(game)
     if modfiles.read(os.path.join(plugins(game), NAME + '.run')) != token.encode('ascii'):
         raise RuntimeError('autopilot run token does not match the installed session')
+    why = live_place.refusal()
+    if why:
+        raise gamelaunch.LaunchFailed(why)
     started = gamelaunch.launch(game, on_window=off_screen, env_extra={'EDF6_AUTOPILOT_RUN': token})
     global priority
     priority = set_priority(started)
@@ -1681,4 +1696,4 @@ def command_main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__, lambda a: a[:1] == ['run']))

@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +21,7 @@ import drive
 import gamedir
 import gamelease
 import perfrun
+import live_place
 import support_config
 
 EXAMPLE = {'mission': 'range', 'difficulty': 1, 'ini': {'PerfHud': 1}, 'steps': ['mem', 'expect MEM cmd commit']}
@@ -249,6 +252,8 @@ def main() -> int:
         p.error('--rounds cannot be negative')
     if args.seconds < 1:
         p.error('--seconds must be positive')
+    if os.environ.get(live_place.HERE) and not args.rounds and not sys.stdin.isatty():
+        args.rounds = 1    # on a test laptop nobody saves the case again
     if not args.file.exists():
         args.file.parent.mkdir(parents=True, exist_ok=True)
         with args.file.open('x', encoding='utf-8') as f:
@@ -274,4 +279,4 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__))

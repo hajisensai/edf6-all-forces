@@ -24,6 +24,7 @@ import fortress_aa
 import gamelease
 import make_land_battleship
 import gamedir
+import live_place
 import perfrun
 import perf_report
 import render_stacks
@@ -1096,6 +1097,9 @@ def main():
             print(json.dumps(compare_msaa(args.out, args.compare_msaa), indent=2))
             return 0
         return report160(args.out.resolve())
+    why = live_place.refusal()
+    if why:
+        parser.error('an absolute frame rate is measured on this machine only: ' + why)
     if any(v.partition('=')[0].strip().lower() == 'perfmsaa' for v in args.ini):
         parser.error('use --msaa for the isolated sample count comparison')
     if args.msaa is not None:

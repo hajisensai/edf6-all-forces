@@ -34,6 +34,7 @@ import bigworld_run as big  # noqa: E402
 import buildcache  # noqa: E402
 import combined_arms_mission as ca  # noqa: E402
 import gamedir  # noqa: E402
+import live_place  # noqa: E402
 import make_destruct_data  # noqa: E402
 import make_voxel_fracture  # noqa: E402
 import make_voxel_stock  # noqa: E402
@@ -410,4 +411,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

@@ -38,6 +38,7 @@ from dataclasses import asdict
 
 import bigworld_run as big  # noqa: E402
 import gamedir  # noqa: E402
+import live_place  # noqa: E402
 import voxel_judge as judge  # noqa: E402
 import voxel_probe_run as probe  # noqa: E402
 
@@ -92,4 +93,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(live_place.run(lambda: main(sys.argv[1:]), __file__))

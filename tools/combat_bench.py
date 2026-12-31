@@ -21,6 +21,7 @@ import time
 import _paths  # noqa: F401
 import busy_gate
 import perfrun
+import live_place
 
 ROOT = Path(perfrun.ROOT)
 # Stock shootable targets at short range on the level test apron. Names are fixed, never script input.
@@ -898,6 +899,8 @@ def main():
         return rc if analyze is None else analyze(out) or rc
 
     if args.pve:
+        if live_place.refusal():
+            parser.error('--pve captures on this machine, and tests belong on the laptops: build, then run it without --pve')
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')
         import combat_remote
@@ -906,4 +909,4 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__, lambda a: '--pve' not in a))

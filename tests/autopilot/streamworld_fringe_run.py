@@ -29,6 +29,7 @@ import drive
 import gamedir
 import gamelease
 import perfrun
+import live_place
 import rootcpk
 import sgo
 import streamworld as sw
@@ -995,4 +996,4 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(live_place.run(main, __file__))
