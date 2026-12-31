@@ -163,23 +163,29 @@ def exec_job(job: str) -> int:
     return rc
 
 
-def clean_up_cut_off(job: str) -> None:
+def clean_up_cut_off(job: str) -> bool:
     """The job's process is gone without a result (restart, sign-out, the task's time limit): what its test placed in
-    the game goes back, and it ends as failed with what it wrote."""
+    the game goes back, and it ends as failed with what it wrote. False when the game could not be put back (it still
+    runs, say): the job stays open, so the next fetch tries again."""
+    back = True
     with open(os.path.join(job, 'job.log'), 'a', encoding='utf-8') as log:
         log.write('\nremote_live: the test was cut off there (restart, sign-out or the 6 h limit); putting the game back\n')
         log.flush()
         drive = os.path.join(job, 'tests', 'autopilot', 'drive.py')
         if os.path.isfile(drive):
             try:
-                subprocess.run([sys.executable, drive, 'restore'], cwd=job, env=dict(os.environ, PYTHONIOENCODING='utf-8'),
-                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+                back = not subprocess.run([sys.executable, drive, 'restore'], cwd=job, env=dict(os.environ, PYTHONIOENCODING='utf-8'),
+                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=300).returncode
             except subprocess.TimeoutExpired:
-                log.write('remote_live: not put back in 300 s; run tests/autopilot/drive.py restore there\n')
+                back = False
+        if not back:
+            log.write('remote_live: the game is NOT put back; close it there and fetch this job again\n')
     try:
         pack_results(job, os.path.getmtime(os.path.join(job, 'started')))
     finally:
-        write(os.path.join(job, 'rc'), '1')
+        if back:
+            write(os.path.join(job, 'rc'), '1')
+    return back
 
 
 def prune(jobs: str) -> None:
@@ -243,9 +249,11 @@ def start(job: str) -> int:
             return int(read(rc))
         gone = lock(os.path.join(job, 'alive'))
         if gone:
-            if not os.path.exists(rc):
-                clean_up_cut_off(job)
+            back = os.path.exists(rc) or clean_up_cut_off(job)
             gone.close()
+            if not back:
+                print('remote_live: the game there is NOT put back; close it and fetch this job again', flush=True)
+                return 1
             continue
         time.sleep(1)
 

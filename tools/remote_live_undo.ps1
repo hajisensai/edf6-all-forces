@@ -31,6 +31,7 @@ try {
                 $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', $product.PSChildName, '/qn', '/norestart'
                 if ($p.ExitCode -notin 0, 3010) { throw "卸载 OpenSSH 失败，代码 $($p.ExitCode)" }
             }
+            if (Get-Service sshd -ErrorAction SilentlyContinue) { throw 'SSH 服务没有卸载掉' }    # 记录留着，可以再撤销一次
         } elseif ($before.sshd -eq 'stopped') {
             Stop-Service sshd -Force
             $saved = Join-Path $own 'sshd_config.before'

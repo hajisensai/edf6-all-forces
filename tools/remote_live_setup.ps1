@@ -67,6 +67,7 @@ try {
         if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
             Install-Msi (Join-Path $here 'openssh.msi') @('ADDLOCAL=Server,Client')
         }
+        Set-Service sshd -StartupType Manual    # 原来禁用的启动不了
         if (-not (Test-Path $conf)) { Start-Service sshd }    # 首次启动会生成 sshd_config 和主机密钥
         Stop-Service sshd -Force
         Set-LoopbackOnly $conf
