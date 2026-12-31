@@ -78,7 +78,6 @@ void OnMismatch(void* container,const char* what,const char* when) noexcept {
 
 // ---- 调用点 ----
 void WindowOpen(void* arg) noexcept {
-    idleslot::Close();
     edf::FinishStepPrefetch();
     engine.stock.lock(arg);
     engine.measure=Cfg().perfProbe!=0;

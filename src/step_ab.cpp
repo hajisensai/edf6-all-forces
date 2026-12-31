@@ -6,7 +6,7 @@
 namespace crew::stepab {
 namespace {
 constexpr unsigned kRetrySteps=300;
-Note notes[8]{};
+Note notes[4]{};
 unsigned mask=0;
 std::uint64_t said=0;   // asked, installed and usable items of the last status lines
 std::uint32_t first=0;

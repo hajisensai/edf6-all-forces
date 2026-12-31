@@ -20,7 +20,6 @@ bool RedirectCall(unsigned char*,void*,void*,bool& changed,Claim,const char*) no
 
 namespace crew {
 unsigned char* image=nullptr;
-bool idleslot::Installed() noexcept {return true;}
 Config settings{};
 std::vector<std::string> lines;
 const Config& Cfg() noexcept {return settings;}
@@ -108,15 +107,15 @@ void Waits() {
     Mark(Window::slot4);
     {
         const Blocked outer;
-        Sleep(20);
-        {const Blocked inner;Sleep(20);}
+        ::Sleep(20);
+        {const Blocked inner;::Sleep(20);}
         CHECK(meter.waitMs==0);   // the inner one adds nothing of its own
     }
     CHECK(meter.waitMs>=30 && meter.depth==0);
     // Another thread's waits and marks are not the step's.
-    std::thread([]{ const Blocked other;Sleep(5);Mark(Window::ai);CHECK(!Measuring() && !meter.depth); }).join();
+    std::thread([]{ const Blocked other;::Sleep(5);Mark(Window::ai);CHECK(!Measuring() && !meter.depth); }).join();
     const auto once=meter.waitMs;
-    {const Blocked again;Sleep(5);}
+    {const Blocked again;::Sleep(5);}
     CHECK(meter.waitMs>once);
     const auto all=meter.waitMs;
     Mark(Window::physics);
@@ -171,7 +170,7 @@ void Steps() {
 
 // The frame's work after its steps goes to the segment of a counted step, frames without a step too; nothing else's.
 void Frames() {
-    const auto frame=[](DWORD ms) { const FrameWork whole(true);const Blocked wait;Sleep(ms); };
+    const auto frame=[](DWORD ms) { const FrameWork whole(true);const Blocked wait;::Sleep(ms); };
     settings.stepAb=Bit(Item::crowdPose);
     frame(1);
     Begin(1,100);
@@ -188,7 +187,7 @@ void Frames() {
     CHECK(Measuring() && !meter.frames);   // a step's own time stays the step's
     End();
     frame(20);
-    { const FrameWork volumes(false);Sleep(20); }
+    { const FrameWork volumes(false);::Sleep(20); }
     frame(0);   // a frame without a step
     CHECK(meter.frames==2 && meter.frame.blocked>=15 && meter.frame.wall>=30 && meter.frame.blocked<meter.frame.wall-15);
     CHECK(!Measuring() && segment.steps==1 && segment.windows[static_cast<unsigned>(Window::rest)].wall<15);
@@ -289,7 +288,7 @@ int Run() {
     Rotation({Item::wheels,Item::seats,Item::units});
     Rotation({Item::crowdPose,Item::teamWake,Item::bulletBlocks,Item::commitFold});
     Rotation({Item::crowdPose,Item::enlist,Item::ball,Item::distant,Item::teamWake,Item::bulletBlocks,Item::commitFold,
-              Item::wheels,Item::seats,Item::sound,Item::units,Item::slot5,Item::idleAnim});
+              Item::wheels,Item::seats,Item::sound,Item::units,Item::slot5});
     const Scale fixed{10,100};
     CHECK(fixed.Wait(70-20,400-100)==2);
     CHECK(fixed.Wait(95-75,900-500)==0);

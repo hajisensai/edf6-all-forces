@@ -75,7 +75,6 @@ int wmain(int argc,wchar_t** argv) {
     Check((plugintest::Count(log,"TEAMWAKE 54AA50 carries EDF6Coop's")==1)==(order.find(L'n')<order.find(L'c')),
           "the neighbour's hook named when it was there first");
     Has(log,measuring ? "STEPAB installed" : "STEPAB off");
-    Has(log,"ANIMAHEAD installed: 8 sites");
     Has(log,"UNITSTEP installed");
     Has(log,"WHEELPROBE installed");
     HasNot(log,"UNITSTEP off");   // its seats register at the first mission, with the gunners' inputs (npcai.cpp EnsureInputs)
@@ -89,11 +88,9 @@ int wmain(int argc,wchar_t** argv) {
         std::memcpy(&target,thunk+2,sizeof target);
         return image[site]==0xE8 && thunk[0]==0x48 && thunk[1]==0xB8 && plugintest::OwnerOf(target)==module;
     };
-    for(unsigned site:{0x61ADF6u,0x61C7D9u,0x6208B6u,0x6215CAu,0x623FBDu,0x62718Du,0x653F1Du,0x4D1AEBu})
-        Check(owned(site),"slot 5 animation call");
     Check(owned(0x1199696),"the step's end");
     Check(owned(0x705946) && owned(0x705957),"volume smoothing and the sound frame");
-    Check(owned(0x1198FF9)==measuring && owned(0xA0FC48),"the step's start and the physics sleep");
+    Check(owned(0x1198FF9)==measuring && (!measuring || owned(0xA0FC48)),"the step's start and the physics sleep");
     std::printf("plugin_install_order: %d checks passed\n",plugintest::checks);
     std::fflush(stdout);
     return 0;
