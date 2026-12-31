@@ -107,7 +107,7 @@ class RefusalTest(unittest.TestCase):
             with open(os.path.join(game, 'EDF.dll'), 'wb') as f:
                 f.write(head)
             self.assertEqual(gamelaunch.game_dll_stamp(game), gamelaunch.EDF_DLL_STAMP)
-            self.assertFalse(gamelaunch.request_exit(1, os.path.join(game, 'none')))   # no EDF.dll: never written
+            self.assertFalse(gamelaunch.request_exit(gamelaunch.Game(1, 0, 0, None), os.path.join(game, 'none')))   # no EDF.dll: never written
 
     def test_real_process_list(self):
         procs = gamelaunch.processes()
@@ -123,6 +123,7 @@ class FakeWorld:
         self.i = 0
         self.launcher_exits_at = launcher_exits_at
         self.clock = 0.0
+        self.opened = Mock(return_value=0x123456789)
         self.abandoned: list = []   # (pid, launcher) of each abandon
         self.popen = Mock()
         self.started = False   # nothing but Steam runs before the launch (else it is refused up front)
@@ -154,7 +155,10 @@ class FakeWorld:
              patch.object(gamelaunch, 'windows', side_effect=self.windows), \
              patch.object(gamelaunch, 'steam_log_pending', return_value=None), \
              patch.object(gamelaunch, 'dialog_text', side_effect=lambda h: f'box {h}: data files missing'), \
-             patch.object(gamelaunch, 'abandon', side_effect=lambda *a, **k: self.abandoned.append(a[1:3])), \
+             patch.object(gamelaunch, 'open_game', self.opened), \
+             patch.object(gamelaunch.Game, 'alive', side_effect=lambda: OURS in self.processes()), \
+             patch.object(gamelaunch, 'abandon', side_effect=lambda g, child, starter, say: self.abandoned.append(
+                 (child.pid if child else None, starter.pid))), \
              patch.object(gamelaunch.os.path, 'isfile', return_value=True), \
              patch.object(gamelaunch.subprocess, 'Popen', self.popen), \
              patch.object(gamelaunch.time, 'sleep', side_effect=self.sleep), \
@@ -179,8 +183,10 @@ class LaunchTest(unittest.TestCase):
         before = os.environ.get('EDF6_AUTOPILOT_RUN')
         game = world.run(on_window=shown.append, env_extra={'EDF6_AUTOPILOT_RUN': 'test'})
         self.assertEqual(os.environ.get('EDF6_AUTOPILOT_RUN'), before)
-        self.assertEqual(world.popen.call_args.kwargs['env']['EDF6_AUTOPILOT_RUN'], 'test')
+        self.assertEqual(world.popen.call_args.kwargs['env'].get('EDF6_AUTOPILOT_RUN'), 'test')
         self.assertEqual((game.pid, game.hwnd, game.launcher), (200, 0xABC, 100))
+        world.opened.assert_called_once_with(200)
+        self.assertEqual(game.handle, 0x123456789)
         self.assertEqual(shown, [0xABC])
         self.assertEqual(world.abandoned, [])
         args, kwargs = world.popen.call_args
@@ -188,6 +194,20 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(kwargs['cwd'], GAME)
         self.assertEqual(kwargs['env']['SteamAppId'], '2291060')
         self.assertEqual(kwargs['stdout'], subprocess.DEVNULL)
+
+    def test_handle_unavailable(self):
+        world = FakeWorld([([LAUNCHER, OURS], [MAIN])])
+        world.opened.return_value = None
+        with self.assertRaisesRegex(gamelaunch.LaunchFailed, 'handle'):
+            world.run()
+        self.assertEqual(world.abandoned, [(None, 100)])
+
+    def test_parent_changed_before_handle_acquired(self):
+        world = FakeWorld([([LAUNCHER, OURS], [MAIN]), ([(200, 77, 'EDF6.exe')], [MAIN])])
+        world.opened.side_effect = lambda pid: world.sleep(0) or 123
+        with self.assertRaisesRegex(gamelaunch.LaunchFailed, 'identity'):
+            world.run()
+        self.assertEqual(world.abandoned, [(None, 100)])
 
     def test_refused_up_front_starts_nothing(self):
         for procs in ([(7, 1, 'EDF6.exe')], [(7, 1, 'LaunchGame.exe')]):
@@ -246,28 +266,85 @@ class AbandonTest(unittest.TestCase):
                 pass
             return last[0]
         clock = [0.0]
-        with patch.object(gamelaunch, 'processes', side_effect=procs), \
+        self.child = gamelaunch.Game(200, MAIN[0], 100, 0x123456789)
+        self.launcher = Mock()
+        self.launcher.poll.return_value = None if LAUNCHER in procs_seq[0] else 0
+        with patch.object(self.child, 'alive', side_effect=lambda: OURS in procs()), \
              patch.object(gamelaunch, 'request_exit', return_value=exit_ok) as ask, \
              patch.object(gamelaunch, 'terminate', return_value=True) as end, \
              patch.object(gamelaunch.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
              patch.object(gamelaunch.time, 'monotonic', side_effect=lambda: clock[0]):
-            gamelaunch.abandon(GAME, 200, 100, say=lambda s: None, wait=30)
+            gamelaunch.abandon(GAME, self.child, self.launcher, say=lambda s: None, wait=30)
         return ask, end
+
+    def test_exit_uses_the_acquired_handle_and_checks_window_owner(self):
+        import ctypes
+        child = gamelaunch.Game(200, MAIN[0], 100, 0x123456789)
+        kernel, psapi, user = Mock(), Mock(), Mock()
+        def modules(handle, mods, size, need, flags):
+            self.assertEqual(handle, child.handle)
+            mods[0] = 0x100000
+            need._obj.value = ctypes.sizeof(ctypes.c_void_p)
+            return True
+        def read(handle, address, out, size, got):
+            self.assertEqual(handle, child.handle)
+            out._obj.value = child.hwnd
+            return True
+        psapi.EnumProcessModulesEx.side_effect = modules
+        psapi.GetModuleBaseNameW.side_effect = lambda h, m, name, n: setattr(name, 'value', 'EDF.dll')
+        kernel.ReadProcessMemory.side_effect = read
+        libs = {'kernel32': kernel, 'psapi': psapi, 'user32': user}
+        with patch.object(ctypes, 'WinDLL', side_effect=lambda name, **kw: libs[name]), \
+                patch.object(child, 'alive', return_value=True), \
+                patch.object(gamelaunch, 'game_dll_stamp', return_value=gamelaunch.EDF_DLL_STAMP):
+            for pid in (300, 200):
+                user.GetWindowThreadProcessId.side_effect = lambda hwnd, owner: setattr(owner._obj, 'value', pid)
+                self.assertEqual(gamelaunch.request_exit(child, GAME), pid == child.pid)
+            user.PostMessageW.assert_called_once_with(child.hwnd, 0x10, 0, 0)
+            self.assertTrue(gamelaunch.terminate(child))
+            kernel.TerminateProcess.assert_called_once_with(child.handle, 1)
+            self.assertEqual(kernel.WriteProcessMemory.call_args.args[0], child.handle)
+            kernel.OpenProcess.assert_not_called()
+            kernel.CloseHandle.assert_not_called()
+
+    def test_no_reopen_on_missing_or_exited_handle(self):
+        with patch.object(gamelaunch, 'open_game', side_effect=AssertionError('reopened')), \
+             patch.object(gamelaunch, 'processes', return_value=[OURS]), \
+             patch.object(gamelaunch, 'request_exit') as ask, patch.object(gamelaunch, 'terminate') as end:
+            say = Mock()
+            gamelaunch.abandon(GAME, gamelaunch.Game(200, 0, 100, None), None, say)
+            say.assert_called_once()
+            child = gamelaunch.Game(200, 0, 100, 123)
+            with patch.object(child, 'alive', return_value=False):
+                gamelaunch.abandon(GAME, child, None, say)
+            ask.assert_not_called()
+            end.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows process handle')
+    def test_handle_tracks_only_the_same_child(self):
+        with subprocess.Popen([sys.executable, '-B', '-c', 'import sys; sys.stdin.read()'],
+                              stdin=subprocess.PIPE) as p:
+            child = gamelaunch.Game(p.pid, 0, os.getpid(), gamelaunch.open_game(p.pid))
+            self.assertTrue(child.alive())
+            p.communicate()
+            self.assertFalse(child.alive())
+            self.assertFalse(gamelaunch.terminate(child))
 
     def test_the_games_own_quit_first(self):
         ask, end = self.run_abandon([[OURS], [OURS], []], exit_ok=True)
-        ask.assert_called_once_with(200, GAME)
+        ask.assert_called_once_with(self.child, GAME)
         end.assert_not_called()
 
     def test_ended_when_it_does_not_quit(self):
         ask, end = self.run_abandon([[OURS]], exit_ok=True)
-        end.assert_called_once_with(200)
+        end.assert_called_once_with(self.child)
         ask, end = self.run_abandon([[OURS]], exit_ok=False)
-        end.assert_called_once_with(200)
+        end.assert_called_once_with(self.child)
 
     def test_a_still_running_launcher_is_ended_and_nothing_else(self):
         ask, end = self.run_abandon([[LAUNCHER]], exit_ok=True)
-        end.assert_called_once_with(100)
+        self.launcher.terminate.assert_called_once_with()
+        end.assert_not_called()
         ask.assert_not_called()
         ask, end = self.run_abandon([[(200, 1, 'notepad.exe')]], exit_ok=True)   # pid reused by something else
         end.assert_not_called()

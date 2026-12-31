@@ -848,7 +848,9 @@ def drive_during() -> None:
     from unittest.mock import Mock, patch
     for launched, running, sent in ((42, [42], True), (42, [42, 43], False), (42, [43], False), (None, [42], False)):
         gate, busy = drive.Gate(), Mock()
-        gate.pid = launched
+        gate.started = Mock(pid=launched) if launched else None
+        if launched:
+            gate.started.alive.return_value = True
         with patch.object(drive, 'game_pids', return_value=running), patch.object(drive, 'command') as command:
             perfrun.watch_busy(busy, 'scratch', gate)
             pid, low_memory = busy.start.call_args.args
@@ -857,6 +859,8 @@ def drive_during() -> None:
             check(gate.quit_sent == sent, 'low memory quit must still own the only game')
             if sent:
                 command.assert_called_once_with('scratch', 'quit')
+                gate.started.alive.return_value = False
+                check(pid() is None, 'no monitoring after this handle signalled')
             else:
                 command.assert_not_called()
     src = inspect.getsource(drive._session)   # drive.run's launch and stay

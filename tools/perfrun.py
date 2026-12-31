@@ -417,8 +417,9 @@ def watch_busy(busy: busy_gate.Busy, game: str, gate) -> None:
     """From the mission's start on, its loading too: the machine watched, the game quit as at any run's end when commit runs out."""
     import drive
 
-    pid = gate.pid
-    busy.start(lambda: pid, lambda: gate.end(drive.Gate.QUITTING, lambda: drive.quit_game(game, pid)))
+    started = gate.started
+    busy.start(lambda: started.pid if started and started.alive() else None,
+               lambda: gate.end(drive.Gate.QUITTING, lambda: drive.quit_game(game, started)))
 
 
 def busy_ended(busy: busy_gate.Busy, marks: list[dict]) -> None:

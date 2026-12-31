@@ -784,19 +784,14 @@ def wanted_class() -> int:
     return 0x4000 if BELOW_NORMAL else 0x20
 
 
-def set_priority(pid: int) -> str:
-    """EDF6.exe `pid` in wanted_class() (its threads' own relative priorities kept): set either way, since it starts in what its
-    starter runs at. The class it is at then, in words."""
-    k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x0200 | 0x1000, False, pid)   # PROCESS_SET_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return f'unknown (EDF6.exe not opened, error {k.GetLastError()})'
-    try:
-        set_ = k.SetPriorityClass(h, wanted_class())
-        why = '' if set_ else f' (setting {CLASSES[wanted_class()]} refused, error {k.GetLastError()})'
-        return CLASSES.get(k.GetPriorityClass(h), 'unknown') + why
-    finally:
-        k.CloseHandle(h)
+def set_priority(started: gamelaunch.Game) -> str:
+    """Set priority on the pinned process only."""
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.SetPriorityClass.argtypes = [wt.HANDLE, wt.DWORD]
+    k.GetPriorityClass.argtypes = [wt.HANDLE]
+    set_ = k.SetPriorityClass(started.handle, wanted_class())
+    why = '' if set_ else f' (setting {CLASSES[wanted_class()]} refused, error {ctypes.get_last_error()})'
+    return CLASSES.get(k.GetPriorityClass(started.handle), 'unknown') + why
 
 
 def launch(game: str) -> gamelaunch.Game:
@@ -814,7 +809,7 @@ def launch(game: str) -> gamelaunch.Game:
         raise RuntimeError('autopilot run token does not match the installed session')
     started = gamelaunch.launch(game, on_window=off_screen, env_extra={'EDF6_AUTOPILOT_RUN': token})
     global priority
-    priority = set_priority(started.pid)
+    priority = set_priority(started)
     print(f'EDF6.exe {started.pid} at {priority} priority')
     print('window', hex(started.hwnd), f'off screen (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
     return started
@@ -837,7 +832,7 @@ class Gate:
         self.lock = threading.Lock()
         self.state = Gate.OPEN
         self.quit_sent = False
-        self.pid: int | None = None              # the EDF6.exe the run itself started: the only one its `during` may end
+        self.started: gamelaunch.Game | None = None
 
     def end(self, state: int, then: Callable[[], bool | None] | None = None) -> None:
         """Block writers even when quit fails. Only a successful callback consumes the command."""
@@ -846,20 +841,14 @@ class Gate:
             if self.state == state == Gate.QUITTING and not self.quit_sent and then is not None:
                 self.quit_sent = then() is not False
 
+    @contextlib.contextmanager
     def writing(self, release: bool = False):  # noqa: ANN201 - a context manager holding the lock
         """The lock held for one write: RunEnded once the end began (a key's release: once CLOSED only)."""
-        gate = self
-
-        class _Held:
-            def __enter__(self) -> None:
-                gate.lock.acquire()
-                if gate.state >= (Gate.CLOSED if release else Gate.QUITTING):
-                    gate.lock.release()
-                    raise RunEnded('the run ended first: nothing written into the game folder')
-
-            def __exit__(self, *exc: object) -> None:
-                gate.lock.release()
-        return _Held()
+        with self.lock:
+            if (self.state >= (Gate.CLOSED if release else Gate.QUITTING)
+                    or (self.started is not None and not self.started.alive())):
+                raise RunEnded('the run ended first: nothing written into the game folder')
+            yield
 
 
 def replace_open(src: str, dst: str) -> None:
@@ -1003,9 +992,10 @@ def command(game: str, text: str, gate: Gate | None = None) -> None:
     replace_open(path + '.tmp', path)
 
 
-def quit_game(game: str, pid: int | None) -> bool:
+def quit_game(game: str, started: gamelaunch.Game | None) -> bool:
     active = game_pids()
-    if pid is None or active != [pid]:
+    pid = started.pid if started else None
+    if not started or not started.alive() or active != [pid]:
         print(f'quit not sent: launched pid={pid}, running={active}')
         return False
     command(game, 'quit')
@@ -1027,7 +1017,7 @@ def rows(game: str) -> list[str]:
         return []
 
 
-def wait_for(game: str, text: str, seconds: float) -> bool:
+def wait_for(game: str, text: str, seconds: float, started: gamelaunch.Game) -> bool:
     """TEXT in the autopilot's log within SECONDS; False at once when the game exits or shows a message box (its
     text printed: an error the run would otherwise only time out on)."""
     end = time.monotonic() + seconds
@@ -1038,10 +1028,9 @@ def wait_for(game: str, text: str, seconds: float) -> bool:
                 return False
             if text in row:
                 return True
-        pids = game_pids()
-        if not pids:
+        if not started.alive():
             return False
-        boxes = [w for w in gamelaunch.windows(set(pids)) if w[2] == gamelaunch.DIALOG_CLASS]
+        boxes = [w for w in gamelaunch.windows({started.pid}) if w[2] == gamelaunch.DIALOG_CLASS]
         if boxes:
             print('the game shows a message box:', ' | '.join(gamelaunch.dialog_text(w[0]) for w in boxes))
             return False
@@ -1049,20 +1038,18 @@ def wait_for(game: str, text: str, seconds: float) -> bool:
     return False
 
 
-def _finish_late_exit(pid: int, allowance: int = 90) -> bool:
+def _finish_late_exit(started: gamelaunch.Game, allowance: int = 90) -> bool:
     """Keep our lease during a slow, already requested exit. Never send another input.
 
     This only protects cleanup. The observation still fails its original deadline.
     A different or additional process can't be assumed to belong to this run.
     """
-    if pid <= 0:
-        return False
     for second in range(allowance + 1):
         active = game_pids()
         if not active:
             print(f'late shutdown completed after {second} more seconds, keeping timeout verdict')
             return True
-        if active != [pid] or second == allowance:
+        if not started.alive() or active != [started.pid] or second == allowance:
             return False
         time.sleep(1)
     return False
@@ -1170,16 +1157,19 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                                  *([cycle_command(*cycle)] if cycle else [])]))
         try:
             started = launch(game)
-            gate.pid = getattr(started, 'pid', None)
+            gate.started = started
         except gamelaunch.LaunchFailed as e:
             print('the game did not start:', e)
             return 1
-        if not wait_for(game, ' SCRIPT HQMain stays:' if hq else ' SCRIPT HQMain -> PlayMission_Offline:', 240):
+        if not wait_for(game, ' SCRIPT HQMain stays:' if hq else ' SCRIPT HQMain -> PlayMission_Offline:', 240, started):
             print('the HQ menu never came (see the log)' if hq else 'the mission never started (see the log)')
             # The game this run started (a message box up, e.g. 7_0 "a file is missing", or stuck loading): closed
             # again, so what was placed is put back below instead of staying behind a game nobody plays.
             if isinstance(started, gamelaunch.Game):
-                gamelaunch.abandon(game, started.pid, None)
+                gamelaunch.abandon(game, started, None)
+            return 1
+        if not started or not started.alive():
+            print('the launched game is no longer running')
             return 1
         print('the HQ menu shown' if hq else 'mission started', '; staying', seconds, 's')
         start = time.time()
@@ -1198,7 +1188,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                 if cycled:
                     break
                 next_look = now + 2
-            if not game_pids():
+            if not started.alive():
                 print('the game exited before the observation period ended')
                 return 1
             if nudge_at and now >= nudge_at:
@@ -1207,15 +1197,15 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             if shots and now >= next_shot:
                 os.makedirs(shots, exist_ok=True)
                 try:
-                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'), native=native_shots)
+                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'), started.hwnd, native=native_shots)
                 except (RuntimeError, AssertionError) as e:
                     print('no picture:', e)
                 next_shot += every
             while pending and now >= start + pending[0][1]:
                 spec, at, ms = pending.pop(0)
-                hold_keys(game, spec, ms, shots, f'{int(at):04d}s-{spec.replace("+", "_")}')
+                hold_keys(game, spec, ms, shots, f'{int(at):04d}s-{spec.replace("+", "_")}', gate)
             time.sleep(min(1.0, every / 2))
-        if not game_pids():
+        if not started.alive():
             print('the game exited before quit was requested')
             return 1
         if cycle:
@@ -1223,9 +1213,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             cycled = cycled or cycle_outcome(log)
             print(cycle_report(log, cycle[0], cycled))
         # under the gate's lock: no `next` / key / range file of `during` after it (nothing overwrites the quit)
-        gate.end(Gate.QUITTING, lambda: quit_game(game, gate.pid))
+        gate.end(Gate.QUITTING, lambda: quit_game(game, started))
         for _ in range(quit_wait):   # (a game at a few fps takes minutes to leave a mission)
-            if not game_pids():
+            if not started.alive():
                 break
             time.sleep(1)
         log = rows(game)
@@ -1237,9 +1227,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         print('at the mission start:', start)
         print(f'commit peak sampled {peak:.0f} MB, process peak commit {reported_peak:.0f} MB')
         print('last:', mem_rows[-1] if mem_rows else None)
-        if game_pids():
+        if started.alive():
             print(f'the game did not exit in {quit_wait} s', flush=True)
-            if not isinstance(started, gamelaunch.Game) or not _finish_late_exit(started.pid):
+            if not _finish_late_exit(started):
                 print('game left running, no further commands or file changes')
             return 1
         return 0 if not cycle or cycled == 'done' else 1
@@ -1294,7 +1284,7 @@ def tour_during(game: str, missions: list[str], difficulty: int, count: int, sta
                 end = time.time() + 600
                 how = None
                 while time.time() < end and not (how := entry_outcome(rows(game)[seen:], k)):
-                    if not game_pids() or gate.state != Gate.OPEN:
+                    if gate.state != Gate.OPEN or not gate.started or not gate.started.alive():
                         result['error'] = f'the game or the run ended before load {k} ({mission}) ran'
                         return
                     time.sleep(1)
@@ -1437,15 +1427,15 @@ def cycle_report(log: list[str], count: int, outcome: str | None) -> str:
     return f'cycle {how}: left {left} of {count}, entered {entered} (the first mission included)'
 
 
-def hold_keys(game: str, spec: str, ms: int, shots: str | None, name: str) -> None:
+def hold_keys(game: str, spec: str, ms: int, shots: str | None, name: str, gate: Gate) -> None:
     """A scheduled key hold of `run`, with the window's picture just before, halfway through the hold (what the held
     input moves, while it is still held) and just after when pictures are kept."""
     def picture(when: str) -> None:
-        if not shots:
+        if not shots or not gate.started or not gate.started.alive():
             return
         os.makedirs(shots, exist_ok=True)
         try:
-            shot(os.path.join(shots, f'{name}-{when}.png'))
+            shot(os.path.join(shots, f'{name}-{when}.png'), gate.started.hwnd)
         except (RuntimeError, AssertionError) as e:
             print('no picture:', e)
     picture('before')
@@ -1454,7 +1444,7 @@ def hold_keys(game: str, spec: str, ms: int, shots: str | None, name: str) -> No
     if during:
         during.start()
     try:
-        key(game, spec, ms)
+        key(game, spec, ms, gate)
     finally:
         if during:
             during.join()

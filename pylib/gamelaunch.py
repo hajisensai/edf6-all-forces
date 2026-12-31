@@ -60,7 +60,27 @@ class LaunchFailed(RuntimeError):
 class Game:
     pid: int        # EDF6.exe
     hwnd: int       # its main window
-    launcher: int   # the LaunchGame.exe that started it (exited by now)
+    launcher: int   # the LaunchGame.exe that started it
+    handle: int | None  # owned by subprocess.Handle, released with the last reference
+
+    def alive(self) -> bool:
+        if not self.handle:
+            return False
+        import _winapi
+        return _winapi.WaitForSingleObject(self.handle, 0) == _winapi.WAIT_TIMEOUT
+
+
+def open_game(pid: int) -> int | None:
+    """Pin the process object once. Never reopen it by number, including on failure paths."""
+    import ctypes
+    import ctypes.wintypes as wt
+    k32 = ctypes.WinDLL('kernel32')
+    k32.OpenProcess.restype = wt.HANDLE
+    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    # SYNCHRONIZE, QUERY_LIMITED_INFORMATION, TERMINATE, VM_WRITE, VM_OPERATION, VM_READ,
+    # QUERY_INFORMATION (PSAPI module enumeration), SET_INFORMATION (priority).
+    handle = k32.OpenProcess(0x100000 | 0x1000 | 1 | 0x20 | 8 | 0x10 | 0x400 | 0x200, False, pid)
+    return subprocess.Handle(handle) if handle else None
 
 
 # ---------- Steam ----------
@@ -181,70 +201,57 @@ def game_dll_stamp(game: str) -> int | None:
         return None
 
 
-def request_exit(pid: int, game: str) -> bool:
+def request_exit(child: Game, game: str) -> bool:
     """The game's own quit from outside (ExitApp: may-close flag, WM_CLOSE posted to its window), as the autopilot's
     `quit` does from inside. False when it cannot be asked (another EDF.dll, no access, no window yet)."""
-    if game_dll_stamp(game) != EDF_DLL_STAMP:
+    if not child.alive() or game_dll_stamp(game) != EDF_DLL_STAMP:
         return False
     import ctypes
     import ctypes.wintypes as wt
     k32 = ctypes.WinDLL('kernel32', use_last_error=True)
     psapi = ctypes.WinDLL('psapi')
     user32 = ctypes.WinDLL('user32')
-    k32.OpenProcess.restype = wt.HANDLE
-    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-    k32.CloseHandle.argtypes = [wt.HANDLE]
     rw = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     k32.ReadProcessMemory.argtypes = k32.WriteProcessMemory.argtypes = rw
     psapi.EnumProcessModulesEx.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_void_p), wt.DWORD,
                                            ctypes.POINTER(wt.DWORD), wt.DWORD]
     psapi.GetModuleBaseNameW.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.LPWSTR, wt.DWORD]
     user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-    # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION
-    h = k32.OpenProcess(0x0400 | 0x0010 | 0x0020 | 0x0008, False, pid)
-    if not h:
+    user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    h = child.handle
+    mods = (ctypes.c_void_p * 1024)()
+    need = wt.DWORD()
+    if not psapi.EnumProcessModulesEx(h, mods, ctypes.sizeof(mods), ctypes.byref(need), 3):
         return False
-    try:
-        mods = (ctypes.c_void_p * 1024)()
-        need = wt.DWORD()
-        if not psapi.EnumProcessModulesEx(h, mods, ctypes.sizeof(mods), ctypes.byref(need), 3):
-            return False
-        base = None
-        for m in mods[:min(need.value // ctypes.sizeof(ctypes.c_void_p), 1024)]:
-            name = ctypes.create_unicode_buffer(260)
-            psapi.GetModuleBaseNameW(h, m, name, 260)
-            if name.value.lower() == 'edf.dll':
-                base = m
-                break
-        if not base:
-            return False
-        hwnd = ctypes.c_uint64()
-        n = ctypes.c_size_t()
-        if not k32.ReadProcessMemory(h, base + GAME_HWND, ctypes.byref(hwnd), 8, ctypes.byref(n)) or not hwnd.value:
-            return False
-        one = ctypes.c_uint8(1)
-        if not k32.WriteProcessMemory(h, base + MAY_CLOSE, ctypes.byref(one), 1, ctypes.byref(n)):
-            return False
-        return bool(user32.PostMessageW(hwnd.value, 0x0010, 0, 0))   # WM_CLOSE
-    finally:
-        k32.CloseHandle(h)
+    base = None
+    for m in mods[:min(need.value // ctypes.sizeof(ctypes.c_void_p), 1024)]:
+        name = ctypes.create_unicode_buffer(260)
+        psapi.GetModuleBaseNameW(h, m, name, 260)
+        if name.value.lower() == 'edf.dll':
+            base = m
+            break
+    if not base:
+        return False
+    hwnd = ctypes.c_uint64()
+    n = ctypes.c_size_t()
+    if not k32.ReadProcessMemory(h, base + GAME_HWND, ctypes.byref(hwnd), 8, ctypes.byref(n)) or not hwnd.value:
+        return False
+    one = ctypes.c_uint8(1)
+    if not k32.WriteProcessMemory(h, base + MAY_CLOSE, ctypes.byref(one), 1, ctypes.byref(n)):
+        return False
+    owner = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd.value, ctypes.byref(owner))
+    return owner.value == child.pid and child.alive() and bool(user32.PostMessageW(hwnd.value, 0x0010, 0, 0))
 
 
-def terminate(pid: int) -> bool:
+def terminate(child: Game) -> bool:
+    if not child.alive():
+        return False
     import ctypes
     import ctypes.wintypes as wt
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.OpenProcess.restype = wt.HANDLE
-    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    k32 = ctypes.WinDLL('kernel32')
     k32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
-    k32.CloseHandle.argtypes = [wt.HANDLE]
-    h = k32.OpenProcess(0x0001, False, pid)   # PROCESS_TERMINATE
-    if not h:
-        return False
-    try:
-        return bool(k32.TerminateProcess(h, 1))
-    finally:
-        k32.CloseHandle(h)
+    return bool(k32.TerminateProcess(child.handle, 1))
 
 
 # ---------- the launch ----------
@@ -266,26 +273,25 @@ def refusal(procs: list[tuple[int, int, str]], pending: str | None) -> str | Non
     return pending
 
 
-def abandon(game: str, pid: int | None, launcher: int | None, say: Callable[[str], None] = print,
+def abandon(game: str, child: Game | None, launcher: subprocess.Popen | None, say: Callable[[str], None] = print,
             wait: float = 30.0) -> None:
-    """Close what this launch started, and only that: the game's own quit first, TerminateProcess when it does not go
-    in WAIT seconds (no window yet, a message box up) — the process is this launch's own (its EDF6.exe, created by
-    its LaunchGame.exe), never one that was running before."""
-    procs = processes()
-    alive = {p for p, _, _ in procs}
-    if launcher and launcher in alive and launcher in pids_of(LAUNCHER, procs):
-        terminate(launcher)
-    if not pid or pid not in pids_of(PROCESS, procs):
+    """Only the two process objects acquired by launch, never a new process with the same PID."""
+    if launcher is not None and launcher.poll() is None:
+        launcher.terminate()  # Popen owns the launcher handle
+    if child is None or not child.handle:
+        say(f'no confirmed {PROCESS} handle: no game closed')
         return
-    if request_exit(pid, game):
+    if not child.alive():
+        return
+    if request_exit(child, game):
         end = time.monotonic() + wait
         while time.monotonic() < end:
-            if pid not in pids_of(PROCESS, processes()):
-                say(f'launch given up: its {PROCESS} ({pid}) quit the game\'s own way')
+            if not child.alive():
+                say(f'launch given up: its {PROCESS} ({child.pid}) quit normally')
                 return
             time.sleep(0.5)
-    say(f'launch given up: its {PROCESS} ({pid}) did not quit the game\'s own way: ended')
-    terminate(pid)
+    ended = terminate(child)
+    say(f'launch given up: its {PROCESS} ({child.pid}) terminated={ended}')
 
 
 def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None] | None = None,
@@ -312,7 +318,8 @@ def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None]
     started = subprocess.Popen([exe], cwd=game, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     launcher = started.pid
-    pid: int | None = None
+    child = None
+    pid = None
     try:
         end = time.monotonic() + timeout
         launcher_gone_at: float | None = None
@@ -321,7 +328,16 @@ def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None]
             if pid is None:
                 pid = next((p for p, parent, name in procs if parent == launcher and name.lower() == PROCESS.lower()),
                            None)
-            if pid is not None and pid not in pids_of(PROCESS, procs):
+                if pid is not None:
+                    handle = open_game(pid)
+                    if not handle:
+                        raise LaunchFailed(f'no {PROCESS} ({pid}) handle: left untouched')
+                    # The first snapshot could already be stale when OpenProcess returns.
+                    if not any(p == pid and parent == launcher and name.lower() == PROCESS.lower()
+                               for p, parent, name in processes()):
+                        raise LaunchFailed(f'{PROCESS} ({pid}) identity changed: left untouched')
+                    child = Game(pid, 0, launcher, handle)
+            if child is not None and not child.alive():
                 raise LaunchFailed(f'{PROCESS} ({pid}) exited before its window showed')
             if pid is None and started.poll() is not None:
                 launcher_gone_at = launcher_gone_at or time.monotonic()
@@ -332,13 +348,14 @@ def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None]
             if boxes:
                 raise LaunchFailed('message box of the starting game: ' + ' | '.join(dialog_text(w[0]) for w in boxes))
             main = next((w for w in shown if pid and w[1] == pid and w[2] == WINDOW_CLASS), None)
-            if main:
+            if main and child is not None and child.alive():
+                child.hwnd = main[0]
                 if on_window:
                     on_window(main[0])
-                return Game(pid, main[0], launcher)
+                return child
             if time.monotonic() >= end:
                 raise LaunchFailed(f'no game window in {timeout:.0f} s')
             time.sleep(0.25)
     except BaseException:
-        abandon(game, pid, launcher, say)
+        abandon(game, child, started, say)
         raise

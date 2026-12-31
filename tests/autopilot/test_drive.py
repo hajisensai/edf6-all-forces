@@ -208,6 +208,11 @@ class DriverTest(unittest.TestCase):
         self.watch_patch.start()
         self.addCleanup(self.watch_patch.stop)
 
+    def child(self, pid, hwnd=1, launcher=2):
+        started = drive.gamelaunch.Game(pid, hwnd, launcher, 0x123456789)
+        started.alive = lambda: pid in self.pids()
+        return started
+
     def path(self, ext):
         return self.plugins / (drive.NAME + ext)
 
@@ -492,7 +497,7 @@ class DriverTest(unittest.TestCase):
         self.assertFalse(self.path('.session.json').exists())
 
     def test_early_game_exit_is_failure_and_cleans_up(self):
-        with patch.object(drive, 'launch'), patch.object(drive, 'wait_for', return_value=True), \
+        with patch.object(drive, 'launch', return_value=self.child(7)), patch.object(drive, 'wait_for', return_value=True), \
              patch.object(drive.time, 'time', side_effect=[0, 1]), patch.object(drive, 'command') as command:
             self.assertEqual(drive.run(self.game, 'RM015', 1, 45, None), 1)
         command.assert_called_once_with(self.game, 'mission RM015 1')
@@ -518,7 +523,7 @@ class DriverTest(unittest.TestCase):
             told.append(self.path('.audible').exists())
             self.path('.log').write_text(''.join(f'[ 1.0 s] {row}\n' for row in said))
             self.pids.return_value = [7]
-            return drive.gamelaunch.Game(7, 1, 2)
+            return self.child(7, 1, 2)
 
         def command(game, text, gate=None):
             if text == 'quit':
@@ -686,7 +691,7 @@ class DriverTest(unittest.TestCase):
             launched.append(True)
             if on_launch:
                 on_launch()
-            return drive.gamelaunch.Game(42, 1, 2)
+            return self.child(42, 1, 2)
         with patch.object(drive, 'launch', side_effect=launch),              patch.object(drive, 'wait_for', return_value=True), \
              patch.object(drive, 'command', side_effect=command), patch.object(drive, 'rows', side_effect=log), \
              patch.object(drive.time, 'time', side_effect=lambda: clock[0]), \
@@ -751,7 +756,7 @@ class DriverTest(unittest.TestCase):
             record.write_text(payload, encoding='utf-8')
             self.path('.log').write_text(SILENT)
             self.pids.return_value = [7]
-            return drive.gamelaunch.Game(7, 1, 2)
+            return self.child(7, 1, 2)
 
         def command(game, text, gate=None):
             if text == 'quit':
@@ -920,20 +925,58 @@ class DriverTest(unittest.TestCase):
         kept = Path(drive.placed_dir(self.game)) / entry['kept']
         self.assertEqual(kept.read_bytes(), b'installed plugin')
 
+    def test_exit_then_same_pid_no_keys_or_quit(self):
+        child = Mock(spec=drive.gamelaunch.Game, pid=42)
+        child.alive.return_value = False
+        def launch(game):
+            self.pids.return_value = [42]
+            return child
+        with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'hold_keys') as hold, patch.object(drive, 'command') as send, \
+             patch.object(drive.time, 'time', side_effect=[0, 1]), redirect_stdout(io.StringIO()):
+            self.pids.return_value = [42]
+            self.assertFalse(drive.quit_game(self.game, child))
+            self.pids.return_value = []
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 20, None, keys=(('enter', 0, 150),)), 1)
+            hold.assert_not_called()
+            send.assert_called_once_with(self.game, 'mission RM015 1')
+            child.alive.assert_called()
+
+    def test_handle_signals_during_observation(self):
+        child = Mock(spec=drive.gamelaunch.Game, pid=42)
+        child.alive.side_effect = [True, False]
+        def launch(game):
+            self.pids.return_value = [42]
+            return child
+        with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'hold_keys', side_effect=AssertionError('key sent to replacement')), \
+             patch.object(drive, 'command') as send, patch.object(drive.time, 'time', side_effect=[0, 1]), \
+             redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(drive.run(self.game, 'RM015', 1, 20, None, keys=(('enter', 0, 150),)), 1)
+            self.assertIn('exited before the observation', out.getvalue())
+            send.assert_called_once_with(self.game, 'mission RM015 1')
+        gate = drive.Gate()
+        gate.started = child
+        child.alive.side_effect = None
+        child.alive.return_value = False
+        with self.assertRaises(drive.RunEnded):
+            drive.command(self.game, 'next M001 1', gate)
+        self.assertFalse(self.path('.cmd').exists())
+
     def test_quit_only_for_sole_launched_pid(self):
         gate = drive.Gate()
         with patch.object(drive, 'command') as send, redirect_stdout(io.StringIO()) as output:
             for pid, active in ((42, [42, 43]), (42, [43]), (42, []), (None, [42])):
                 self.pids.return_value = active
-                gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, pid))
+                gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, self.child(pid) if pid else None))
                 self.assertFalse(gate.quit_sent)
                 send.assert_not_called()
             self.assertEqual(len(output.getvalue().splitlines()), 4)
-            gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, 42))
+            gate.end(gate.QUITTING, lambda: drive.quit_game(self.game, self.child(42)))
             self.assertTrue(gate.quit_sent)
             send.assert_called_once_with(self.game, 'quit')
 
-    def test_missing_launch_pid_times_out_without_quit(self):
+    def test_missing_launch_handle_stops_without_quit(self):
         def launch(game):
             self.pids.return_value = [42]
         with patch.object(drive, 'launch', launch), patch.object(drive, 'wait_for', return_value=True), \
@@ -942,9 +985,10 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, quit_wait=1), 1)
         send.assert_called_once_with(self.game, 'mission RM015 1')
         abandon.assert_not_called()
-        self.assertIn('did not exit in 1 s', output.getvalue())
+        self.assertIn('no longer running', output.getvalue())
 
     def test_late_exit_wait_is_owned_and_bounded(self):
+        self.pids.return_value = [8]
         for snapshots, result, seconds in (([[8], [8], []], True, 2),
                                              ([[8], [8], [8]], False, 2),
                                              ([[8], [8, 9]], False, 1),
@@ -952,7 +996,7 @@ class DriverTest(unittest.TestCase):
             with patch.object(drive, 'game_pids', side_effect=snapshots), \
                     patch.object(drive.time, 'sleep') as nap, patch.object(drive, 'command') as send, \
                     patch.object(drive, 'restore_placed') as restore:
-                self.assertEqual(drive._finish_late_exit(8, 2), result)
+                self.assertEqual(drive._finish_late_exit(self.child(8), 2), result)
                 self.assertEqual(nap.call_count, seconds)
                 send.assert_not_called()
                 restore.assert_not_called()
@@ -1008,17 +1052,18 @@ class DriverTest(unittest.TestCase):
         running = []
         self.pids.side_effect = lambda: list(running)
 
+        started = self.child(123, launcher=7)
         def launch(*_):
             running.append(123)
-            return drive.gamelaunch.Game(pid=123, hwnd=1, launcher=7)
+            return started
 
-        def abandon(_game, pid, _launcher, *a, **k):
-            running.remove(pid)
+        def abandon(_game, child, _launcher, *a, **k):
+            running.remove(child.pid)
         with patch.object(drive, 'launch', side_effect=launch), patch.object(drive, 'wait_for', return_value=False), \
              patch.object(drive.gamelaunch, 'abandon', side_effect=abandon) as closed:
             self.assertEqual(drive.run(self.game, 'RM015', 1, 0, None, place=(f'{build}=Plugins/EDF6VehicleCrew.dll',)),
                              1)
-        closed.assert_called_once_with(self.game, 123, None)
+        closed.assert_called_once_with(self.game, started, None)
         self.assertEqual(dll.read_bytes(), b'installed plugin')
         self.assertEqual([p.name for p in self.plugins.iterdir()], ['EDF6VehicleCrew.dll'])
 
@@ -1664,8 +1709,9 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(env_extra, {'EDF6_AUTOPILOT_RUN': self.path('.run').read_text()})
             seen.append(game)
             on_window(123)
-            return drive.gamelaunch.Game(9, 123, 8)
-        with patch.object(drive, 'user32', u), patch.object(drive, 'game_pids', return_value=[]),              patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide,              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
+            return self.child(9, 123, 8)
+        with patch.object(drive, 'user32', u), patch.object(drive, 'set_priority'), \
+                patch.object(drive.gamelaunch, 'launch', side_effect=fake), patch.object(drive, 'hide') as hide,              patch.object(drive.os, 'startfile', create=True) as start, redirect_stdout(io.StringIO()):
             self.assertEqual(drive.launch(self.game).pid, 9)
         self.assertEqual(seen, [self.game])
         hide.assert_called_once_with(123)
@@ -1685,7 +1731,7 @@ class DriverTest(unittest.TestCase):
     def test_wait_for_stops_at_a_message_box(self):
         out = io.StringIO()
         with patch.object(drive, 'rows', return_value=[]), patch.object(drive, 'game_pids', return_value=[5]),              patch.object(drive.gamelaunch, 'windows', return_value=[(1, 5, '#32770', 'Error')]),              patch.object(drive.gamelaunch, 'dialog_text', return_value='Error / data files missing'),              patch.object(drive.time, 'sleep') as nap, redirect_stdout(out):
-            self.assertFalse(drive.wait_for(self.game, 'PlayMission_Offline', 240))
+            self.assertFalse(drive.wait_for(self.game, 'PlayMission_Offline', 240, Mock(pid=5)))
         nap.assert_not_called()
         self.assertIn('data files missing', out.getvalue())
 
@@ -1770,7 +1816,7 @@ class DuringRaceTest(DriverTest):
         gate = drive.Gate()
         def launch(game):
             launched.append(1)
-            return drive.gamelaunch.Game(42, 1, 2)
+            return self.child(42, 1, 2)
         with patch.object(drive, 'launch', side_effect=launch), \
              patch.object(drive, 'wait_for', return_value=True), patch.object(drive, 'rows', return_value=[SILENT]), \
              patch.object(drive, 'command', side_effect=command), \
@@ -1886,7 +1932,7 @@ class DuringRaceTest(DriverTest):
         gate = drive.Gate()
         drive.install(self.game)
         self.pids.return_value = [42]
-        quit_game = Mock(side_effect=lambda: drive.quit_game(self.game, 42))
+        quit_game = Mock(side_effect=lambda: drive.quit_game(self.game, self.child(42)))
         gate.end(drive.Gate.QUITTING, quit_game)
         quit_game.assert_called_once_with()
         self.assertEqual(self.path('.cmd').read_bytes(), self.path('.run').read_bytes() + b' quit')
