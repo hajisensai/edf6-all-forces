@@ -8,12 +8,11 @@ from pathlib import Path
 import sys
 
 import land_battleship_mission as mission
+import landship_deploy
 import ledger
-import make_land_battleship as ship
 import modfiles
 import rootcpk
 import steel_tide
-import vehicle_pack
 
 MEMBER = 'vehicles/landship.zip'
 PATHS = sorted(mission.WITH_FLEET | mission.WIDE_FLEET | {mission.MANIFEST})
@@ -34,7 +33,7 @@ def payload() -> dict[str, bytes]:
         src = Path(os.environ['EDF6VC_VEHICLES'])
     # CI already audited the model graph against the measured hull and the
     # compiled companion. Players need neither the source GLB nor SciPy.
-    return vehicle_pack.read_payload(src, release=True)
+    return landship_deploy.read_payload(src, release=True)
 
 
 def preflight(game: str) -> None:
@@ -50,7 +49,7 @@ def preflight(game: str) -> None:
 def prepare(game: str, files: dict[str, bytes]) -> dict[str, bytes]:
     source = rootcpk.Game(game)
     files.update(mission.mission_files(source))
-    ship.add_fleet(source, files)
+    landship_deploy.add_fleet(source, files)
     if set(files) != mission.WITH_FLEET:
         raise ValueError('Incomplete Land Battleship and Steel Tide data')
     files[mission.MANIFEST] = mission.manifest(files)
@@ -63,7 +62,7 @@ def install(game: str) -> None:
     if not supplied():
         return
     files = prepare(game, payload())
-    ship._change_mission(game, files, PATHS, False)
+    landship_deploy._change_mission(game, files, PATHS, False)
 
 
 def check(game: str) -> bool:

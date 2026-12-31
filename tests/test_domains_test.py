@@ -215,6 +215,11 @@ class Dependencies(unittest.TestCase):
         standalone = repo.py_direct('tools/make_land_battleship.py')
         self.assertIn('#edf6landbattleship', standalone)
         self.assertIn('tools/allforces_launch.py', standalone)
+        # The streamed map's recipe takes the landship's installing half, not what builds and publishes it.
+        everything = repo.closure({'pylib/buildcache.py'})
+        self.assertIn('tools/landship_deploy.py', everything)
+        for outside in ('tools/vehicle_pack.py', 'tools/build_release.py', '#edf6vehiclecrew', 'src/'):
+            self.assertNotIn(outside, everything)
 
     def test_a_rust_guard_follows_the_guard_whose_rules_it_uses(self) -> None:
         bridge = td.guard_deps('online_gate_bridge_guard')

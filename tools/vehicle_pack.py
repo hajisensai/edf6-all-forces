@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import re
 import tempfile
@@ -12,40 +11,8 @@ import zipfile
 import _paths  # noqa: F401
 import land_battleship_mission as mission
 import landship_revision
+from landship_deploy import LIMIT, RECORD, members, read_payload, record
 import make_land_battleship as ship
-
-RECORD = 'vehicles.json'
-LIMIT = 300_000_000
-
-
-def digest(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
-def members(release):
-    return set(mission.OBJECT_FILES) | ({mission.PLUGIN} if release else set())
-
-
-def record(files):
-    data = dict(revision=landship_revision.REVISION, files={k: digest(v) for k, v in files.items()})
-    return json.dumps(data, sort_keys=True, indent=2).encode()
-
-
-def read_payload(path, *, release):
-    expected = members(release)
-    with zipfile.ZipFile(path) as src:
-        names = src.namelist()
-        if len(names) != len(expected)+1 or set(names) != expected | {RECORD}:
-            raise ValueError('Unexpected, missing or duplicate vehicle files')
-        if sum(i.file_size for i in src.infolist()) > LIMIT:
-            raise ValueError('Vehicle package exceeds the input size limit')
-        # Read by allowlisted name. No archive path is ever extracted.
-        files = {name: src.read(name) for name in sorted(expected)}
-        if src.read(RECORD) != record(files):
-            raise ValueError('Vehicle revision or file hashes differ')
-    if release and f'LANDSHIP_REVISION={landship_revision.REVISION}\0'.encode() not in files[mission.PLUGIN]:
-        raise ValueError('Land battleship plugin revision mismatch')
-    return files
 
 
 def read(path, *, release):
