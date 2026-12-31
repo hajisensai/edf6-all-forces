@@ -92,7 +92,7 @@ def subtitles() -> dict[str, bytes]:
             pack = edf41src.pack(existing)
             return {name[len(prefix):]: pack.read(name) for name in pack.names.values() if name.startswith(prefix)}
         try:
-            with inputs.PinnedZip(archive, base, root / 'parts', resume=True) as stream, zipfile.ZipFile(stream) as z:
+            with inputs.PinnedZip(archive, base, root / 'parts', resume=True) as stream, stream.open_zip() as z:
                 result = {}
                 for name, entry in json.loads(_manifest(z))['files'].items():
                     if name.startswith(prefix):
@@ -140,7 +140,7 @@ def download(bundle: str) -> str:
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             staged = Path(tmp) / 'new'
             staged.mkdir()
-            with inputs.PinnedZip(archive, base, parts, resume=True) as stream, zipfile.ZipFile(stream) as z:
+            with inputs.PinnedZip(archive, base, parts, resume=True) as stream, stream.open_zip() as z:
                 _extract(z, stream, staged)
             if dest.exists():
                 dest.rename(Path(tmp) / 'damaged')
