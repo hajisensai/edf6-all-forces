@@ -5459,6 +5459,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "gpu_timeline": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "gpufx_ao12": {
    "labels": [
     "plugin-core",
@@ -9314,6 +9321,15 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "perf_d0_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/perf_d0_native_audit.py"
+   ]
   },
   "perf_hud": {
    "labels": [
