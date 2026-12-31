@@ -86,6 +86,8 @@ class Slot:
             self.alive()
 
     def _transfer(self, *args):
+        # scp runs outside the slot's busy lock. If hold dies mid-transfer, the slot can be
+        # reused before scp finishes. The second check discards the result, not any writes.
         self.alive()
         try:
             result = subprocess.run(['scp', '-q', *SSH_OPTS, *args])
@@ -102,13 +104,11 @@ class Slot:
 
 
 @contextmanager
-def slot(cfg, name, snap, *, include_main=False):
+def slot(cfg, name, snap, *, base=None):
     vm, repo = cfg['ssh'], cfg['repo']
     q = shlex.quote(repo)
     ssh(vm, f'test -d {q} || git init -q --bare {q}', check=True)
-    refs = [f'{snap}:refs/heads/rc/{name}/{snap}']
-    if include_main:
-        refs = [f'+{snap}:refs/heads/rc/{name}', '+refs/remotes/origin/main:refs/remotes/origin/main']
+    refs = [f'{rev}:refs/heads/slot/{name}/{rev}' for rev in dict.fromkeys((snap, base)) if rev]
     _git('push', '-q', f'{vm}:{repo}', *refs)
     config = subprocess.run(['git', '-C', ROOT, 'config', '--get', 'core.autocrlf'],
                             stdout=subprocess.PIPE, text=True)
@@ -116,13 +116,13 @@ def slot(cfg, name, snap, *, include_main=False):
         raise SystemExit(config.returncode)
     args = shlex.join(['hold', name, snap, repo, config.stdout.strip() or 'false'])
     source = shlex.join(['git', '-C', repo, 'show', f'{snap}:pylib/vm_slot.py'])
-    command = f'python -X utf8 -c "$({source})" {args}'
+    command = f'src=$({source}) && test -n "$src" || exit 4; exec python -X utf8 -c "$src" {args}'
     process = subprocess.Popen(['ssh', *SSH_OPTS, vm, command], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, encoding='utf-8')
     try:
         line = process.stdout.readline()
         if not line:
-            raise SystemExit(process.wait())
+            raise SystemExit(process.wait() or 4)
         current = Slot(vm, process, **json.loads(line))
         current.alive()
         yield current

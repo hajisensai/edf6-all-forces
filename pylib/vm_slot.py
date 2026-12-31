@@ -15,6 +15,45 @@ import time
 
 README = '这里的目录由脚本轮流使用，会被切换到别的提交。不要在这里保存东西。\n'
 MIN_FREE = 15 * 1024**3
+_JOB = None
+
+
+def die_together():
+    """Keep the sole job handle here. Even a killed holder must not leave git writing in the slot."""
+    global _JOB
+    if os.name != 'nt':
+        os.setpgrp()
+        return
+    # hold runs from git show before there is a checkout to import from.
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                    ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                    ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                    ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD), ('SchedulingClass', wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [('BasicLimitInformation', Basic), ('IoInfo', ctypes.c_uint64 * 6),
+                    ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                    ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    _JOB = kernel.CreateJobObjectW(None, None)
+    if not _JOB:
+        raise ctypes.WinError(ctypes.get_last_error())
+    info = Extended()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel.SetInformationJobObject(_JOB, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.AssignProcessToJobObject(_JOB, kernel.GetCurrentProcess()):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def lock(fd):
@@ -58,27 +97,59 @@ def git(path, *args):
     return result.stdout.rstrip('\n')
 
 
+def stash(path, previous):
+    # All slots share refs/stash and its reflog. Keep the same lock file across jobs.
+    with (path.parent / 'stash.lock').open('a+b') as guard:
+        if not wait_lock(guard.fileno(), timeout=60):
+            raise ValueError('等待 stash.lock 超时')
+        message = f'vm_slot {time.time_ns()}-{path.name} {previous}'.rstrip()
+        git(path, 'stash', 'push', '--include-untracked', '-m', message)
+        saved = git(path, 'reflog', 'show', '--format=%H', '--fixed-strings',
+                    f'--grep-reflog={message}', '-1', 'refs/stash')
+        if not saved or saved != git(path, 'rev-parse', 'refs/stash^{commit}'):
+            raise ValueError('无法确认本次 stash')
+        print(f'{path}: stash {saved}', file=sys.stderr)
+
+
+def preserve_registration(repo, path):
+    # worktree add can register the path in the bare repo before writing the slot's .git.
+    # Git refuses to add the same path again even after the incomplete directory was moved.
+    records = repo / 'worktrees'
+    if not records.exists():
+        return
+    plain(records)
+    # Git uses the worktree basename, with a numeric suffix on collisions.
+    for pointer in records.glob(f'{path.name}*/gitdir'):
+        plain(pointer.parent)
+        plain(pointer)
+        target = pointer.parent / pointer.read_text(encoding='utf-8').rstrip('\n')
+        if Path(os.path.normpath(target)) == path / '.git':
+            saved = pointer.parent.rename(path.with_name(f'{path.name}.gitdir-{time.time_ns()}'))
+            print(f'{path}: 保留未完成的工作树登记 {saved}', file=sys.stderr)
+
+
 def prepare_tree(path, repo, snap, autocrlf, previous):
     status = ('status', '--porcelain', '--untracked-files=all')
     config = ('-c', f'core.autocrlf={autocrlf}')
     try:
         plain(path)
-    except FileNotFoundError:
-        git(repo, *config, 'worktree', 'add', '--detach', path, snap)
-    else:
         plain(path / '.git')
-        common = git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-        if not repo.samefile(common):
-            raise ValueError(f'仓库不符 {common}')
+    except FileNotFoundError:
+        if path.is_dir():
+            broken = path.rename(path.with_name(f'{path.name}.broken-{time.time_ns()}'))
+            print(f'{path}: 保留未完成的目录 {broken}', file=sys.stderr)
+        preserve_registration(repo, path)
+        git(repo, *config, 'worktree', 'add', '--detach', path, snap)
+    common = git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if not repo.samefile(common):
+        raise ValueError(f'仓库不符 {common}')
+    # Both locks are held and the previous holder's git dies with its job.
+    index_lock = path / git(path, 'rev-parse', '--git-path', 'index.lock')
+    if index_lock.exists():
+        stale = index_lock.rename(index_lock.with_name(f'index.lock.stale-{time.time_ns()}'))
+        print(f'{path}: 保留旧锁 {stale}', file=sys.stderr)
     if git(path, *status):
-        # refs/stash is shared by all four slots. Identify our entry even if another slot stashes too.
-        message = f'vm_slot {time.time_ns()}-{path.name} {previous}'.rstrip()
-        git(path, 'stash', 'push', '--include-untracked', '-m', message)
-        saved = git(path, 'reflog', 'show', '--format=%H', '--fixed-strings',
-                    f'--grep-reflog={message}', '-1', 'refs/stash')
-        if not saved:
-            raise ValueError('未找到本次 stash')
-        print(f'{path}: stash {saved}', file=sys.stderr)
+        stash(path, previous)
     git(path, *config, 'checkout', '-q', '--detach', '--no-overwrite-ignore', snap)
     if git(path, 'rev-parse', 'HEAD') != snap or git(path, *status):
         raise ValueError('检出后 HEAD 或工作区不符')
@@ -126,6 +197,7 @@ def enough_space(root):
 
 
 def hold(name, snap, repo, autocrlf):
+    die_together()
     repo = Path(repo).absolute()
     root = repo.parent / 'slots'
     if not enough_space(repo):
@@ -165,9 +237,7 @@ def hold(name, snap, repo, autocrlf):
 
 
 def run(path, token, command):
-    # This entry point is executed as <slot>/pylib/vm_slot.py, alongside checklock.
-    import checklock
-    checklock.children_die_with_me()
+    die_together()
     path = Path(path)
     with path.with_suffix('.busy').open('a+b') as busy:
         if not wait_lock(busy.fileno()):

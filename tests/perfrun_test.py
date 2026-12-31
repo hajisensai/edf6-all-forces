@@ -1506,7 +1506,11 @@ def combat_batch() -> None:
                 (Path(target)/Path(name).name).write_bytes(blob)
         return subprocess.CompletedProcess(args, 0)
 
+    refs = []
+
     def git(*args):
+        if args[0] == 'push':
+            refs.append(args)
         return {('rev-parse', 'HEAD'):'1234', ('rev-parse', 'HEAD:pylib'):'abc'}.get(args,'')
 
     with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
@@ -1537,6 +1541,9 @@ def combat_batch() -> None:
                           sum('lease acquire' in x for x in commands) == sum('lease release' in x for x in commands) == 1,
                           'PVE repeats transfer four binaries once, six isolated raw captures, one build and lease'))
             pve = batch('pve')
+            name = 'combat-' + hashlib.sha256(str(root).encode()).hexdigest()[:12]
+            cases.append((refs == [('push', '-q', 'fixture:repo', f'1234:refs/heads/slot/{name}/1234')],
+                          'combat builds push only the commit-specific slot ref'))
             cases.append((pve['valid'] and not pve['stable170'] and pve['runs'][1]['failed_windows']==[2] and
                           len(pve['runs']) == 6 and (root/'pve/06-fencer/summary.md').is_file(),
                           'one missed window remains visible in a complete, valid batch'))
