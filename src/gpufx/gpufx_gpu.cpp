@@ -6,7 +6,6 @@
 #include "../config.h"
 #include "../plugin_log.h"
 #endif
-#include "gpufx_cloud12.h"
 #include "../mech_worm.h"
 #include "gpufx_compute.h"
 
@@ -1566,7 +1565,7 @@ struct FrameConstants {
 };
 // The HLSL cbuffer Frame: two float4x4 and twenty-four float4, the same order.
 static_assert(sizeof(FrameConstants)==2*64+24*16,"FrameConstants is the HLSL cbuffer Frame");
-static_assert(sizeof(FrameConstants)==Cloud12::frameBytes);
+static_assert(sizeof(FrameConstants)==512);
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -1597,7 +1596,6 @@ struct ScopedContextState final {
 }  // namespace
 
 struct Renderer::Impl final {
-    bool allowQueries=true;
     HMODULE compilerModule=nullptr;
     CompileFunction compile=nullptr;
     ComPtr<ID3D11Device> device;
@@ -1701,12 +1699,11 @@ struct Renderer::Impl final {
 #endif
     ComPtr<ID3D11VertexShader> hazeVs;
     ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
-    dxbc::Code hazeVsCode,hazePsCode,cloudCode,rayCode;
-    Cloud12 cloud12;
     rays::Bridge rayBridge[2];
     ComPtr<ID3D11RenderTargetView> cloudTarget;
     ComPtr<ID3D11ShaderResourceView> cloudView;
-    static constexpr UINT cloudW=Cloud12::width,cloudH=Cloud12::height;
+    static constexpr UINT cloudW=640,cloudH=360;
+    static_assert(rays::kWidth==cloudW && rays::kHeight==cloudH);
     ComPtr<ID3D11VertexShader> heatVs;
     ComPtr<ID3D11PixelShader> heatPs;
     ComPtr<ID3D11Buffer> heatBuffer;
@@ -1729,7 +1726,6 @@ struct Renderer::Impl final {
     bool failed=false;
     ComputeSim sim;   // the GPU particles (made on the first Draw that wants them)
     bool burnTried=false;
-    dxbc::Code burnVsCode,burnPsCode;
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
     ComPtr<ID3D11InputLayout> burnLayout;
@@ -1739,6 +1735,7 @@ struct Renderer::Impl final {
     void PrepareBurn() noexcept {
         if(!burnTried) {
             burnTried=true;
+            dxbc::Code burnVsCode,burnPsCode;
             const D3D11_INPUT_ELEMENT_DESC elem={"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
             if(Compile("BurnVs","vs_5_0",burnVsCode) && Compile("BurnPs","ps_5_0",burnPsCode) &&
                SUCCEEDED(device->CreateVertexShader(burnVsCode->GetBufferPointer(),burnVsCode->GetBufferSize(),nullptr,&burnVs)) &&
@@ -1806,10 +1803,6 @@ struct Renderer::Impl final {
     }
 
     ~Impl() noexcept {
-#ifndef EDF6_EMBED_DXBC
-        hazeVsCode.Reset();hazePsCode.Reset();cloudCode.Reset();rayCode.Reset();
-        burnVsCode.Reset();burnPsCode.Reset();
-#endif
         if(compilerModule)FreeLibrary(compilerModule);
     }
 
@@ -1862,6 +1855,7 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
         {
+            dxbc::Code hazeVsCode,hazePsCode,cloudCode,rayCode;
             if(Compile("PackRays","ps_5_0",rayCode))
                 device->CreatePixelShader(rayCode->GetBufferPointer(),rayCode->GetBufferSize(),nullptr,&rayPack);
             D3D11_TEXTURE2D_DESC desc{};
@@ -1953,7 +1947,7 @@ struct Renderer::Impl final {
            FAILED(device->CreateShaderResourceView(smallParticles.Get(),&pv,&smallParticleView)))smallParticles.Reset();
         // This ring normally exists even without per-bucket profiling.
         // A CPU coverage launch never allocates or polls GPU counters.
-        if(!crew::coverage::Requested() && allowQueries) {
+        if(!crew::coverage::Requested()) {
             D3D11_QUERY_DESC qd{};
             for(auto& t:timing) {
                 qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
@@ -2192,7 +2186,6 @@ struct Renderer::Impl final {
 };
 
 Renderer::Renderer() noexcept=default;
-Renderer::Renderer(TimingMode mode) noexcept:allowQueries_(mode==TimingMode::normal) {}
 Renderer::~Renderer() noexcept {
     // Never wait on driver threads under the loader lock. A forced DLL
     // unload without a prior Reset leaves live resources to process teardown.
@@ -2211,12 +2204,7 @@ void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
 }
 
 void Renderer::Reset() noexcept {
-    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
     impl_.reset();
-}
-void Renderer::RetireCloudScene(ID3D11DeviceContext* context) noexcept {
-    Cloud12::Collect(context);
-    if(impl_ && impl_->context.Get()==context)impl_->cloud12.RetireScene(context);
 }
 void Renderer::RetireRayScene(bool changed) noexcept {
     if(impl_)for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
@@ -2226,12 +2214,10 @@ const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
     // A deferred context is not a device change. Keep the live immediate pipeline intact.
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return "not an immediate context";
     if(impl_ && impl_->context.Get()==context)return impl_->failed ? "initialisation failed earlier" : nullptr;
-    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
     impl_.reset(new(std::nothrow) Impl);
     if(!impl_)return "out of memory";
     // Remember even a failed attempt, but only for this device's immediate context.
     impl_->context=context;
-    impl_->allowQueries=allowQueries_;
     impl_->failed=!impl_->Initialize(context);
     return impl_->failed ? "initialisation failed" : nullptr;
 }
@@ -2249,9 +2235,6 @@ bool Renderer::PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::si
 }
 
 bool Renderer::TrailsReady() const noexcept { return impl_ && impl_->trailVs; }
-ID3D11ShaderResourceView* Renderer::RayInput(unsigned eye) const noexcept {
-    return impl_ && eye<2 ? impl_->rayBridge[eye].Input() : nullptr;
-}
 
 bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned depthViewFormat,const ViewParams& view,
                     const Batch* batches,int count,Stats* stats) noexcept {
@@ -2284,24 +2267,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(rtvDesc.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || cd.SampleDesc.Count!=1)return refuse("colour target multisampled or not 2D");
     if(dd.SampleDesc.Count!=1 || dd.MipLevels!=1 || dd.ArraySize!=1)return refuse("depth multisampled or layered");
     if(dd.Width!=cd.Width || dd.Height!=cd.Height)return refuse("depth and colour differ in size");
-    const bool volume=view.cloud[2]>0.f;
-    const bool fullHdr=rtvDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT && !rtvDesc.Texture2D.MipSlice;
-    // A clear sky still needs depth for GI, fog and ray inputs. Do not
-    // rasterize an empty cloud or require one to perform a native pack.
-    const bool wantScene=volume || (fullHdr && (view.nativeRayPack || (view.nativeScars && view.scars &&
-        !view.scars->empty()) || (view.nativeAtmosphere && (view.cloud[2]!=0.f || view.bounceCount ||
-        (view.haze[0]>0 && view.haze[3]>0)))));
-    const bool nativeCloud=view.nativeCloud && wantScene &&
-        s.cloud12.Prepare(context,dd.Width,dd.Height,depthViewFormat,
-                          s.hazeVsCode->GetBufferPointer(),s.hazeVsCode->GetBufferSize(),
-                          s.cloudCode->GetBufferPointer(),s.cloudCode->GetBufferSize(),st.cloud12Failure);
-    // A worm writes its self-occlusion to a DSV. Only that case needs a
-    // second copy before DX12 can read the final depth for this view.
-    const bool wormDepth=nativeCloud && worm::Active();
-    const bool sharedDepth=nativeCloud && !wormDepth;
-    if(sharedDepth) {
-        if(s.depthCopy){s.wormDS.Reset();s.depthView.Reset();s.depthCopy.Reset();}
-    } else if(!s.PrepareDepth(dd,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth format unsupported");
+    if(!s.PrepareDepth(dd,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth format unsupported");
     if(!s.PrepareTestView(depth,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth test view failed");
     UINT viewports=1;
     D3D11_VIEWPORT vp{};
@@ -2309,7 +2275,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(viewports==0 || !(vp.Width>0.0f) || !(vp.Height>0.0f))
         vp=D3D11_VIEWPORT{0.0f,0.0f,static_cast<float>(cd.Width),static_cast<float>(cd.Height),0.0f,1.0f};
     st.viewport[0]=vp.TopLeftX;st.viewport[1]=vp.TopLeftY;st.viewport[2]=vp.Width;st.viewport[3]=vp.Height;
-    if(!crew::coverage::Requested() && s.allowQueries)s.ResolveTiming(context);
+    if(!crew::coverage::Requested())s.ResolveTiming(context);
     st.sootMs=s.sootMs;st.gpuMs=s.gpuMs;st.pixelsShaded=s.pixelsShaded;
     for(int k=0;k<Stats::kBuckets;++k){st.bucketMs[k]=s.bucketMs[static_cast<std::size_t>(k)];st.bucketPixels[k]=s.bucketPixels[static_cast<std::size_t>(k)];}
     if(cd.Width>=Impl::kLumaBlock && cd.Height>=Impl::kLumaBlock)s.SampleLuma(context,color.Get(),cd,vp);
@@ -2471,7 +2437,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     context->Unmap(s.frameCb.Get(),0);
 
     Impl::Timing& timing=s.timing[static_cast<std::size_t>(s.timingNext)];
-    const bool timed=!crew::coverage::Requested() && s.allowQueries && !timing.pending;
+    const bool timed=!crew::coverage::Requested() && !timing.pending;
     if(timed){timing.used=0;timing.soot=false;}
     const bool profiled=timed && view.profile && [&]() noexcept {
         // A mark a batch, one before the GPU particles' compute and the last one after.
@@ -2517,7 +2483,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             }
         }
         s.PrepareFlipbook(context,flipPixels_);
-        crew::coverage::Host11(crew::coverage::HostStage::effects,context).CopyResource(sharedDepth ? s.cloud12.Depth() : s.depthCopy.Get(),depth);
+        crew::coverage::Host11(crew::coverage::HostStage::effects,context).CopyResource(s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
         context->OMSetRenderTargets(1,&target,s.testView.Get());
         context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
@@ -2535,62 +2501,11 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         context->VSSetConstantBuffers(0,2,cbs);
         context->PSSetConstantBuffers(0,2,cbs);
         context->VSSetShaderResources(0,1,&pv);
-        if(nativeCloud ? wormDepth : worm::Active())s.DrawWorm(context,target,st.reversed);
-        if(wormDepth)crew::coverage::Host11(crew::coverage::HostStage::effects,context).CopyResource(s.cloud12.Depth(),s.depthCopy.Get());
-        // Only a shared HDR target can join the same queue submission.
-        // Keep the stock path intact if the PSO, geometry or alias fails.
-        const bool scarsHere=view.scars && !view.scars->empty();
-        Cloud12::Ground ground{};
-        if(view.nativeScars && scarsHere && view.nativeCloud && wantScene) {
-            if(!nativeCloud)st.scars12Failure=st.cloud12Failure;
-            else {
-                s.PrepareBurn();
-                if(!s.burnLayout || rtvDesc.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT || rtvDesc.Texture2D.MipSlice!=0)
-                    st.scars12Failure="DX12 ground input";
-                else {
-                    ground.colour=color.Get();ground.patches=view.scars;ground.viewport=f.viewport;
-                    ground.minDepth=vp.MinDepth;ground.maxDepth=vp.MaxDepth;
-                    ground.vs=s.burnVsCode->GetBufferPointer();ground.vsBytes=s.burnVsCode->GetBufferSize();
-                    ground.ps=s.burnPsCode->GetBufferPointer();ground.psBytes=s.burnPsCode->GetBufferSize();
-                }
-            }
-        }
+        if(worm::Active())s.DrawWorm(context,target,st.reversed);
         const bool raysHere=view.rayMode && view.eyeIndex<2 && s.rayPack && std::abs(view.proj[11])>.5f;
-        const bool joinPack=nativeCloud && view.nativeRayPack && raysHere &&
-            rtvDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT && !rtvDesc.Texture2D.MipSlice;
-        bool cloudSubmitted=false,hostPack=false;
-        scene12::Packed packedByGraphics{};
-        ID3D11ShaderResourceView* cloudResult=nullptr;
-        auto submitCloud=[&](ID3D12Resource* destination) noexcept {
-            Cloud12::RayPack pack{};
-            if(destination) {
-                static_assert(rays::kWidth==Cloud12::width && rays::kHeight==Cloud12::height);
-                pack.colour=color.Get();pack.destination=destination;
-                pack.vs=s.hazeVsCode->GetBufferPointer();pack.vsBytes=s.hazeVsCode->GetBufferSize();
-                pack.ps=s.rayCode->GetBufferPointer();pack.psBytes=s.rayCode->GetBufferSize();
-            }
-            if(ground.colour || destination)context->OMSetRenderTargets(0,nullptr,nullptr);
-            cloudSubmitted=s.cloud12.Submit(&f,st.cloud12Failure,ground.colour ? &ground : nullptr,
-                                            destination ? &pack : nullptr,volume);
-            if(cloudSubmitted)packedByGraphics=pack.completion;
-            // A valid native pack signals DXR directly. A host pack,
-            // terrain replay or depth read must see completed writes first.
-            if(cloudSubmitted && !pack.drawn && ground.drawn)
-                cloudResult=s.cloud12.Acquire(st.cloud12Failure);
-            if(ground.colour) {
-                st.scars12Drawn=ground.drawn;
-                st.scars12Failure=ground.failure ? ground.failure : st.cloud12Failure;
-            }
-            if(destination) {
-                st.ray12Packed=cloudSubmitted && pack.drawn && packedByGraphics.Describes(destination);
-                st.ray12Failure=pack.failure ? pack.failure : st.cloud12Failure;
-            }
-            if(ground.colour || destination)context->OMSetRenderTargets(1,&target,s.testView.Get());
-        };
-        if(nativeCloud && !joinPack)submitCloud(nullptr);
-        ID3D11ShaderResourceView* dv=sharedDepth ? s.cloud12.DepthView() : s.depthView.Get();
+        ID3D11ShaderResourceView* dv=s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
-        if(scarsHere && !ground.drawn && !(joinPack && ground.colour))s.DrawScars(context,*view.scars);
+        if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
         // Pack the opaque scene and queue DXR on the same adapter. Read
         // the most recent finished sample, never pause for the async path.
         if(!view.rayMode && view.eyeIndex<2)s.rayBridge[view.eyeIndex].CancelStartup();
@@ -2603,15 +2518,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             st.rayStatus=packed ? rays::Composition::noInput :
                          bridge.Failure() ? rays::Composition::prepareFailed :
                          bridge.Error()==S_FALSE ? rays::Composition::startup : rays::Composition::busy;
-            if(joinPack) {
-                submitCloud(packed ? bridge.PreparedTarget() : nullptr);
-                if(ground.colour && !ground.drawn)s.DrawScars(context,*view.scars);
-            }
             if(packed) {
-                if(view.nativeRayPack && view.nativeCloud && !joinPack)
-                    st.ray12Failure=st.cloud12Failure ? st.cloud12Failure : "DX12 pack surface";
                 ComPtr<ID3D11ShaderResourceView> shared;
-                if(!st.ray12Packed && (cd.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
+                if(cd.BindFlags&D3D11_BIND_SHADER_RESOURCE) {
                     // Cache the per-texture HDR SRV in COM private data so we do not
                     // allocate/destroy an ID3D11ShaderResourceView every single frame.
                     static constexpr GUID kHdrRaySrv={0x6a9d2341,0x7bc2,0x49ef,{0x91,0x0c,0x34,0x8a,0xde,0x11,0x67,0x2f}};
@@ -2632,7 +2541,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                             (void)color->SetPrivateDataInterface(kHdrRaySrv,shared.Get());
                     }
                 }
-                if(!st.ray12Packed && !shared && s.PrepareScene(cd,rtvDesc)) {
+                if(!shared && s.PrepareScene(cd,rtvDesc)) {
                     crew::coverage::Host11(crew::coverage::HostStage::effects,context).CopyResource(s.sceneCopy.Get(),color.Get());
                     shared=s.sceneView;
                 }
@@ -2647,7 +2556,6 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->PSSetShader(s.rayPack.Get(),nullptr,0);
                     context->PSSetShaderResources(19,1,shared.GetAddressOf());
                     context->Draw(3,0);
-                    hostPack=true;
                     crew::coverage::Count(crew::coverage::Channel::ray_pack,crew::coverage::Op::Draw,crew::coverage::Path::Bridge11);
                     ID3D11ShaderResourceView* empty=nullptr;
                     context->PSSetShaderResources(19,1,&empty);
@@ -2658,8 +2566,6 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->VSSetShader(s.vs.Get(),nullptr,0);
                     context->PSSetShader(nullptr,nullptr,0);
                     context->OMSetDepthStencilState(nullptr,0);
-                }
-                if(shared || st.ray12Packed) {
                     rays::Camera camera{};
                     camera.projection[0]=view.proj[0];camera.projection[1]=view.proj[5];
                     camera.projection[2]=view.proj[8];camera.projection[3]=view.proj[9];
@@ -2674,8 +2580,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     camera.additional=view.triangleCount;camera.bounces=bounceCount;
                     std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
                     st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1,view.actors,view.actorCount,
-                                              view.worldSnapshot,view.actorSnapshot,st.ray12Packed ? &packedByGraphics : nullptr);
-                    st.ray12Direct=st.rayQueued && st.ray12Packed;
+                                              view.worldSnapshot,view.actorSnapshot);
                     st.rayRebuilt=st.rayQueued && bridge.WorldRebuilt();
                     const auto* history=bridge.History();
                     st.rayStatus=rays::ReviewHistory(st.rayQueued,history,camera);
@@ -2693,31 +2598,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         // This is the last read of the ray slots before the host draws
         // particles. The caller owns the same view until the method returns.
         const bool airWanted=st.rayComposed || bounceCount || (view.haze[3]>0.f && view.haze[0]>0.f) || view.cloud[2]!=0.f;
-        Cloud12::Atmosphere air{};
-        if(airWanted && view.nativeCloud && view.nativeAtmosphere) {
-            st.atmosphereAttempted=true;
-            if(!cloudSubmitted)air.failure=st.cloud12Failure ? st.cloud12Failure : "depth unavailable";
-            else if(!fullHdr || hostPack || (scarsHere && !ground.drawn && (!joinPack || ground.colour)))air.failure="intervening host work";
-            else {
-                air.colour=color.Get();air.frame=&f;air.viewport=f.viewport;
-                air.vs=s.hazeVsCode->GetBufferPointer();air.vsBytes=s.hazeVsCode->GetBufferSize();
-                air.ps=s.hazePsCode->GetBufferPointer();air.psBytes=s.hazePsCode->GetBufferSize();
-                air.clouds=volume;air.useHistory=st.rayComposed;
-                if(air.useHistory)air.rays=s.rayBridge[view.eyeIndex].NativeHistory();
-                context->OMSetRenderTargets(0,nullptr,nullptr);
-                st.atmosphere12=s.cloud12.Composite(air);
-                context->OMSetRenderTargets(1,&target,s.testView.Get());
-                st.atmosphereHistory=st.atmosphere12 && air.useHistory;
-                if(st.atmosphere12)st.cloud12Drawn=volume;
-            }
-            st.atmosphereFailure=air.failure;
-        }
-        // Even a clear frame that only packed the next DXR slot must
-        // release the scene depth to the host. Never blend a second time
-        // after a submission, including on a device removed error.
-        if(cloudSubmitted && !air.submitted && !cloudResult)
-            cloudResult=s.cloud12.Acquire(st.cloud12Failure);
-        if(airWanted && !air.submitted) {
+        if(airWanted) {
             if(st.rayComposed) {
                 if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
                     st.rayStatus=rays::Composition::mapFailed;
@@ -2736,22 +2617,17 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             ID3D11ShaderResourceView* empty=nullptr;
             if(view.cloud[2]>0.f) {
                 context->PSSetShaderResources(1,1,&empty);
-                auto* cloud=cloudResult;
-                st.cloud12Drawn=cloud!=nullptr;
-                if(!cloud) {
-                    D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
-                    context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
-                    context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
-                    context->RSSetViewports(1,&low);
-                    context->PSSetShader(s.cloudPs.Get(),nullptr,0);
-                    context->Draw(3,0);
-                    crew::coverage::Count(crew::coverage::Channel::cloud,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
-                    context->RSSetViewports(1,&vp);
-                    context->OMSetRenderTargets(1,&target,s.testView.Get());
-                    context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
-                    cloud=s.cloudView.Get();
-                }
-                context->PSSetShaderResources(1,1,&cloud);
+                D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
+                context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
+                context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
+                context->RSSetViewports(1,&low);
+                context->PSSetShader(s.cloudPs.Get(),nullptr,0);
+                context->Draw(3,0);
+                crew::coverage::Count(crew::coverage::Channel::cloud,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+                context->RSSetViewports(1,&vp);
+                context->OMSetRenderTargets(1,&target,s.testView.Get());
+                context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
+                context->PSSetShaderResources(1,1,s.cloudView.GetAddressOf());
                 context->PSSetSamplers(0,1,s.sampler.GetAddressOf());
             }
             context->PSSetShader(s.hazePs.Get(),nullptr,0);

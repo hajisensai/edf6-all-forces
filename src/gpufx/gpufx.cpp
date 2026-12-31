@@ -188,7 +188,6 @@ std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
 std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false},optPunch{false};
 std::atomic<int> optRayMode{0};
-std::atomic<bool> optNativeCloud{false},optNativeScars{false},optNativeRayPack{false},optNativeAir{false};
 float publishedWetness=0;
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
@@ -1394,10 +1393,6 @@ void PublishOptions() noexcept {
     optPackingStats.store(c.perfProbe!=0,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
-    optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12,std::memory_order_relaxed);
-    optNativeAir.store(c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
-    optNativeRayPack.store(c.nativeRayPack12 && c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
-    optNativeScars.store(c.nativeScars12 && c.nativePost12 && c.nativeField12 && c.nativePostShared12,std::memory_order_relaxed);
     optRayMode.store(c.enabled && c.gpuFx ? c.gpuFxRayTracing : 0,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
     optHeat.store(c.enabled && c.gpuFx && c.gpuFxHeatHaze,std::memory_order_relaxed);
@@ -3207,7 +3202,6 @@ void RevokeScene() noexcept {
     SetNativeCluster12Offline(false);
     SetNativeDecal12Offline(false);
     SetNativeFXAA12Offline(false);
-    RevokeCloudScene();
     ResetNativePost12();
 }
 
@@ -3290,7 +3284,6 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
     retire12::Sweep(context);
-    renderer.RetireCloudScene(context);
     if(retire12::Changed() && Cfg().debug) {
         retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
             Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",
@@ -3524,10 +3517,6 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.sim=&renderSim;
         vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.shock=renderShock;vp.shockCount=renderShockCount;vp.clock=renderSim.now;
         std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
-        vp.nativeCloud=vp.eyeIndex<2 && optNativeCloud.load(std::memory_order_relaxed);
-        vp.nativeAtmosphere=vp.nativeCloud && optNativeAir.load(std::memory_order_relaxed);
-        vp.nativeRayPack=vp.nativeCloud && vp.rayMode>0 && optNativeRayPack.load(std::memory_order_relaxed);
-        vp.nativeScars=vp.nativeCloud && optNativeScars.load(std::memory_order_relaxed);
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -3600,57 +3589,6 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.profile=optProbe.load(std::memory_order_relaxed) && !coverage::Requested();
         if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
-        if(vp.nativeAtmosphere && (st.atmosphereAttempted || st.ray12Packed)) {
-            struct AirPasses {std::uint64_t requested=0,submitted=0,reused=0,forwarded=0,host=0;};
-            static thread_local AirPasses meters[2];
-            auto& meter=meters[vp.eyeIndex];
-            meter.requested+=st.atmosphereAttempted;
-            meter.submitted+=st.atmosphere12;meter.reused+=st.atmosphereHistory;
-            meter.forwarded+=st.ray12Direct;
-            meter.host+=st.atmosphereAttempted && !st.atmosphere12;
-            if(meter.requested==1 || (st.atmosphere12 && meter.submitted==1) ||
-               (st.atmosphereFailure && meter.host==1) || (st.atmosphereAttempted && !(meter.requested%300)))
-                Log("GPUFX ATMOSPHERE12 view=%u calls=%llu native=%llu history=%llu directToRays=%llu fallback=%llu last=%s",
-                    vp.eyeIndex,meter.requested,meter.submitted,meter.reused,meter.forwarded,meter.host,
-                    st.atmosphereFailure?st.atmosphereFailure:st.atmosphere12?"active":"pending");
-        }
-        if(vp.nativeRayPack && (st.ray12Packed || st.ray12Failure)) {
-            struct RayPackCounts {unsigned calls=0,drawn=0,failures=0;};
-            static thread_local RayPackCounts packCounts[2];
-            auto& packHistory=packCounts[vp.eyeIndex];
-            ++packHistory.calls;
-            if(st.ray12Packed)++packHistory.drawn;
-            if(st.ray12Failure)++packHistory.failures;
-            if(packHistory.calls==1 || packHistory.calls%600==0 || (st.ray12Failure && packHistory.failures==1))
-                Log("GPUFX PACK12 view=%u calls=%u draws=%u failed=%u last=%s",vp.eyeIndex,packHistory.calls,
-                    packHistory.drawn,packHistory.failures,st.ray12Failure ? st.ray12Failure : "active");
-        }
-        if(vp.nativeScars && (st.scars12Drawn || st.scars12Failure)) {
-            struct GroundStats {unsigned calls=0,draws=0,failures=0;};
-            static thread_local GroundStats terrainDecalStats[2];
-            auto& stats=terrainDecalStats[vp.eyeIndex];
-            ++stats.calls;
-            stats.draws+=st.scars12Drawn;
-            if(st.scars12Failure)++stats.failures;
-            if(stats.calls==1 || stats.calls%300==0 || (st.scars12Failure && stats.failures==1))
-                Log("GPUFX SCARS12 view=%u calls=%u draws=%u failed=%u last=%s",vp.eyeIndex,stats.calls,
-                    stats.draws,stats.failures,st.scars12Failure ? st.scars12Failure : "active");
-        }
-        if(vp.nativeCloud && vp.cloud[2]>0.f) {
-            struct CloudStats {unsigned draws=0,frames=0,failures=0;bool active=false;};
-            static thread_local CloudStats counts[2];
-            auto& q=counts[vp.eyeIndex];
-            ++q.frames;
-            q.draws+=st.cloud12Drawn ? 1u : 0u;
-            q.failures+=st.cloud12Failure ? 1u : 0u;
-            if(q.frames==600 || (!q.active && (st.cloud12Drawn || st.cloud12Failure)) ||
-               (st.cloud12Failure && q.failures==1)) {
-                Log("GPUFX CLOUD12 view=%u frames=%u raster=%u failed=%u last=%s",vp.eyeIndex,q.frames,q.draws,q.failures,
-                    st.cloud12Failure ? st.cloud12Failure : st.cloud12Drawn ? "active" : "waiting");
-                if(q.frames==600)q={};
-                q.active=true;
-            }
-        }
         if(st.air.count && TryAcquireSRWLockExclusive(&windLock)) {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }

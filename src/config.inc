@@ -137,9 +137,6 @@
     bool nativeAO12=false;          // Native D3D12 ambient occlusion, verified at initial use during an offline scene
     bool nativeLayer12=false;       // Verify the original alpha and history shaders on D3D12 before offline-only submission
     bool nativePostShared12=false;  // Share compatible HDR and history textures only. Working UAVs stay on the native D3D12 device
-    bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
-    bool nativeScars12=false;       // Batch compatible terrain decals and debris on the native volume-cloud queue
-    bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -881,9 +878,6 @@
     n.nativeAO12=ReadBool(L"NativeAO12",n.nativeAO12);
     n.nativeLayer12=ReadBool(L"NativeLayer12",n.nativeLayer12);
     n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
-    n.nativeRayPack12=ReadBool(L"NativeRayPack12",n.nativeRayPack12);
-    n.nativeScars12=ReadBool(L"NativeScars12",n.nativeScars12);
-    n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -1812,6 +1806,9 @@
     {L"FrameD3D12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"NativePresent12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"NativeCompute12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeCloud12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeRayPack12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
+    {L"NativeScars12","the per-pass D3D12 routes are gone: the game draws with D3D11"},
     {L"HeliMoveGain","the flight controller's gains are fixed"},
     {L"HeliBrakeGain","the flight controller's gains are fixed"},
     {L"HeliClimbGain","the flight controller's gains are fixed"},
