@@ -9,6 +9,7 @@ Screen& GameScreen() noexcept;
 World& GameWorld() noexcept;
 Wire& GameWire() noexcept;
 // voxel_fracture.mdb's map pack asked for with the mission's first building, let go with its scene (before its map packs are closed).
+bool HasFracturePack() noexcept;
 void AskFracture() noexcept;
 void DropFracture() noexcept;
 // Of the channel, beside the poses: the host's word whether its buildings break by voxels, a state message of its own.

@@ -11,14 +11,16 @@
 
 namespace autopilot {
 namespace {
-enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame };
+enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame, containers, inspectContainers, clearContainers };
 std::atomic<float> pointXyzR[4]{};
 std::atomic<Shot> pending{idle};
+std::atomic<ULONGLONG> waitUntil{};
 using Player=unsigned char*(*)();
 using Blast=bool(*)(void*,const float*,float,float);
 using Camera=bool(*)(float*);
 using MapRay=float(*)(const float*,const float*,float*);
-struct Api { Player player; Blast blast; Camera camera; MapRay ray; };
+using Warp=bool(*)(unsigned char*,const float*);
+struct Api { Player player; Blast blast; Camera camera; MapRay ray; Warp warp; };
 using Byte=const unsigned char;
 template<class T> T Read(Byte* p,std::size_t offset) { T value{};std::memcpy(&value,p+offset,sizeof(T));return value; }
 
@@ -97,8 +99,8 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
     }
     std::uintptr_t start=0,stamp=0;
     const char* const symbols[]={"?PlayerHuman@crew@@YAPEAEXZ","?Blast@edf41c@crew@@YA_NPEAXPEBMMM@Z",
-                                 "?LastViewProj@crew@@YA_NPEAM@Z","?MapRay@crew@@YAMPEBM0PEAM@Z"};
-    const unsigned char* found[4]{};
+                                 "?LastViewProj@crew@@YA_NPEAM@Z","?MapRay@crew@@YAMPEBM0PEAM@Z","?WarpHuman@crew@@YA_NPEAEPEBM@Z"};
+    const unsigned char* found[5]{};
     std::string line;
     while(std::getline(map,line)) {
         constexpr char preferred[]=" Preferred load address is ";
@@ -112,7 +114,7 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
             continue;
         }
         if(!start || line.compare(0,6," 0001:")!=0)continue;
-        for(unsigned k=0;k<4;++k) {
+        for(unsigned k=0;k<5;++k) {
             if(found[k] || line.find(symbols[k])==std::string::npos)continue;
             std::istringstream fields(line);
             std::string section,name,type;
@@ -125,7 +127,7 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
             if(entry && moduleBase==reinterpret_cast<DWORD64>(mod) && moduleBase+entry->BeginAddress==addr)
                 found[k]=reinterpret_cast<const unsigned char*>(addr);
         }
-        if(found[0] && found[1] && found[2] && found[3])break;
+        if(found[0] && found[1] && found[2] && found[3] && found[4])break;
     }
     if(start!=disk.OptionalHeader.ImageBase || stamp!=pe->FileHeader.TimeDateStamp || !found[0] || !found[1]){
         log("BUILDTEST map: base=%llx/%llx stamp=%llx/%lx PlayerHuman=%d Blast=%d",
@@ -135,17 +137,18 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
         return {};
     }
     return {reinterpret_cast<Player>(found[0]),reinterpret_cast<Blast>(found[1]),reinterpret_cast<Camera>(found[2]),
-            reinterpret_cast<MapRay>(found[3])};
+            reinterpret_cast<MapRay>(found[3]),reinterpret_cast<Warp>(found[4])};
 }
 }
 
 bool ArmBuildingShot(const char* stage) noexcept {
-    Shot s=!std::strcmp(stage,"roof") ? roof : !std::strcmp(stage,"middle") ? middle :
+    Shot s=!std::strcmp(stage,"base228") ? containers : !std::strcmp(stage,"roof") ? roof : !std::strcmp(stage,"middle") ? middle :
            !std::strcmp(stage,"offset") ? offsetSupport : !std::strcmp(stage,"state13") ? inspect13 :
            !std::strcmp(stage,"state66") ? inspect66 : !std::strcmp(stage,"warehouse") ? warehouse :
            !std::strcmp(stage,"weakroof") ? weakRoof : !std::strcmp(stage,"strongroof") ? strongRoof :
            !std::strcmp(stage,"state1775") ? inspect1775 : !std::strcmp(stage,"state10992") ? inspectGround : idle;
     Shot empty=idle;
+    if(s==containers)waitUntil.store(GetTickCount64()+60000);
     return s!=idle && pending.compare_exchange_strong(empty,s);
 }
 bool ArmBuildingPoint(bool blast,float x,float y,float z,float radius) noexcept {
@@ -159,6 +162,52 @@ bool BuildingShotPending() noexcept { return pending.load()!=idle; }
 void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) noexcept {
     Shot s=pending.exchange(idle);
     if(s==idle)return;
+    if(s==containers || s==inspectContainers || s==clearContainers) {
+        if(s==containers && offlineStoryRow==-1 && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
+        if(offlineStoryRow!=-228){log("BUILDTEST refused outside EDF5 M072_2");return;}
+        static const Api check=Resolve(log);
+        static ULONGLONG after=0;
+        if(s!=containers && GetTickCount64()<after){pending.store(s);return;}
+        static ULONGLONG readyAt=0;
+        static bool placed=false;
+        auto* soldier=check.player ? check.player() : nullptr;
+        if(s==containers && GetTickCount64()<waitUntil.load()) {
+            if(soldier && !readyAt)readyAt=GetTickCount64()+6000;
+            if(!soldier || GetTickCount64()<readyAt){pending.store(s);return;}
+        }
+        if(s==containers && soldier && !placed) {
+            const float pos[]={155.f,175.25f,91.f};
+            if(!check.warp || !check.warp(soldier,pos)){log("BUILDTEST base228 cannot place observer");return;}
+            placed=true;readyAt=GetTickCount64()+5000;pending.store(s);return;
+        }
+        readyAt=0;placed=false;
+        if(!soldier || !check.ray || !check.blast){log("BUILDTEST base228 missing test API soldier=%d ray=%d blast=%d",soldier!=nullptr,check.ray!=nullptr,check.blast!=nullptr);return;}
+        auto* module=reinterpret_cast<Byte*>(GetModuleHandleW(L"EDF.dll"));
+        if(!module)return;
+        log("BUILDTEST base228 %s",s==containers?"before":s==inspectContainers?"partial":"after");
+        for(unsigned record=104;record<=117;++record)Present(module,record,log);
+        for(int i=-7;i<=7;++i) {
+            const float start[]={155.f+float(i),176.2f,94.f},end[]={start[0],start[1],124.f};
+            float hit[3]{};
+            const bool blocked=check.ray(start,end,hit)>=0.f;
+            log("BUILDTEST base228 x=%.1f blocked=%d z=%.3f",start[0],blocked,hit[2]);
+        }
+        if(s==containers) {
+            const float at[]={155.f,176.2f,104.8f};
+            if(!check.blast(soldier,at,9.f,1000.f)){log("BUILDTEST base228 no blast");return;}
+            after=GetTickCount64()+8000;
+            pending.store(inspectContainers);
+        } else if(s==inspectContainers) {
+            // Break both stacked layers in the middle, away from the observer.
+            for(int i=0;i<4;++i) {
+                const float at[]={155.f,178.f,106.f+float(i)*2.5f};
+                if(!check.blast(soldier,at,12.f,8000.f)){log("BUILDTEST base228 incomplete salvo");return;}
+            }
+            after=GetTickCount64()+13000;
+            pending.store(clearContainers);
+        }
+        return;
+    }
     const bool harbour=s==warehouse || s==inspect1775;
     if(offlineStoryRow!=(harbour ? 109 : 14)){log("BUILDTEST refused outside selected offline test map");return;}
     static const Api api=Resolve(log);

@@ -1,5 +1,6 @@
-// Test-only scenario in the stock DANTI01 mission. Fires the plugin's ordinary one-frame
-// GrenadeBullet01 at two fixed positions on stock placement 13, on the game thread.
+// Offline, game-thread GrenadeBullet01 and collision checks. The driver
+// passes -228 only for the EDF5 pack's M072_2 warehouse, -1 for unavailable
+// sessions and the normal story row for stock tests.
 #pragma once
 namespace autopilot {
 bool ArmBuildingShot(const char* stage) noexcept;

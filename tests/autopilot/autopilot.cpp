@@ -970,7 +970,9 @@ void __fastcall WorldStep(void* app) {
         const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
         const bool offline=gs && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) &&
             ModeContent(gs,mode)==0 && ModeField(gs,mode,kItemOnline)==0;
-        autopilot::BuildingShotStep(offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
+        const bool base228=gs && mgr && ModeContent(gs,mode)==65 && ModeField(gs,mode,kItemOnline)==0 &&
+            *reinterpret_cast<int*>(gs+kMissionRow)==80 && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr);
+        autopilot::BuildingShotStep(base228 ? -228 : offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
     }
 }
 
