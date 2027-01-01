@@ -85,6 +85,11 @@ float activeDatum=0;
 bool activeStream=false;
 float moved[3]{};
 std::shared_ptr<const Snapshot> current;
+struct WindowVisits {
+    std::uint64_t buildings[8]{};
+    std::uint64_t next=0;
+    unsigned count=0;
+} visits;
 SourceBatch batch;
 struct Totals {
     std::size_t eligible=0,extra=0,peak=0,missing=0,noReceiver=0,peakBytes=0;
@@ -345,7 +350,7 @@ void Report(std::uint64_t now,const float* eye) noexcept {
 } // namespace
 
 void Install() noexcept {edf41c::AtGameShutdown(&Shutdown);}
-void Reset() noexcept {Renew();for(auto& v:moved)v=0.f;}
+void Reset() noexcept {visits={};Renew();for(auto& v:moved)v=0.f;}
 void MoveOrigin(const float* delta) noexcept {
     for(unsigned k=0;k<3;++k)moved[k]+=delta[k];
 }
@@ -389,29 +394,30 @@ WindowMode WindowProbeMode() noexcept {
     static const auto requested=[]() {
         wchar_t value[2]{};
         if(GetEnvironmentVariableW(L"EDF6_WIND_WINDOW_PROBE",value,2)!=1)return WindowMode::off;
-        return value[0]==L'1' ? WindowMode::secondary : (value[0]==L'2' || value[0]==L'3') ? WindowMode::player : WindowMode::off;
+        return value[0]==L'1' ? WindowMode::secondary : (value[0]==L'2' || value[0]==L'3' || value[0]==L'4') ? WindowMode::player : WindowMode::off;
     }();
     if(requested==WindowMode::off || !Cfg().debug || !Cfg().gpuFxProbe ||
        !GetModuleHandleW(L"EDF6Autopilot.dll") || !ConfirmedOfflineSession())return WindowMode::off;
     return requested;
 }
-// Explicit offline autopilot fixture only. Move the actual soldier once.
+// Explicit offline autopilot fixture only. One visit or a bounded multi-building tour.
 // The next frame must rebuild the ordinary listener field at that position.
 // Never use the target jet as input to the measured field or the readback.
 bool VisitWindow() noexcept {
     wchar_t option[2]{};
-    if(GetEnvironmentVariableW(L"EDF6_WIND_WINDOW_PROBE",option,2)!=1 || option[0]!=L'3' ||
+    if(GetEnvironmentVariableW(L"EDF6_WIND_WINDOW_PROBE",option,2)!=1 || (option[0]!=L'3' && option[0]!=L'4') ||
        WindowProbeMode()!=WindowMode::player || !current || !current->through || !MapRayReady())return false;
     auto* human=PlayerHuman();
     if(!human || !HumanOnFoot(human))return false;
     const auto& vents=current->vents;
     const auto visitSerial=current->grid->serial;
-    if(vents.empty())return false;
+    if(vents.empty() || visits.count>=(option[0]==L'4' ? 8u : 1u) || visitSerial<visits.next)return false;
     unsigned tested=0,floors=0;
     for(std::size_t i=0;i<vents.size();++i) {
         const auto& v=vents[(visitSerial*47+i)%vents.size()];
         const auto& j=v.jet;
-        if(v.internal || !(std::abs(j.speed)>.005f))continue;
+        if(v.internal || !v.building || !(std::abs(j.speed)>.005f))continue;
+        if(std::find(visits.buildings,visits.buildings+visits.count,v.building)!=visits.buildings+visits.count)continue;
         Value flow{};
         if(!ThroughVelocity(*current,j.center[0]-.1f*j.normal[0],j.center[1],j.center[2]-.1f*j.normal[2],flow))continue;
         if(tested==16)break;
@@ -426,6 +432,8 @@ bool VisitWindow() noexcept {
         float hit[3]{};
         if(MapFixedRay(foot,head,hit)>=0)continue;
         if(!WarpHuman(human,foot)){Log("WIND offline visit refused warp");return false;}
+        visits.buildings[visits.count++]=v.building;
+        visits.next=visitSerial+45;
         Log("WIND offline visit serial=%llu player=(%.3f,%.3f,%.3f) window=(%.3f,%.3f,%.3f)",
             static_cast<unsigned long long>(current->grid->serial),x,foot[1],z,
             j.center[0]+moved[0],y,j.center[2]+moved[2]);

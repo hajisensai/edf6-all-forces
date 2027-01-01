@@ -173,6 +173,9 @@ class AirEvidence(unittest.TestCase):
         self.assertTrue(player_window_evidence(good))
         self.assertFalse(window_gpu_evidence(good))
         self.assertEqual(good['player_window']['matched_serials'], 2)
+        self.assertEqual(good['player_window']['matched_centers'], 1)
+        other = summary(first+[second.replace('building=12', 'building=13')])['player_window']
+        self.assertEqual((other['matched_centers'], other['matched_buildings']), (2, 2))
         self.assertFalse(player_window_evidence(summary([base, sample, second])))
         self.assertFalse(player_window_evidence(summary(first+[sample])))
         for bad in ('source=offline_secondary', 'masked=1', 'player_domains=2', 'ready=0', 'control=nan',

@@ -51,7 +51,7 @@ def sealed_evidence(entry: dict) -> bool:
 
 
 @contextmanager
-def observation(enabled: bool, player: bool = False, visit: bool = False, trace: bool = False, hitch: bool = False):
+def observation(enabled: bool, player: bool = False, visit: bool = False, trace: bool = False, hitch: bool = False, tour: bool = False):
     key = 'EDF6_WIND_WINDOW_PROBE'
     old = os.environ.get(key)
     trace_key = 'EDF6_DXR_TRACE'
@@ -63,7 +63,7 @@ def observation(enabled: bool, player: bool = False, visit: bool = False, trace:
         if trace:
             os.environ[trace_key] = '1'
         if enabled or player:
-            os.environ[key] = '3' if visit else '2' if player else '1'
+            os.environ[key] = '4' if tour else '3' if visit else '2' if player else '1'
         else:
             os.environ.pop(key, None)
         yield
@@ -272,7 +272,11 @@ def player_readbacks(rows: list[str]) -> dict:
                                 predicted_delta=prediction, measured_delta=actual, time=when))
         except (KeyError, ValueError):
             continue
+    # A step, a readback and an opening are different units. Keep the
+    # measured centers explicit; moving parts can visit several positions.
+    centers = {(m['building'], m['part'], m['center']) for m in matches}
     return dict(source='player_primary', surveys=surveyed, supported=supported,
+                matched_centers=len(centers), matched_buildings=len({c[0] for c in centers}),
                 matched_serials=len({m['serial'] for m in matches}), compared=compared,
                 mismatches=mismatches, matches=matches)
 
@@ -720,7 +724,10 @@ def main():
     ap.add_argument('--vent-hitch', action='store_true', help='hold one solver submission for 1.2 s after real deck flow starts')
     ap.add_argument('--trace-residency', action='store_true', help='record per-submission DXR fence and supersession evidence')
     ap.add_argument('--visit-window', action='store_true', help='move the offline soldier beside a flowing window once per scene')
+    ap.add_argument('--visit-buildings', action='store_true', help='visit up to eight distinct buildings and require GPU evidence at two or more')
     args = ap.parse_args()
+    if args.visit_buildings and (not args.require_player_window or args.visit_window):
+        ap.error('--visit-buildings requires --require-player-window and excludes --visit-window')
     if args.visit_window and not args.require_player_window:
         ap.error('--visit-window requires --require-player-window')
     if args.require_partial_face and args.require_player_window:
@@ -738,7 +745,7 @@ def main():
         ap.error('Expected stock, EDF 4.1 or EDF 5 zero-based rows and the built crew DLL')
     out = args.out.resolve()
     game = gamedir.find_or_dev()
-    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window, args.visit_window, args.trace_residency, args.vent_hitch):
+    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window, args.visit_window, args.trace_residency, args.vent_hitch, args.visit_buildings):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         out.mkdir(parents=True, exist_ok=False)
@@ -812,6 +819,9 @@ def main():
                 if args.require_window_gpu and not any(window_gpu_evidence(entry, args.require_partial_face)
                                                        for entry in result['entries']):
                     result.setdefault('error', 'no repeated matched GPU response at a verified through-flow window')
+                if args.visit_buildings and not all(player_window_evidence(entry) and
+                        entry['player_window']['matched_buildings'] >= 2 for entry in result['entries']):
+                    result.setdefault('error', 'missing multi-building player window evidence')
                 if args.require_player_window and not any(player_window_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no repeated verified GPU window response in the actual primary player field')
                 if args.require_decks and not any(
