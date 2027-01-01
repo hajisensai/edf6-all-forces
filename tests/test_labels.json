@@ -11288,9 +11288,16 @@
     "tests/room_dialog_native_audit.py"
    ]
   },
-  "room_layout": {
+  "room_home_runtime": {
    "labels": [
-    "test-data"
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -11309,31 +11316,6 @@
     "plugin-core",
     "plugin-native",
     "plugin-net"
-   ],
-   "scripts": []
-  },
-  "room_native_entry_runtime": {
-   "labels": [
-    "misc",
-    "native-codec",
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
-    "sim",
-    "test-data",
-    "tools-misc"
-   ],
-   "scripts": []
-  },
-  "room_native_menu_contract": {
-   "labels": [
-    "test-data"
    ],
    "scripts": []
   },
