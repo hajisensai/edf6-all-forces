@@ -1,5 +1,5 @@
 // Real room_native.cpp over a room laid out as the game lays its own (HUiRoom +0x900, MemberInfo, User, control blocks) and
-// a fake kick at its RVA: the members' names by id, and who is put out. No game, no EOS.
+// a fake kick and a fake member panel list at their RVAs: the members' names by id, who is put out, whose menu opens. No game, no EOS.
 // Link with /Gy and /OPT:REF.
 #include <Windows.h>
 namespace { HMODULE FakeEos(const wchar_t*) noexcept;FARPROC FakeProc(HMODULE,const char*) noexcept; }
@@ -62,6 +62,60 @@ void __fastcall Kick(unsigned char* roomImpl,void** user,unsigned char flag) {
     Check(roomImpl==impl && flag==0,"the room it is asked of");
     --static_cast<Ctrl*>(user[1])->uses;   // the shared_ptr is the callee's
 }
+// The room's PlayersGroup list: one panel a member, its user payload a MemberInfo (or something else).
+unsigned char group[0x260]{};
+Ctrl groupCtrl,panelCtrl[4];
+alignas(16) unsigned char panel[4][0x210]{};
+void* panels[2*4]{};
+bool groupThere=true,casts=true;
+int opened=-1,menus=0;
+int __fastcall Find(unsigned char* self,const void* name) {
+    const wchar_t* const text=*static_cast<const wchar_t* const*>(name);
+    const auto* const n=static_cast<const std::size_t*>(name);
+    Check(self==room && !std::wcscmp(text,L"PlayersGroup") && n[2]==std::wcslen(text) && n[3]>=8,"the group's name as the game's wstring");
+    return groupThere ? 5 : -1;
+}
+void** __fastcall ListAt(unsigned char*,void** out,int at) {
+    Check(at==5,"the index found");
+    ++groupCtrl.uses;out[0]=group;out[1]=&groupCtrl;
+    return out;
+}
+void* __cdecl Cast(void* payload,long,void* from,void* to,int) {
+    Check(from==crew::image+0x206F960 && to==crew::image+0x206F990,"UserPayload -> MemberInfo");
+    return casts ? payload : nullptr;
+}
+void __fastcall Profile(unsigned char* self,void*) {
+    Check(self==room,"the room's own handler");
+    ++menus;std::memcpy(&opened,group+0x228+0x20,4);
+}
+void Jump(unsigned rva,void* to) {
+    unsigned char jump[12]{0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    Poke<void*>(jump+2,to);
+    std::memcpy(crew::image+rva,jump,sizeof(jump));
+}
+void MemberMenus(Man& host,Man& twin,Man& twin2) {
+    Check(!NativeMemberReady() && !OpenNativeMember(room,"0002cccc"),"the code not as expected: no menu");
+    for(const Sig& sig:kMemberSigs)std::memcpy(crew::image+sig.rva,sig.bytes,sig.size);
+    InstallRoomNative();
+    Check(NativeMemberReady(),"the code as expected");
+    Jump(0x839600,reinterpret_cast<void*>(&Find));Jump(0x89FB80,reinterpret_cast<void*>(&ListAt));
+    Jump(0x12DA7AA,reinterpret_cast<void*>(&Cast));Jump(0x8FC790,reinterpret_cast<void*>(&Profile));
+    Man* const men[]={&host,&twin,&twin2};
+    for(int i=0;i<3;++i){panels[2*i]=panel[i];panels[2*i+1]=&panelCtrl[i];Poke<void*>(panel[i]+0x200,men[i]->info);}
+    panels[6]=panel[3];panels[7]=&panelCtrl[3];   // an empty place: no payload
+    Poke<void*>(group+0x228+8,panels);Poke<std::size_t>(group+0x228+0x18,4);Poke<std::int32_t>(group+0x228+0x20,-1);
+    const auto cursor=[]{std::int32_t at=0;std::memcpy(&at,group+0x228+0x20,4);return at;};
+    Check(OpenNativeMember(room,"0002cccc") && menus==1 && opened==2,"his panel's menu, not his namesake's");
+    Check(cursor()==-1 && groupCtrl.uses==1,"the cursor put back, the group's reference given back");
+    Check(!OpenNativeMember(room,"0002eeee") && menus==1 && cursor()==-1,"nobody of that id");
+    panelCtrl[2].uses=0;
+    Check(!OpenNativeMember(room,"0002cccc") && menus==1,"his panel is gone");
+    panelCtrl[2].uses=1;casts=false;
+    Check(!OpenNativeMember(room,"0002cccc") && menus==1,"a payload that is no member");
+    casts=true;groupThere=false;
+    Check(!OpenNativeMember(room,"0002cccc") && menus==1 && groupCtrl.uses==1,"no such list");
+    Check(!OpenNativeMember(room,"") && !OpenNativeMember(nullptr,"0002cccc"),"nobody named");
+}
 }  // namespace
 
 int main() {
@@ -99,6 +153,7 @@ int main() {
     Poke<std::size_t>(room+0x910,99);
     ReadNativeRoom(room,&st);
     Check(st.memberCount==0,"a count past the list's room is not read");
+    MemberMenus(host,twin,twin2);
     std::printf("room_native_test: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

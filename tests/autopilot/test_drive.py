@@ -786,11 +786,9 @@ class DriverTest(unittest.TestCase):
             with self.assertRaises(SystemExit, msg=bad):
                 drive.run_options(bad)
 
-    def test_hq_keeps_the_hq_menu(self):
-        self.assertEqual(drive.run_options(['--hq'])[1]['ini'], ('AutoSortiePrep=0',))
-        self.assertEqual(drive.run_options(['--hq', '--ini', 'A=1'])[1]['ini'], ('A=1', 'AutoSortiePrep=0'))
-        self.assertEqual(drive.run_options(['--hq', '--ini', 'AutoSortiePrep=1'])[1]['ini'], ('AutoSortiePrep=1',))
-        self.assertEqual(drive.run_options(['--ini', 'A=1'])[1]['ini'], ('A=1',))
+    def test_hq_adds_no_setting(self):
+        self.assertEqual(drive.run_options(['--hq'])[1]['ini'], ())
+        self.assertEqual(drive.run_options(['--hq', '--ini', 'A=1'])[1]['ini'], ('A=1',))
 
     def test_cycle_retry_count(self):
         rows = [' CYCLE 0/1 entered', ' CYCLE 1/1 MissionMgr::End(RETRY)', ' CYCLE 1/1 entered']
@@ -1117,30 +1115,87 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), self.original_ini)
         self.assertFalse(drive.anything_left(self.game))
 
+    # The game saving into the run's temporary ini (整备's presets, ...) left the whole test ini with the player.
+    player_ini = (b'\xef\xbb\xbf[VehicleCrew]\r\n; c\r\nCommandHintShown=1\r\nAutoSortiePrep=1\r\nSupportPreset_A=x\r\n'
+                  b'SupportPreset_B=y\r\n\r\n[Other]\r\nX=1\r\n')
+
+    def saved_during_run(self, *edits, settings=('AutoSortiePrep=0', 'PerfCombat=0')):
+        path = self.plugins / 'EDF6VehicleCrew.ini'
+        path.write_bytes(self.player_ini)
+        drive.place_file(self.game, self.crew_ini, drive.ini_with(self.game, settings))
+        raw = path.read_bytes()
+        for key, value in edits:
+            raw = drive.rewrite_key(raw, key, value)
+        path.write_bytes(raw)
+        return path
+
+    def test_settings_saved_during_the_run_are_kept_without_the_tests(self):
+        path = self.saved_during_run((b'SupportPreset_A', b'z'), (b'WeaponFavourites', b'1,2'), (b'SupportPreset_B', b''))
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), self.player_ini.replace(b'A=x', b'A=z').replace(
+            b'SupportPreset_B=y\r\n', b'WeaponFavourites=1,2\r\n'))
+        self.assertFalse(Path(drive.placed_dir(self.game)).exists())
+
+    def test_test_settings_saved_during_the_run_go(self):
+        path = self.saved_during_run((b'CommandHintShown', b'0'))
+        drive.restore_placed(self.game)
+        self.assertEqual(path.read_bytes(), self.player_ini)
+        self.assertFalse(drive.anything_left(self.game))
+
+    def test_every_payload_of_the_run_counts(self):
+        path = self.saved_during_run()
+        drive.replace_placed(self.game, self.crew_ini, drive.edit_ini(self.player_ini, ('Other=7',)))
+        path.write_bytes(drive.rewrite_key(drive.edit_ini(self.player_ini, ('AutoSortiePrep=0', 'Other=7')), b'SupportPreset_A', b'z'))
+        drive.restore_placed(self.game)
+        self.assertEqual(path.read_bytes(), self.player_ini.replace(b'A=x', b'A=z'))
+
+    def test_more_than_settings_changed_is_left(self):
+        path = self.saved_during_run((b'SupportPreset_A', b'z'))
+        changed = path.read_bytes().replace(b'; c', b'; mine')
+        path.write_bytes(changed)
+        self.assertFalse(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), changed)
+
+    def test_merge_cut_off_is_finished(self):
+        path = self.saved_during_run((b'SupportPreset_A', b'z'))
+        real = drive._write_manifest
+        calls = []
+
+        def cut(game, entries):   # the first write names the merged file, the second would say it is restored
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError('killed')
+            real(game, entries)
+
+        with patch.object(drive, '_write_manifest', side_effect=cut), self.assertRaises(OSError):
+            drive.restore_placed(self.game)
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), self.player_ini.replace(b'A=x', b'A=z'))
+
     def test_hint_no_original_ini(self):
         path = self.hint_placement(original=False)
         self.assertTrue(drive.restore_placed(self.game))
         self.assertFalse(path.exists())
         self.assertFalse(Path(drive.placed_dir(self.game)).exists())
 
-    def check_conflicting_hint(self, changed):
+    def check_other_write(self, changed, merged):
         path = self.hint_placement()
         path.write_bytes(changed)
         with self.assertRaisesRegex(RuntimeError, 'changed outside'):
             drive.replace_placed(self.game, self.crew_ini, b'other')
-        self.assertFalse(drive.restore_placed(self.game))
-        self.assertEqual(path.read_bytes(), changed)
-        entry, = drive._manifest(self.game)
-        self.assertEqual((Path(drive.placed_dir(self.game)) / entry['kept']).read_bytes(), self.original_ini)
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(path.read_bytes(), merged)
+        self.assertEqual(drive._manifest(self.game), [])
 
-    def test_ini_hint_and_another_change_is_left(self):
-        self.check_conflicting_hint(self.hinted_ini.replace(b'X=2', b'X=3'))
+    def test_a_third_value_of_a_test_setting_is_kept(self):
+        self.check_other_write(self.hinted_ini.replace(b'X=2', b'X=3'), self.original_ini.replace(b'X=1', b'X=3'))
 
-    def test_ini_favourites_change_is_left(self):
-        self.check_conflicting_hint(self.staged_ini + b'WeaponFavourites=a\r\n')
+    def test_ini_favourites_change_is_kept(self):
+        self.check_other_write(self.staged_ini + b'WeaponFavourites=a\r\n', self.original_ini + b'WeaponFavourites=a\r\n')
 
-    def test_ini_price_change_is_left(self):
-        self.check_conflicting_hint(self.hinted_ini + b'SupportPtScale=2\r\n')
+    def test_ini_price_change_is_kept(self):
+        self.check_other_write(self.hinted_ini + b'SupportPtScale=2\r\n', self.original_ini + b'SupportPtScale=2\r\n')
 
     def test_hint_written_then_replaced(self):
         path = self.hint_placement()
@@ -1176,6 +1231,7 @@ class DriverTest(unittest.TestCase):
         path = self.hint_placement()
         entry, = drive._manifest(self.game)
         entry.pop('plugin_sha256')
+        entry.pop('ini_rest')
         drive._write_manifest(self.game, [entry])
         self.assertFalse(drive.restore_placed(self.game))
         self.assertEqual(path.read_bytes(), self.hinted_ini)

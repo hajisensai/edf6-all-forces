@@ -189,7 +189,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址为 RVA。置信度：H = 反汇编 /
 ## 6. 联机（已实现）
 
 - 发给游戏网络的始终是存档里的原版外观值（记录 `+4`），任何一端都不会越界。
-- 4.1 外观经 EDF6Coop 成员属性同步（`src/coop_member_attribute_api.h`，v1）：每个本版成员在房间里发布 `EDF6X_OUTFIT41 = "1;<选了><配合任务或未解锁>"`（各 `0`/`1`），值变化时发布：1P 在弹窗里选择后立即发布；另外每 0.5 秒最多一次，从房间界面的帧（`room_ui.cpp` 的 HUiRoom / HQ OnUpdate 包装，不受房间菜单开关影响）与 HQ / 房间 3D 视图的消息（`RoomLoadout=0` 时 room_ui 什么都不装，这条路仍在）检查一次，读档、通关解锁后进 HQ 就会更新。EDF6Coop 保留已接受的值，之后进入的房间都会发布。同一时机也读一次这个键，让 EDF6Coop 从此开始关注它（Coop 从第一次读起才收这个键的值）。
+- 4.1 外观经 EDF6Coop 成员属性同步（`src/coop_member_attribute_api.h`，v1）：每个本版成员在房间里发布 `EDF6X_OUTFIT41 = "1;<选了><配合任务或未解锁>"`（各 `0`/`1`），值变化时发布：1P 在弹窗里选择后立即发布；另外每 0.5 秒最多一次，从房间界面的帧（`room_ui.cpp` 的 HUiRoom / HQ OnUpdate 包装，整备打开与否都一样）与 HQ / 房间 3D 视图的消息（room_ui 因地址核对不上而拒装时，这条路仍在）检查一次，读档、通关解锁后进 HQ 就会更新。EDF6Coop 保留已接受的值，之后进入的房间都会发布。同一时机也读一次这个键，让 EDF6Coop 从此开始关注它（Coop 从第一次读起才收这个键的值）。
 - 接收方在会话预载 `0x59DD27` 遇到远端成员：成员 `+0x48` → `EDF6Coop_ResolveMissionPlayerPuid` → EOS id → 成员属性快照里找这名成员的值 → `Wears(选了, 配合任务或未解锁, 本机的 4.1 任务包判断)`；建人照抄预载的决定（§2）。只传标志不传路径：接收方自己检查 Mods 里有没有这个兵种的文件，没有就原版。
 - **版本不同**：没有这个值（旧版全军出击、没有成员属性的旧 EDF6Coop）或值不是本版格式 → 该成员在本机显示原版外观，日志写明原因，不会错乱或崩溃。另外 `support_protocol.h` 新增扩展位 `kExtOutfit41`（本版每个 hello 都声明），房间版本提示（`version_notice.h`）在有人缺它时写「本房间不可用：4.1外观（其他人看到原版外观）」。全军出击联机本来就要求匹配版本的 EDF6Coop（`mod_room.cpp RequireCoop`），本版再加一条：EDF6Coop 必须导出 `EDF6CoopGetMemberAttributeApi`，否则建房 / 进房被拒并弹窗说明「EDF6Coop 缺少成员属性接口…版本过旧」。EDF6Coop 不需要改（成员属性 v1 与 `EDF6Coop_ResolveMissionPlayerPuid` 已有）。
 - 时序：EDF6Coop 发布扩展值最多每 2 秒一次，其它成员每秒读一次；在 HQ / 房间里改了选择后 3 秒内就出击，别人可能还按旧值建你的模型（各端仍自洽、不崩，下一次任务就对）。

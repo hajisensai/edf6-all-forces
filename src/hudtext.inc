@@ -964,7 +964,7 @@ HUDTEXT(roomSyncAllReady,L"All members ready (%d files)",L"全员已就绪（%d 
 HUDTEXT(roomSyncSelfReady,L"Files ready (%d)",L"文件已就绪（%d 个）",L"檔案已就緒（%d 個）",L"ファイル準備完了（%d 個）")
 HUDTEXT(roomSyncStartHeld,L"Start held: waiting for every member's files",L"开始已挂起：等待全员文件就绪",L"開始已暫停：等待全員檔案就緒",L"開始保留：全員のファイル準備待ち")
 HUDTEXT(roomSyncStartFailed,L"Start held: a member's files could not be made (see the lines)",L"开始已挂起：有成员的文件生成失败（见各行）",L"開始已暫停：有成員的檔案產生失敗（見各行）",L"開始保留：メンバーのファイル生成に失敗（各行参照）")
-// --- The room / HQ 整备 button and the support loadouts' words (room_ui.cpp, room_ui_logic.h, room_dialog_logic.h) ---
+// --- The support loadouts' words (room_ui.cpp, room_ui_logic.h, room_dialog_logic.h) ---
 // The support units (support_dispatch.cpp SupportCallKey: room_ui_logic.h kUnitTexts)
 HUDTEXT(roomUnitSquad,L"Infantry squad",L"步兵小队",L"步兵小隊",L"歩兵分隊")
 HUDTEXT(roomUnitPlatoon,L"Infantry platoon",L"步兵大队",L"步兵大隊",L"歩兵大隊")
@@ -1045,8 +1045,6 @@ HUDTEXT(roomStoreAp,L"APFSDS",L"APFSDS 穿甲弹",L"APFSDS 穿甲彈",L"APFSDS �
 HUDTEXT(roomStoreHe,L"HE shell",L"HE 榴弹",L"HE 榴彈",L"HE 榴弾")
 HUDTEXT(roomStoreGlm,L"LAHAT gun-launched missile",L"LAHAT 炮射导弹",L"LAHAT 砲射飛彈",L"LAHAT 砲発射ミサイル")
 // The screen's lines
-HUDTEXT(roomTitle,L"ARMORY",L"整备",L"整備",L"整備")
-HUDTEXT(roomTitleUnsaved,L"ARMORY  (not saved)",L"整备（未保存）",L"整備（未儲存）",L"整備（未保存）")
 HUDTEXT(roomUnitEdited,L"%ls  (edited)",L"%ls（已改）",L"%ls（已改）",L"%ls（変更あり）")
 HUDTEXT(roomUnitRefused,L"%ls  (ini value invalid)",L"%ls（ini 值无效）",L"%ls（ini 值無效）",L"%ls（ini の値が無効）")
 HUDTEXT(roomOwnLoad,L"Not customised: the call sends its default squad",L"还没自定义：呼叫时派默认小队",L"還沒自訂：呼叫時派預設小隊",L"未カスタム：要請すると標準の分隊が来る")
@@ -1070,8 +1068,6 @@ HUDTEXT(roomSaveFailed,L"Not saved: %ls",L"保存失败：%ls",L"儲存失敗：
 HUDTEXT(roomSaveRefused,L"Not saved: a value would not read back as edited",L"未保存：有配置无法按原样读回",L"未儲存：有配置無法照原樣讀回",L"未保存：編集どおりに読み戻せない値があります")
 
 HUDTEXT(vehicleLookHold,L"Hold [%ls] + look: free look",L"按住 [%ls] + 转动视角：自由观察",L"按住 [%ls] + 轉動視角：自由觀察",L"[%ls]を押しながら視点移動：見回す")
-// The native 整备 button's description in the screen's MenuDescText (room_ui.cpp; room_ui_logic.h EntryLine).
-HUDTEXT(roomEntry,L"Vehicle & NPC loadouts: %ls",L"载具与 NPC 配装：%ls",L"載具與 NPC 配裝：%ls",L"車両・NPCの装備：%ls")
 // Page buttons and value names (src/room_dialog_logic.h, 整备's support pages).
 HUDTEXT(roomDlgBack,L"Back",L"返回",L"返回",L"戻る")
 HUDTEXT(roomDlgPrev,L"< Previous page",L"< 上一页",L"< 上一頁",L"< 前のページ")

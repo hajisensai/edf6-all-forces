@@ -99,7 +99,8 @@ constexpr unsigned kTransform=0x7F9E90;   // float* (HUiBase*, float out[16]): t
 constexpr unsigned kLeftBit=4,kRightBit=8;
 // ui::Input (docs/re/worldmap-select-re.md §8.2): the pads' slots +0x4518 (two ints), each pad's record pad * 0xDD0 with
 // its pressed mask at +0xDBC, the merged masks +0x4520..+0x452C (held, pressed, repeat, released); 0x80 = 返回.
-constexpr std::size_t kInputPads=0x4518,kPadRecord=0xDD0,kPadPressed=0xDBC,kInputPressed=0x4524,kInputCopy=0x4530;
+constexpr std::size_t kInputPads=0x4518,kPadRecord=0xDD0,kPadPressed=0xDBC,kInputPressed=0x4524;
+using crew::worldmapui::kInputCopy;
 constexpr unsigned char kBackBit=0x80;
 constexpr std::size_t kInputHeld=0x4520,kPadHeld=0xDB8,kPadRepeat=0xDC0;   // the merged held mask; a pad's held / repeat
 constexpr unsigned kNavBits=0x0F,kConfirmBit=0x40;   // up, down, left, right; 決定
@@ -2078,25 +2079,6 @@ void Follow(unsigned char* self) noexcept {
     armorypresets::Fill(&ui.ps);
 }
 
-// The ctx's ui::Input copied into `out` (the merged masks and both pads' records), the bits in `strip` taken out of
-// their held / pressed / repeat masks: false when it is not readable.
-bool CopyStripped(const unsigned char* ctx,unsigned char* out,unsigned strip) noexcept {
-    __try {
-        const unsigned char* const in=*reinterpret_cast<unsigned char* const*>(ctx+kCtxInput);
-        if(!in)return false;
-        std::memcpy(out,in,kInputCopy);
-        auto clear=[&](std::size_t at) { *reinterpret_cast<unsigned*>(out+at)&=~strip; };
-        clear(kInputHeld);clear(kInputPressed);clear(kRepeat);
-        for(int slot=0;slot<2;++slot) {
-            const int pad=*reinterpret_cast<const int*>(out+kInputPads+4*slot);
-            if(pad<0)continue;
-            const std::size_t base=static_cast<std::size_t>(pad)*kPadRecord;
-            if(base+kPadRepeat+4>kInputPads)continue;
-            clear(base+kPadHeld);clear(base+kPadPressed);clear(base+kPadRepeat);
-        }
-        return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
-}
 // A stock button (kBackBit 返回, kConfirmBit) pressed this frame (the merged mask or a pad's: what the layout's update
 // 0x84B544 tests).
 bool InputPressed(const unsigned char* ctx,unsigned char bit) noexcept {
@@ -2219,14 +2201,14 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         // Back always leaves the select. Only explicit workspace navigation opens another overlay.
         alignas(8) unsigned char copy[kCtxSize];
         std::memcpy(copy,ctx,kCtxSize);
-        if(CopyStripped(ctx,stripped,0xFFFFFFFFu)) {
+        if(crew::worldmapui::CopyStripped(ctx,stripped,0xFFFFFFFFu)) {
             PressBack(stripped);
             unsigned char* const in=stripped;
             std::memcpy(copy+kCtxInput,&in,sizeof(in));
             // Plain 返回 too: 整备 is what the HQ and the room show, so the page left comes back over the closing select
             // (it used to leave the stock menu). A pack asked: the HQ is on its way out instead.
             if(ui.leaveTab>=0)crew::armoryui::AskOpen(ui.leaveTab);
-            else if(crew::armoryui::Home() && !crew::PackSwitchAsked())
+            else if(!crew::PackSwitchAsked())
                 crew::armoryui::AskOpen(crew::armoryui::LastTab()>=0 ? crew::armoryui::LastTab() : crew::armory::tabs::kPlayer);
             ui.confirm=-1;
             ui.pending=-1;
@@ -2248,7 +2230,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         result=nextUpdate(self,copy);
     } else if(input) {
         const unsigned strip=kNavBits|(t.chose ? kConfirmBit : 0u);
-        if(CopyStripped(ctx,stripped,strip)) {
+        if(crew::worldmapui::CopyStripped(ctx,stripped,strip)) {
             alignas(8) unsigned char copy[kCtxSize];
             std::memcpy(copy,ctx,kCtxSize);
             unsigned char* const in=stripped;
@@ -3188,6 +3170,24 @@ bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t 
     *difficulty=ReadDifficulty(&all);
     return true;
 }
+bool CopyStripped(const unsigned char* ctx,unsigned char* out,unsigned strip) noexcept {
+    __try {
+        const unsigned char* const in=*reinterpret_cast<unsigned char* const*>(ctx+kCtxInput);
+        if(!in)return false;
+        std::memcpy(out,in,kInputCopy);
+        auto clear=[&](std::size_t at) { *reinterpret_cast<unsigned*>(out+at)&=~strip; };
+        clear(kInputHeld);clear(kInputPressed);clear(kRepeat);
+        for(int slot=0;slot<2;++slot) {
+            const int pad=*reinterpret_cast<const int*>(out+kInputPads+4*slot);
+            if(pad<0)continue;
+            const std::size_t base=static_cast<std::size_t>(pad)*kPadRecord;
+            if(base+kPadRepeat+4>kInputPads)continue;
+            clear(base+kPadHeld);clear(base+kPadPressed);clear(base+kPadRepeat);
+        }
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
+
 }  // namespace worldmapui
 
 bool InstallWorldMap() noexcept {

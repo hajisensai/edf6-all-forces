@@ -3,7 +3,7 @@
 // armory_draw.cpp its painter, armory_presets.h its presets; this is the game side:
 //  - both screens' Draw (vtable slot 2, stock HUiBase::Draw 0x7FA970) chained: after the screen's own draw, while the
 //    screen is open on that screen object, the frame's View (built on the UI thread) painted over the whole viewport;
-//  - room_ui.cpp's frame (the UI thread) drives it: it opens it (F2 / L3+R3 / the native 整备 button), calls Frame each
+//  - room_ui.cpp's frame (the UI thread) drives it: it keeps it open on both screens, calls Frame each
 //    frame before the screen's own update and takes the screen's input away (ctx+8 null) while Frame says so;
 //  - its own input: the keyboard, the mouse (pointer in design units through the drawn viewport, buttons, the wheel and
 //    typed characters by a window subclass) and the first XInput pad.
@@ -13,7 +13,7 @@
 
 namespace crew::armoryui {
 
-// At load (room_ui.cpp InstallRoomUi, RoomLoadout=1): checks the draw contract and chains both Draw slots. False
+// At load (room_ui.cpp InstallRoomUi): checks the draw contract and chains both Draw slots. False
 // (logged REFUSED): the screen cannot be drawn, room_ui never opens it.
 bool Install() noexcept;
 bool Installed() noexcept;   // and the device can draw it
@@ -31,15 +31,15 @@ bool InstallSlotDraw(int (*page)() noexcept) noexcept;
 enum class Where : unsigned char { hq, room, lobby };   // lobby: the loadout pages alone (no room, no mission yet)
 void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
           int tab=-1,bool waitInput=false,bool overMap=false) noexcept;
-// 整备 is the picture of the HQ and of the room (room_ui.cpp, each frame): their stock layouts are not drawn, 整备 stays
-// open under the game's dialogs and sub-screens, Esc / B opens its system menu instead of closing it.
-void SetHome(bool on) noexcept;
-bool Home() noexcept;
+// 整备 is the picture of the HQ / of the room (room_ui.cpp, at load and each frame): that screen's stock layout is not
+// drawn, 整备 stays open under the game's dialogs and sub-screens, Esc / B opens its system menu instead of closing it.
+void SetHome(bool hq,bool room) noexcept;
+bool Home(bool room) noexcept;
 // When (GetTickCount64) the HQ's or the room's screen last ran, and which; 0: not yet. Any thread (feedback.cpp).
 unsigned long long ScreenSeen(bool* room) noexcept;
 bool IsOpen() noexcept;
 // One frame. `hasInput`: the screen would read input this frame (nothing of the game's over it); `toggleDown`: the
-// open / close key or pad combination is held (room_ui's KeysDown). Closed when the screen lost its input (a game
+// system menu's key or pad combination is held. Closed when the screen lost its input (a game
 // dialog, a sub-screen; not while Home: it waits under it) or by its own keys. Returns true while the screen's input must be taken away: open, or one of
 // its keys still held after it closed (the room / HQ would read the key that closed it).
 bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept;
@@ -57,6 +57,10 @@ bool TakeMapRequest() noexcept;
 // request, when the key that asked is up. ButtonRefused: it could not be pressed (said on 整备).
 const wchar_t* TakeButtonRequest() noexcept;
 void ButtonRefused(const wchar_t* name) noexcept;
+// The member (his id) whose own menu of the game's to open (room_native.h OpenNativeMember), as TakeButtonRequest;
+// MemberRefused: it did not open.
+const char* TakeMemberRequest() noexcept;
+void MemberRefused() noexcept;
 // The page open last (armory_tabs.h; -1 none yet), and whether 整备 is open, held for the select, or waits for a press.
 int LastTab() noexcept;
 bool Busy() noexcept;

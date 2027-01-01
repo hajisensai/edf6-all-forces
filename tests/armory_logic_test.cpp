@@ -317,6 +317,14 @@ void Arriving() {
     in.held[kConfirm]=true;
     Check(detail::Pressed(s,in,kConfirm),"released and pressed again: pressed");
 }
+// The stock soldier panel (a window of its own) is drawn with the stock picture only.
+void StockPictures() {
+    for(bool was:{false,true})for(bool painted:{false,true})
+        Check(!StockPicture(true,true,was,painted),"整备's screen: never, painted this frame or not");
+    Check(!StockPicture(true,false,false,false),"a screen not shown yet: nothing stock before 整备");
+    Check(StockPicture(true,false,true,false),"a stock sub-screen over it: as stock");
+    Check(StockPicture(false,true,false,false) && !StockPicture(false,true,false,true),"not taken over: stock unless 整备 painted");
+}
 }  // namespace
 
 int main() {
@@ -328,6 +336,7 @@ int main() {
     RandomWalk();
     Handing();
     Arriving();
+    StockPictures();
     std::printf("armory_logic: %d checks passed\n",checks);
     return 0;
 }

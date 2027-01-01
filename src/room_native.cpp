@@ -37,6 +37,29 @@ constexpr unsigned kGetLocalUser=0x12BCF50;       // shared_ptr<User>*(RoomImpl*
 constexpr unsigned kKick=0x12BE770;               // void(RoomImpl*, shared_ptr<User>* taken over, 0): EOS_Lobby_KickMember, what the game's
                                                   // own kick (0x8FB620, which asks with its Room_KickAsk) does once answered (0x8F6B60)
 
+// A member's own menu: HUiRoom::OnRequest_Profile (0x8FC790, only its `this` read) opens it for the panel the cursor is on.
+// It finds L"PlayersGroup" (0x839600 the first index of that name, 0x89FB80 the list at it), takes the list's current child
+// (0x7F0010 on list+0x228: +8 the weak_ptr<Component> array, +0x18 its count, int +0x20 the cursor) and casts the child's
+// user payload (+0x200) to MemberInfo (__RTDynamicCast, 0x8FC901).
+constexpr unsigned kProfile=0x8FC790,kFindIndex=0x839600,kListAt=0x89FB80,kDynamicCast=0x12DA7AA;
+constexpr unsigned kPayloadType=0x206F960,kMemberType=0x206F990;   // TypeDescriptors: Component::UserPayload, HUiRoom::MemberInfo
+constexpr std::size_t kListChildren=0x228,kChildData=8,kChildCount=0x18,kChildCursor=0x20,kPayload=0x200;
+struct Sig { unsigned rva; unsigned char bytes[24]; std::size_t size; };
+constexpr Sig kMemberSigs[]={
+    {kProfile,{0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x55,0x57,0x41,0x54,0x41,0x56,0x41,0x57},18},
+    {0x8FC807,{0x49,0x8B,0xCF,0xE8,0xF1,0xCD,0xF3,0xFF,0x44,0x8B,0xC0,0x48,0x8D,0x55,0x50,0x49,0x8B,0xCF,0xE8,0x62,0x33,0xFA,0xFF},23},
+    {0x8FC882,{0x48,0x8B,0x4D,0x50,0x48,0x81,0xC1,0x28,0x02,0x00,0x00,0x48,0x8D,0x95,0xF0,0x00,0x00,0x00,0xE8,0x77,0x37,0xEF,0xFF},23},
+    {0x8FC901,{0x4C,0x8D,0x0D,0x88,0x30,0x77,0x01,0x4C,0x8D,0x05,0x51,0x30,0x77,0x01,0x33,0xD2,0x48,0x8B,0x8B,0x00,0x02,0x00,0x00},23},
+    {0x8FC918,{0xE8,0x8D,0xDE,0x9D,0x00},5},
+    {kFindIndex,{0x40,0x53,0x48,0x83,0xEC,0x40,0x4C,0x8B,0xC2,0x48,0x8D,0x54,0x24,0x20,0xE8,0x1D},16},
+    {kListAt,{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x30,0x48,0x8B,0xF2,0x4C,0x8B,0xC9},21},
+    {0x7F0016,{0x48,0x63,0x41,0x20,0x48,0x8B,0xFA,0x85,0xC0,0x0F,0x88,0xDE,0x00,0x00,0x00,0x48,0x3B,0x41,0x18},19},
+    {0x7F002F,{0x48,0xC1,0xE0,0x04,0x48,0x03,0x41,0x08},8},
+    {kPayloadType+0x10,{'.','?','A','V','U','s','e','r','P','a','y','l','o','a','d','@'},16},
+    {kMemberType+0x10,{'.','?','A','V','M','e','m','b','e','r','I','n','f','o','@','H','U','i','R','o','o','m','@'},23},
+};
+
+bool memberOk=false;
 bool chatOk=false;
 bool kickOk=false;
 
@@ -87,6 +110,17 @@ void* UserPuid(const unsigned char* info) noexcept {
     if(!user || !ctrl || !Readable(ctrl,16) || Peek<long>(ctrl+8)<=0 || !Readable(user,kUserPuid+8))return nullptr;
     return Peek<void*>(user+kUserPuid);
 }
+// A shared_ptr's use given back (ctrl's vtable: _Destroy, then _Delete_this with the last weak reference).
+void Release(SharedUser& s) noexcept {
+    unsigned char* const ctrl=s.ctrl;
+    s=SharedUser{};
+    if(!ctrl || !Readable(ctrl,16) || InterlockedDecrement(reinterpret_cast<volatile long*>(ctrl+8))!=0)return;
+    void** const vt=Peek<void**>(ctrl);
+    if(!vt || !Readable(vt,16))return;
+    using DestroyFn=void(__fastcall*)(void*);
+    reinterpret_cast<DestroyFn>(vt[0])(ctrl);
+    if(InterlockedDecrement(reinterpret_cast<volatile long*>(ctrl+12))==0)reinterpret_cast<DestroyFn>(vt[1])(ctrl);
+}
 // weak_ptr::lock (the count goes up only while it is not 0).
 SharedUser LockUser(const unsigned char* info) noexcept {
     SharedUser s{Peek<unsigned char*>(info+kMemberUser),Peek<unsigned char*>(info+kMemberUser+8)};
@@ -107,12 +141,20 @@ bool InstallRoomNative() noexcept {
     // Chat and kick entry points verified present inside EDF.dll code section
     chatOk=Readable(image+kSendTextChat,16) && Readable(image+kGetLocalUser,16);
     kickOk=Readable(image+kKick,16);
-    Log("ROOMNATIVE installed: chat=%d kick=%d",chatOk ? 1 : 0,kickOk ? 1 : 0);
+    memberOk=true;
+    for(const Sig& sig:kMemberSigs)
+        if(!Matches(sig.rva,sig.bytes,sig.size)){
+            memberOk=false;
+            Log("ROOMNATIVE REFUSED: a member's own menu: the code at EDF+0x%X is not as expected",sig.rva);
+            break;
+        }
+    Log("ROOMNATIVE installed: chat=%d kick=%d member menu=%d",chatOk ? 1 : 0,kickOk ? 1 : 0,memberOk ? 1 : 0);
     return chatOk;
 }
 
 bool NativeChatReady() noexcept { return chatOk; }
 bool NativeKickReady() noexcept { return kickOk; }
+bool NativeMemberReady() noexcept { return memberOk; }
 
 bool NativeReady(const unsigned char* room) noexcept {
     if(!room || !Readable(room,0x9E0))return false;
@@ -186,19 +228,7 @@ bool SendNativeChat(const wchar_t* text) noexcept {
         const std::int32_t targetAll=-1;
         using SendFn=bool(__fastcall*)(unsigned char*,const std::int32_t*,const std::int32_t*,const wchar_t*);
         const bool ok=reinterpret_cast<SendFn>(image+kSendTextChat)(chatRoom,&senderId,&targetAll,text);
-        // Release local user shared_ptr refcount cleanly via virtual _Decref (ctrl->vt[0] destroys when 0)
-        if(local.ctrl && Readable(local.ctrl,16)){
-            auto* uses=reinterpret_cast<volatile long*>(local.ctrl+8);
-            if(InterlockedDecrement(uses)==0){
-                void** vt=Peek<void**>(local.ctrl);
-                if(vt && Readable(vt,16)){
-                    using DestroyFn=void(__fastcall*)(void*);
-                    reinterpret_cast<DestroyFn>(vt[0])(local.ctrl);
-                    auto* weaks=reinterpret_cast<volatile long*>(local.ctrl+12);
-                    if(InterlockedDecrement(weaks)==0)reinterpret_cast<DestroyFn>(vt[1])(local.ctrl);
-                }
-            }
-        }
+        Release(local);
         return ok;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
@@ -227,6 +257,41 @@ bool KickNativeMember(unsigned char* room,const char* id) noexcept {
         reinterpret_cast<KickFn>(image+kKick)(roomImpl,&user,0);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
+
+bool OpenNativeMember(unsigned char* room,const char* id) noexcept {
+    if(!memberOk || !room || !id || !*id)return false;
+    SharedUser list{};
+    bool opened=false;
+    __try {
+        struct { const wchar_t* text; std::uint64_t unused,size,capacity; } name{L"PlayersGroup",0,12,12};   // std::wstring past 7
+        using FindFn=int(__fastcall*)(unsigned char*,const void*);
+        using AtFn=SharedUser*(__fastcall*)(unsigned char*,SharedUser*,int);
+        using CastFn=unsigned char*(__cdecl*)(void*,long,void*,void*,int);
+        const int at=reinterpret_cast<FindFn>(image+kFindIndex)(room,&name);
+        if(at>=0)reinterpret_cast<AtFn>(image+kListAt)(room,&list,at);
+        unsigned char* const children=list.ptr ? list.ptr+kListChildren : nullptr;
+        const unsigned char* const data=children ? Peek<const unsigned char*>(children+kChildData) : nullptr;
+        const std::size_t count=children ? Peek<std::size_t>(children+kChildCount) : 0;
+        for(int i=0;data && count<=256 && i<static_cast<int>(count) && !opened;++i){
+            const unsigned char* const weak=data+static_cast<std::size_t>(i)*16;
+            const unsigned char* const child=Peek<const unsigned char*>(weak);
+            const unsigned char* const ctrl=Peek<const unsigned char*>(weak+8);
+            if(!child || !ctrl || Peek<long>(ctrl+8)<=0)continue;
+            void* const payload=Peek<void*>(child+kPayload);
+            const unsigned char* const info=payload ? reinterpret_cast<CastFn>(image+kDynamicCast)(payload,0,image+kPayloadType,image+kMemberType,0) : nullptr;
+            char his[kIdCap];
+            if(!info || !PuidText(UserPuid(info),his) || std::strcmp(his,id))continue;
+            auto* const cursor=reinterpret_cast<std::int32_t*>(children+kChildCursor);
+            const std::int32_t was=*cursor;
+            *cursor=i;
+            __try { reinterpret_cast<void(__fastcall*)(unsigned char*,void*)>(image+kProfile)(room,nullptr);opened=true; }
+            __finally { *cursor=was; }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){ opened=false; }
+    Release(list);
+    Log("ROOMNATIVE a member's own menu %s",opened ? "opened" : "not opened (no panel of his)");
+    return opened;
 }
 
 }  // namespace crew::roomnative

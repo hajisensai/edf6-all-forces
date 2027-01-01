@@ -31,6 +31,7 @@ if pe.FILE_HEADER.TimeDateStamp != 0x678CCB46:
 img = pe.get_memory_mapped_image()
 base = pe.OPTIONAL_HEADER.ImageBase
 src = open(os.path.join(ROOT, 'src', 'worldmap.cpp'), encoding='utf-8').read()
+header = open(os.path.join(ROOT, 'src', 'worldmap.h'), encoding='utf-8').read()
 checks = 0
 
 
@@ -47,7 +48,7 @@ def rel(at: int, size: int, disp: int) -> int:
     return at + size + struct.unpack_from('<i', img, at + disp)[0]
 
 
-consts = {m[0]: int(m[1], 16) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)\b', src)}
+consts = {m[0]: int(m[1], 16) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)\b', src + header)}
 arrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
           for name, body in re.findall(r'const unsigned char (k\w+Sig)\[\]=\{([^}]*)\};', src, re.S)}
 uses = re.findall(r'\{(k\w+|0x[0-9A-Fa-f]+),(k\w+Sig),sizeof\(\2\)\}', src)

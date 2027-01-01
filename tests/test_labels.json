@@ -11346,24 +11346,18 @@
     "tests/room_dialog_native_audit.py"
    ]
   },
-  "room_layout": {
+  "room_home_runtime": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
-    "misc",
-    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
     "plugin-net",
-    "pylib-model",
-    "test-data",
-    "testrange",
-    "tools-misc",
-    "worldmap"
+    "plugin-ports",
+    "plugin-support"
    ],
-   "scripts": [
-    "tests/room_layout_test.py"
-   ]
+   "scripts": []
   },
   "room_menu": {
    "labels": [
@@ -11382,29 +11376,6 @@
     "plugin-net"
    ],
    "scripts": []
-  },
-  "room_native_entry_runtime": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "room_native_menu_contract": {
-   "labels": [
-    "plugin-net",
-    "pylib-model",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/room_native_menu_contract_test.py"
-   ]
   },
   "room_pack": {
    "labels": [
@@ -11514,6 +11485,16 @@
     "plugin-native",
     "plugin-net",
     "test-data"
+   ],
+   "scripts": []
+  },
+  "room_share_runtime": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
    ],
    "scripts": []
   },
