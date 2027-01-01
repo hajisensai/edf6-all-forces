@@ -1298,7 +1298,8 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         start = time.time()
         end = start + seconds
         next_shot = start + every
-        nudge_at = start + min(20, seconds / 2) if nudge else 0
+        # Remote measurements must leave the laptop owner's real pointer alone.
+        nudge_at = start + min(20, seconds / 2) if nudge and not os.environ.get('EDF6_LIVE_HERE') else 0
         pending = sorted(keys, key=lambda k: k[1])
         worker = threading.Thread(target=during, daemon=True) if during else None
         if worker:

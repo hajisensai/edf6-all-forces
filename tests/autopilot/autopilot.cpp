@@ -53,6 +53,7 @@
 #pragma warning(pop)
 #include "edf/memory.h"
 #include "edf/patch.h"
+#include "edf/layout.h"
 #include "airdrop_probe.h"
 #include "building_probe.h"
 #include "wdenergy_probe.h"
@@ -1425,6 +1426,10 @@ DWORD WINAPI Loop(void*) {
                 LogSlot("SetCursorPos",0x1755EC8);LogSlot("GetCursorPos",0x1755F80);
                 LogSlot("GetKeyboardState",0x1756008);LogSlot("GetKeyState",0x1756010);
                 Log("PAD XInputGetState read %ld times",padReads);
+                // Steam 17055427, Renderer_InitDevice and the current DXGI description.
+                Log("DISPLAY windowedArg=%d mode=%d windowed=%d",
+                    std::wcsstr(GetCommandLineW(),L"-windowed") ? 1 : 0,
+                    edf::At<int>(image,0x2136FF0+0x30),edf::At<int>(image,0x2136FF0+0xE0));
             }
             nextMemory=now+1000;
         }

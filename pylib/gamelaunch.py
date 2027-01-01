@@ -315,7 +315,13 @@ def launch(game: str, timeout: float = 90.0, *, on_window: Callable[[int], None]
     env = environment()
     if env_extra:
         env.update(env_extra)
-    started = subprocess.Popen([exe], cwd=game, env=env, stdin=subprocess.DEVNULL,
+    # The background driver deliberately keeps the desktop focus. Exclusive
+    # fullscreen would repeatedly reclaim the output and then lose it again.
+    # EDF's own -windowed applies before window and swap-chain creation.
+    args = [exe]
+    if env_extra and env_extra.get('EDF6_AUTOPILOT_RUN'):
+        args.append('-windowed')
+    started = subprocess.Popen(args, cwd=game, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     launcher = started.pid
     child = None
