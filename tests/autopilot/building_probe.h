@@ -1,5 +1,5 @@
 // Offline, game-thread GrenadeBullet01 and collision checks. The driver
-// passes -228 only for the EDF5 pack's M072_2 warehouse, -1 for unavailable
+// passes -228 only for the EDF5 pack's M072_2 warehouse, -105 for EDF4.1 M105, -1 for unavailable
 // sessions and the normal story row for stock tests.
 #pragma once
 namespace autopilot {

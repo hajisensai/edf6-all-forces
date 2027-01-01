@@ -12,7 +12,7 @@
 
 namespace autopilot {
 namespace {
-enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame, containers, inspectContainers, clearContainers, traverse, aisleStart, aisleBefore, aisleFire, aisleAfter };
+enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame, containers, inspectContainers, clearContainers, traverse, aisleStart, aisleBefore, aisleFire, aisleAfter, concourseStart, concourseScan };
 std::atomic<float> pointXyzR[4]{};
 std::atomic<Shot> pending{idle};
 std::atomic<ULONGLONG> waitUntil{};
@@ -144,13 +144,13 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
 }
 
 bool ArmBuildingShot(const char* stage) noexcept {
-    Shot s=!std::strcmp(stage,"base228all") ? aisleStart : !std::strcmp(stage,"base228") ? containers : !std::strcmp(stage,"roof") ? roof : !std::strcmp(stage,"middle") ? middle :
+    Shot s=!std::strcmp(stage,"concourse") ? concourseStart : !std::strcmp(stage,"base228all") ? aisleStart : !std::strcmp(stage,"base228") ? containers : !std::strcmp(stage,"roof") ? roof : !std::strcmp(stage,"middle") ? middle :
            !std::strcmp(stage,"offset") ? offsetSupport : !std::strcmp(stage,"state13") ? inspect13 :
            !std::strcmp(stage,"state66") ? inspect66 : !std::strcmp(stage,"warehouse") ? warehouse :
            !std::strcmp(stage,"weakroof") ? weakRoof : !std::strcmp(stage,"strongroof") ? strongRoof :
            !std::strcmp(stage,"state1775") ? inspect1775 : !std::strcmp(stage,"state10992") ? inspectGround : idle;
     Shot empty=idle;
-    if(s==containers || s==aisleStart)waitUntil.store(GetTickCount64()+60000);
+    if(s==containers || s==aisleStart || s==concourseStart)waitUntil.store(GetTickCount64()+60000);
     return s!=idle && pending.compare_exchange_strong(empty,s);
 }
 bool ArmBuildingPoint(bool blast,float x,float y,float z,float radius) noexcept {
@@ -164,6 +164,34 @@ bool BuildingShotPending() noexcept { return pending.load()!=idle; }
 void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) noexcept {
     Shot s=pending.exchange(idle);
     if(s==idle)return;
+    if(s==concourseStart || s==concourseScan) {
+        if(s==concourseStart && offlineStoryRow==-1 && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
+        if(offlineStoryRow!=-105){log("BUILDTEST refused outside EDF4.1 M105");return;}
+        static unsigned row=0;
+        static ULONGLONG start=0;
+        static const Api api=Resolve(log);
+        if(!api.ray)return;
+        if(s==concourseStart){row=0;start=GetTickCount64()+4000;}
+        if(GetTickCount64()<start){pending.store(concourseScan);return;}
+        // Half-metre edges across the central shopping arcade. A hit
+        // in either direction is enough, including a one-sided wall.
+        for(float height:{.45f,1.2f,2.2f}) {
+            char edges[25]{};
+            for(int i=0;i<24;++i) {
+                const float a[]={-6.f+.5f*i,height,-135.f+.5f*row};
+                unsigned mask=0;
+                for(int axis:{0,2}) {
+                    float b[]={a[0],a[1],a[2]},hit[3]{};
+                    b[axis]+=.5f;
+                    if(api.ray(a,b,hit)>=0 || api.ray(b,a,hit)>=0)mask|=1u<<axis;
+                }
+                edges[i]=static_cast<char>('0'+mask);
+            }
+            log("BUILDTEST concourse row=%u height=%.2f edges=%s",row,height,edges);
+        }
+        if(++row<560)pending.store(concourseScan);
+        return;
+    }
     if(s>=aisleStart) {
         // Walk the horizontal one-metre edges in both directions. Only the
         // isolated offline fixture is allowed to fire at these records.

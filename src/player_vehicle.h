@@ -12,10 +12,14 @@ bool InstallPlayerVehicles() noexcept;
 void PreloadPlayerVehicles() noexcept;
 // The container's vehicle step (airdrop.cpp VehicleStep, before its CreateObject): the path it makes `sgo` from, swapped
 // for the loaded jet when this request was decided so; `sgo` itself otherwise.
-const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept;
+struct VehicleLanding {
+    wchar_t path[160]{};
+    bool ownSetup=false;
+};
+const wchar_t* PlayerVehicleStepPath(unsigned char* box,const wchar_t* sgo,VehicleLanding& step) noexcept;
 // Right after that CreateObject (`vehicle` its result, nullptr when it failed): a custom mech's own setup applied in
 // place of the request's (docs/plans/feature-2026-11-21-mech-custom.md); nothing for anything else.
-void PlayerVehicleMade(unsigned char* vehicle) noexcept;
+void PlayerVehicleMade(unsigned char* box,unsigned char* vehicle) noexcept;
 // The PVEH channel (support_net.cpp registers it).
 plugin_net::Channel PlayerVehicleNetChannel() noexcept;
 }  // namespace crew

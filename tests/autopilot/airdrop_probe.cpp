@@ -205,16 +205,16 @@ bool holding=false,reported=false;
 int vehicleReads=0;
 }  // namespace
 
-bool InstallAirdropProbe(unsigned char* img,LogFn logFn,HoldFn holdFn) noexcept {
+bool InstallAirdropProbe(unsigned char* img,LogFn logFn,HoldFn holdFn,bool keepLanding) noexcept {
     image=img;say=logFn;hold=holdFn;
     if(!edf::Matches(image,kTransporterInit,kInitPrologue,sizeof(kInitPrologue))) {
         say("PROBE Transporter508 init EDF+%#zx not as read: no probe",kTransporterInit);
         return false;
     }
     bool ok=Redirect(kContainerCreateCall,kCreateObject,reinterpret_cast<void*>(&ContainerCreate),"container create");
-    ok=Redirect(kConfigureCall,kConfigure,reinterpret_cast<void*>(&Configure),"configure") && ok;
+    if(!keepLanding)ok=Redirect(kConfigureCall,kConfigure,reinterpret_cast<void*>(&Configure),"configure") && ok;
     ok=Redirect(kReleaseCall,kRelease,reinterpret_cast<void*>(&Release),"release") && ok;
-    ok=Redirect(kVehicleCreateCall,kCreateObject,reinterpret_cast<void*>(&VehicleCreate),"vehicle create") && ok;
+    if(!keepLanding)ok=Redirect(kVehicleCreateCall,kCreateObject,reinterpret_cast<void*>(&VehicleCreate),"vehicle create") && ok;
     return ok;
 }
 

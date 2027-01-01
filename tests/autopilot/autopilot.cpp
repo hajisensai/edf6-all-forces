@@ -979,7 +979,9 @@ void __fastcall WorldStep(void* app) {
             ModeContent(gs,mode)==0 && ModeField(gs,mode,kItemOnline)==0;
         const bool base228=gs && mgr && ModeContent(gs,mode)==65 && ModeField(gs,mode,kItemOnline)==0 &&
             *reinterpret_cast<int*>(gs+kMissionRow)==80 && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr);
-        autopilot::BuildingShotStep(base228 ? -228 : offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
+        const bool concourse=gs && mgr && ModeContent(gs,mode)==69 && ModeField(gs,mode,kItemOnline)==0 &&
+            *reinterpret_cast<int*>(gs+kMissionRow)==5 && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr);
+        autopilot::BuildingShotStep(concourse ? -105 : base228 ? -228 : offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
     }
 }
 
@@ -1285,6 +1287,9 @@ void RunCommand(const char* text) noexcept {
         else if(named && !std::strcmp(what,"platoon173"))InterlockedExchange(&platoonRequested,1);
         else if(named && !std::strcmp(what,"plain153"))InterlockedExchange(&plainRequested,1);
         else if(named && !std::strcmp(what,"cruise"))InterlockedExchange(&cruiseRequested,1);
+        else if(named && !std::strcmp(what,"ranger_live"))
+            Log("PROBE live ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr,true) &&
+                autopilot::InstallRangerTap(&RangerTapAllowed));
         else if(named && !std::strcmp(what,"airdrop_ranger"))
             Log("PROBE ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr) &&
                 autopilot::InstallRangerTap(&RangerTapAllowed));

@@ -68,7 +68,6 @@ using ConfigureFn=void(*)(unsigned char*,const airdrop::SharedRef*,const wchar_t
 bool watching=false;      // the configure call redirected
 bool landing=false;       // airdrop.cpp's vehicle step calls PlayerVehicleStepPath (it reports through InstallAirdrop)
 bool mechSetup=false;     // the setup swap's code is the expected one (else a mech request lands stock)
-unsigned char* mechBox=nullptr;   // the container PlayerVehicleStepPath just swapped for a mech, until PlayerVehicleMade
 playerveh::Engine engine;
 std::uint32_t origin=0;
 bool haveSent=false;std::uint32_t haveGeneration=~0u;
@@ -85,7 +84,6 @@ struct Pending {
 };
 constexpr int kPendingMost=32;
 Pending pending[kPendingMost];
-wchar_t swapped[160];   // the path handed back (CreateObject copies it before PlayerVehicleStepPath is asked again)
 
 const wchar_t* ConfiguredPath(const unsigned char* box) noexcept {
     const unsigned char* s=box+kContainerVehicleSgo;
@@ -124,12 +122,15 @@ void SendMsg(const playerveh::Msg& m,std::uint32_t peer=0) noexcept {
 // The transporter's configure of its container (0x5E5687): the stock one, then a request of a twin noted.
 void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const wchar_t* sgo,const void* setup,float level) {
     reinterpret_cast<ConfigureFn>(image+kConfigure)(box,requester,sgo,setup,level);
-    if(!landing)return;
+    if(!landing || !box)return;
+    // A failed or stock reconfiguration must retire an older decision
+    // even if the allocator reused the container and its string buffer.
+    for(auto& entry:pending)if(entry.box==box)entry=Pending{};
     __try {
         int request=-1;
         const int twin=playerveh::TwinOfPath(sgo,&request);
         const unsigned char* who=requester ? static_cast<const unsigned char*>(requester->object) : nullptr;
-        if(twin<0 || !box || !who)return;
+        if(twin<0 || !who)return;
         Pending p;
         // The requester by its mission slot (net_object_ref.h), the same on every machine; its NetId is not.
         if(!PlayerRequesterOf(who,p.requester) || wire::ZeroId(p.requester)) {
@@ -161,7 +162,6 @@ void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const 
         } else p.seq=engine.Count(p.requester,p.body);
         Pending* slot=nullptr;
         for(auto& q:pending) {
-            if(q.box==p.box || q.path==p.path){slot=&q;break;}
             if(!q.box && !slot)slot=&q;
         }
         if(!slot){slot=&pending[0];Log("PLAYERVEH more than %d containers in the air: the oldest forgotten (stock)",kPendingMost);}
@@ -223,7 +223,6 @@ bool InstallPlayerVehicles() noexcept {
 
 void PreloadPlayerVehicles() noexcept {
     for(auto& p:pending)p=Pending{};
-    mechBox=nullptr;
     origin=plugin_net::NewOrigin();haveSent=false;
     playerveh::Variant preloaded[playerveh::kHaveMost];int n=0;
     const SupportConfig& cfg=SupportCfg();
@@ -254,16 +253,16 @@ void PreloadPlayerVehicles() noexcept {
         landing ? "" : ": off (the request's container is not watched)");
 }
 
-const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept {
-    mechBox=nullptr;
-    if(!landing || !sgo)return sgo;
+const wchar_t* PlayerVehicleStepPath(unsigned char* box,const wchar_t* sgo,VehicleLanding& step) noexcept {
+    step.ownSetup=false;
+    if(!landing || !box || !sgo)return sgo;
     // A stock container can reuse a previously discarded container's allocation. Classify
     // the current path before looking at any pending entry or network decision.
     int request=-1;
     const int twin=playerveh::TwinOfPath(sgo,&request);
     if(twin<0)return sgo;
     for(auto& p:pending) {
-        if(!p.box || p.path!=sgo)continue;
+        if(p.box!=box || p.path!=sgo)continue;
         const Pending q=p;p=Pending{};
         if(kPlayerVehicles[twin].body!=q.body)return sgo;
         const playerveh::Engine::Landing l=engine.Land(q.requester,q.body,q.seq);
@@ -272,17 +271,15 @@ const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept {
                         q.seq,sgo);
         else if(l.missing)Log("PLAYERVEH request #%u: decided loaded, but this machine has not preloaded the file: the stock twin (MISMATCH)",q.seq);
         if(!l.bits)return sgo;
-        if(!playerveh::LoadedPath(playerveh::Variant{q.body,l.bits},swapped,std::size(swapped),request))return sgo;
-        Log("PLAYERVEH request #%u lands as %ls",q.seq,swapped);
-        if(IsPartsBody(q.body))mechBox=q.box;
-        return swapped;
+        if(!playerveh::LoadedPath(playerveh::Variant{q.body,l.bits},step.path,std::size(step.path),request))return sgo;
+        Log("PLAYERVEH request #%u lands as %ls",q.seq,step.path);
+        step.ownSetup=IsPartsBody(q.body);
+        return step.path;
     }
     return sgo;
 }
 
-void PlayerVehicleMade(unsigned char* vehicle) noexcept {
-    unsigned char* const box=mechBox;
-    mechBox=nullptr;
+void PlayerVehicleMade(unsigned char* box,unsigned char* vehicle) noexcept {
     if(!box || !mechSetup)return;
     if(!vehicle){Log("PLAYERVEH mech: CreateObject failed");return;}
     bool emptied=false;
