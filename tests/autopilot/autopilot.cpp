@@ -864,20 +864,27 @@ void BenchViewStep() noexcept {
     Log("PROBE benchview handed over accepted=%d (%s)",run(benchviewArgs) ? 1 : 0,benchviewArgs);
 }
 
-volatile LONG plainRequested=0;
+volatile LONG plainRequested=0,platoonRequested=0;
 void PlainSampleStep() noexcept {
-    if(!plainRequested || cyclePhase!=kCycleStaying)return;
+    if((!plainRequested && !platoonRequested) || cyclePhase!=kCycleStaying)return;
     static unsigned stage=0;
     static ULONGLONG next=0;
     const auto now=GetTickCount64();
     if(now-cycleSince<25000 || now<next)return;
     if(cycleLeft || !InRangeRow(0)) {
-        InterlockedExchange(&plainRequested,0);
+        InterlockedExchange(&plainRequested,0);InterlockedExchange(&platoonRequested,0);
         Log("PROBE plain refused: requires the first protected offline range:0 scene");
         return;
     }
     const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
     using Place=int(*)(unsigned);
+    if(platoonRequested) {
+        const auto group=m ? reinterpret_cast<Place>(GetProcAddress(m,"EDF6VehicleCrew_PlatoonSampleV1")) : nullptr;
+        const int count=group ? group(stage) : -1;
+        Log("PROBE platoon step=%u count=%d",stage,count);
+        if(count!=1 || ++stage>86)InterlockedExchange(&platoonRequested,0);
+        next=now+100;return;
+    }
     const auto place=m ? reinterpret_cast<Place>(GetProcAddress(m,"EDF6VehicleCrew_PlainSampleV1")) : nullptr;
     const int result=place?place(stage):-1;
     Log("PROBE plain step=%u result=%d",stage,result);
@@ -1275,6 +1282,7 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"platoon173"))InterlockedExchange(&platoonRequested,1);
         else if(named && !std::strcmp(what,"plain153"))InterlockedExchange(&plainRequested,1);
         else if(named && !std::strcmp(what,"cruise"))InterlockedExchange(&cruiseRequested,1);
         else if(named && !std::strcmp(what,"airdrop_ranger"))

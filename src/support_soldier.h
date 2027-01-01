@@ -28,6 +28,9 @@ bool SupportSoldierArmsReady() noexcept;
 void PreloadSupportSoldiers() noexcept;
 void ResetSupportSoldiers() noexcept;
 bool SupportSoldiersReady() noexcept;
+// Game thread: count the entire walk-in or vehicle crew before creating
+// its first soldier. Mission seats use a separate ownership allotment.
+bool SupportSoldierRoom(unsigned count) noexcept;
 // Game thread: every newly created soldier is held until its support transaction becomes Active.
 // The NPC Think hook consumes this query to suppress AI intent, without freezing physics or teleporting.
 bool HoldSupportSoldier(const ObjRef& soldier,bool held) noexcept;

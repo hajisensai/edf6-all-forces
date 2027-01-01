@@ -77,7 +77,7 @@ bool HoldSupportSoldier(const ObjRef&,bool) noexcept;
 namespace {
 constexpr std::uint32_t kSoldier=kSupportRangerResource,kLeader=kSupportLeaderResource,
     kAircraft=kSupportAircraftResource,kVehicle=kSupportVehicleResource;
-constexpr int kDeployments=16;
+constexpr int kDeployments=support_net::kDeploymentRows;
 constexpr ULONGLONG kBoardLimit=120000;
 constexpr ULONGLONG kStuckMs=20000;   // a delivery making no way this long gets off where it is (see Deployment::stuckSince)
 constexpr float kStuckMove=5.0f;      // m: moved this far from where its wait began, it is making way
@@ -1691,6 +1691,12 @@ bool BoardGround(Deployment& deployed,bool networked) noexcept {
 }
 bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool networked) noexcept {
     if((InSession() && !networked) || !Validate(plan))return false;
+    unsigned needed=0;
+    for(unsigned i=0;i<plan.count;++i)if(plan.units[i].resourceId<kAircraft)++needed;
+    if(needed && !SupportSoldierRoom(needed)) {
+        Log("SUPPORT spawn %llu: refused whole group of %u before construction",static_cast<unsigned long long>(id),needed);
+        return false;
+    }
     HoldAirSupport(plan);
     Deployment* deployed=deployments.FindOrAppend("support deployments",[](const Deployment& row){return !row.used;});
     if(!deployed)return false;
@@ -1713,7 +1719,8 @@ bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool n
         if(unit.resourceId<kAircraft) {
             if(!(aboard ? CreateSupportSoldierUnregistered : ApplySupportSoldierResource)(unit.matrix,unit.resourceId,
                     networked ? unit.netId : nullptr,!networked,&object,made,unit.arms,unit.offhand)) {
-                Log("SUPPORT spawn %llu: soldier %u (resource %X) not created",static_cast<unsigned long long>(id),i,unit.resourceId);
+                Log("SUPPORT spawn %llu: soldier %u (resource %X) not created: %ls",
+                    static_cast<unsigned long long>(id),i,unit.resourceId,SupportSoldierFailureText());
                 Destroy(id);return false;
             }
             deployed->objects[i]=object;

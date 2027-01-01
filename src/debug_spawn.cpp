@@ -946,6 +946,28 @@ int PlaceRow(int row,const float* ground,wchar_t* note,std::size_t size) noexcep
 }
 
 #ifdef EDF6VehicleCrew_EXPORTS
+// Offline ownership stress. Keep the original squad constructor, including
+// native follower links, and use actual ground positions in the range.
+extern "C" __declspec(dllexport) int EDF6VehicleCrew_PlatoonSampleV1(unsigned step) noexcept {
+    if(step>86 || !GetModuleHandleW(L"EDF6Autopilot.dll") || !ConfirmedOfflineSession() ||
+       !Cfg().debug || !RangePlaceOn() || !PlayerHuman())return 0;
+    alignas(16) float poses[12][16]{};
+    const auto* playerAt=reinterpret_cast<const float*>(PlayerHuman()+kPosition);
+    const unsigned n=step==86 ? 12 : 1;
+    for(unsigned i=0;i<n;++i) {
+        auto* a=poses[i];a[0]=a[5]=a[10]=a[15]=1.f;
+        a[12]=playerAt[0]+(float((step+i)%10)-4.5f)*2.5f;
+        a[13]=playerAt[1];a[14]=playerAt[2]+10.f+float((step+i)/10)*2.5f;
+        if(!GroundUnder(a+12))return 0;
+    }
+    SupportSquad squad{};
+    if(n==1) {
+        if(!SpawnSupportSoldier(poses[0],&squad.members[0]))return 0;
+        squad.count=1;
+    } else if(!SpawnSupportSquad(SupportSquadKind::rangerPlatoon,poses[0],n,&squad))return 0;
+    for(unsigned i=0;i<squad.count;++i)if(!HoldSupportSoldier(squad.members[i],false))return 0;
+    return static_cast<int>(squad.count);
+}
 // Reproduce the range placement sequence of report 153 through the
 // normal catalog, including deferred enemy loads and support accounting.
 extern "C" __declspec(dllexport) int EDF6VehicleCrew_PlainSampleV1(unsigned step) noexcept {

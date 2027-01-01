@@ -359,6 +359,7 @@ bool PresetHandArms(int right,int left,std::uint64_t* arms,std::uint64_t* offhan
 }
 support_net::PlanResult NpcArmsLoaded(const support_net::Plan&) noexcept {++armsAsked;return armsLoad;}
 const wchar_t* soldierFailure=L"支援兵员创建发生异常，本局已停用";
+bool SupportSoldierRoom(unsigned) noexcept {return true;}
 const wchar_t* SupportSoldierFailureText() noexcept {return soldierFailure;}
 std::uint32_t lastResources[16]{};int resourceCount=0;bool lastLocal=false;const unsigned char* lastId=nullptr;
 std::wstring lastLooks[16];std::uint64_t lastArms[16]{},lastOffhand[16]{};
