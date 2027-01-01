@@ -134,6 +134,14 @@ class MixedFlightTest(unittest.TestCase):
             plugin.write_bytes(b'installed')
             crew=temp/'current.dll'
             crew.write_bytes(b'fresh')
+            import fixed_wing
+            import sgo
+            objects=temp/'Mods'/'OBJECT'
+            objects.mkdir()
+            for name, mark in fixed_wing.MARKS.items():
+                data=sgo.write(0x102, {fixed_wing.CLASS_KEY:fixed_wing.LEGACY,
+                                      'mission_setup':[0,[mark]],'vehicle_setup':[0,[mark]]})
+                (objects/(name.upper()+'.SGO')).write_bytes(data)
             for mount in (True,False):
                 out=temp/str(mount)
                 def session(*args, **options):
@@ -143,6 +151,12 @@ class MixedFlightTest(unittest.TestCase):
                     self.assertNotIn('WindCanopyKey=219',options['ini'])
                     self.assertNotIn('EDF6_TEST_CANOPY_KEY',run.os.environ)
                     self.assertIn(f'{crew.resolve()}=Plugins/EDF6VehicleCrew.dll',options['place'])
+                    wings=[p for p in options['place'] if '=OBJECT/' in p]
+                    self.assertEqual(len(wings),2)
+                    for pair in wings:
+                        src,_,rel=pair.partition('=')
+                        self.assertEqual(sgo.read(Path(src).read_bytes())[1][fixed_wing.CLASS_KEY],fixed_wing.FACTORY)
+                        self.assertEqual(sgo.read((temp/'Mods'/rel).read_bytes())[1][fixed_wing.CLASS_KEY],fixed_wing.LEGACY)
                     if mount:
                         plugin.write_bytes(crew.read_bytes())
                     options['during']()
@@ -167,7 +181,7 @@ class MixedFlightTest(unittest.TestCase):
                 self.assertEqual(plan.friends,{'edf6tr_jet_fighter_mission':1})
                 self.assertIn('edf6tr_vehicle410_heli_mission',plan.vehicles)
                 self.assertEqual([k.args[1] for k in key.call_args_list],
-                                 ['31','32','31','space','space+stick_up'] if mount else [])
+                                 ['31','32','31','space+pad_lt','space+pad_lt+stick_up'] if mount else [])
                 self.assertEqual(plugin.read_bytes(),b'installed')
 
 

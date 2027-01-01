@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import re
 import time
+import tempfile
 import _paths_autopilot  # noqa: F401
 import drive
 import gamedir
@@ -15,6 +16,29 @@ import gamelease
 import gen
 import perfrun
 import live_place
+
+
+def stage_wings(mods: Path, scratch: Path, vehicles, place: list[str]):
+    """Build only temporary mission variants. The normal drive journal restores both originals."""
+    import fixed_wing
+    import sgo
+    for name, mark in fixed_wing.MARKS.items():
+        if name not in vehicles:
+            continue
+        rel = 'OBJECT/' + name.upper() + '.SGO'
+        raw = (mods / rel).read_bytes()
+        version, members = sgo.read(raw)
+        previous = members[fixed_wing.CLASS_KEY]
+        fixed_wing.assign(members, mark)
+        if previous == fixed_wing.FACTORY:
+            continue
+        out = scratch / Path(rel).name
+        out.write_bytes(sgo.write(version, members))
+        _, actual = sgo.read(out.read_bytes())
+        if actual[fixed_wing.CLASS_KEY] != fixed_wing.FACTORY:
+            raise ValueError(f'{name}: temporary factory not preserved')
+        fixed_wing.assign(actual, mark)
+        place.append(f'{out}={rel}')
 
 
 @contextmanager
@@ -180,7 +204,9 @@ def main() -> int:
         if drive.game_pids():
             raise RuntimeError('another game is running')
         out.mkdir(parents=True, exist_ok=False)
-        with drive.test_mount(game):
+        with drive.test_mount(game), tempfile.TemporaryDirectory() as scratch:
+            if ns.crew and not ns.assets and not ns.legacy:
+                stage_wings(Path(game) / 'Mods', Path(scratch), vehicles, place)
             watched=['Plugins/EDF6VehicleCrew.dll','Plugins/EDF6VehicleCrew.ini','Plugins/EDF6Autopilot.dll']
             watched.extend(item.partition('=')[2] for item in place if item.partition('=')[2] not in watched)
             def checksums():
@@ -237,8 +263,8 @@ def main() -> int:
                             for key,delay in (('31',1.5),('32',3.0),('31',2.0)):
                                 drive.key(game,key,320,gate)
                                 time.sleep(delay)
-                        drive.key(game,'space',8500,gate)
-                        drive.key(game,'space+stick_up',4500,gate)
+                        drive.key(game,'space+pad_lt',8500,gate)
+                        drive.key(game,'space+pad_lt+stick_up',4500,gate)
                         time.sleep(3)
                         if ns.combat:
                             time.sleep(24)
@@ -277,7 +303,7 @@ def main() -> int:
                              f'TestBoardVehicle={selector}','JetSound=1','JetSoundWind=1','NpcCrewTest=0')+
                             (('SeatSwitch=1','SeatNumberKeys=1','JetPilot=1') if ns.seat_switch else ()),
                         probe_dll=str(ns.probe_dll.resolve(strict=True)) if ns.probe_dll else None,
-                        shots=str(out/'shots'),every=4,nudge=False,audible=False)
+                        shots=str(out/'shots'),every=4,nudge=False,audible=False,calls=0,calls_upload=False)
             finally:
                 if not drive.game_pids():
                     if not gen.restore_scenario(game):

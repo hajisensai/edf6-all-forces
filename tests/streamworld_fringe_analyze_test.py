@@ -72,6 +72,13 @@ class RenderAssetReceipt(unittest.TestCase):
 
 
 class AirEvidence(unittest.TestCase):
+    def test_props_rejects_matching_but_obsolete_library(self):
+        import streamworld_props as props
+        data = props.HEAD.pack(props.MAGIC, props.VERSION - 1, 0, 0, 0, 0, 0, 0)
+        target = dict(map='A', profile=dict(kind=1, props_hash=tour.manifest.fnv(data)))
+        with self.assertRaisesRegex(ValueError, 'requires SWPR'):
+            tour.verify_props(data, [target])
+
     def test_measured_rooms_and_flow_are_distinct(self):
         from atmosphere_run import summary
         rows = AIR.splitlines()

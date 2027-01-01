@@ -108,8 +108,7 @@ def stage_render_assets(receipt: Path, mods: Path, targets: list[dict], files: l
                 raise ValueError('both map and stream descriptors are required')
             evidence=manifest_for(home/'MAP',name)
             source=home if 'MAP/AF_FRINGE.PROPS' in active else mods
-            if evidence['profile']['props_hash']!=manifest.fnv((source/'MAP/AF_FRINGE.PROPS').read_bytes()):
-                raise ValueError('unmatched prop library')
+            verify_props((source/'MAP/AF_FRINGE.PROPS').read_bytes(), [dict(map=name, **evidence)])
             target.update(evidence)
     files.extend(changed)
     return dict(receipt=digest(receipt),files=active,active=False,restored=False)
@@ -296,6 +295,19 @@ def observe_worldcover(text: str, observed: dict, required: bool) -> None:
 def names(data: bytes) -> list[str]:
     # BVM strings are UTF-16. AC source uses the same ASCII map paths.
     return list(dict.fromkeys(m.decode('ascii').upper() for m in MAP_PATH.findall(data.replace(b'\0', b''))))
+
+
+def verify_props(data: bytes, targets: list[dict]) -> None:
+    """A matching checksum alone cannot qualify a library from an older SWPR schema."""
+    import streamworld_props
+    problems = streamworld_props.problems(data)
+    if problems:
+        raise ValueError(f'AF_FRINGE.PROPS requires SWPR {streamworld_props.VERSION}: {problems[0]}')
+    fingerprint = manifest.fnv(data)
+    for target in targets:
+        profile = target.get('profile')
+        if profile and profile['kind'] != 5 and profile['props_hash'] != fingerprint:
+            raise ValueError(f"{target['map']}: unmatched prop library")
 
 
 def manifest_for(directory: Path, name: str) -> dict:
@@ -915,6 +927,9 @@ def main() -> int:
                     if not args.crew or args.earth_local or args.worldcover or args.worlddem or os.environ.get('EDF6_RENDER_COVERAGE','') in ('','0'):
                         raise ValueError('renderer assets require a temporary crew and a software capture')
                     result['render_assets'] = stage_render_assets(args.render_assets,mods,targets,files)
+                if (any(t.get('profile', {}).get('kind', 5) != 5 for t in targets)
+                        and not result.get('render_assets', {}).get('files', {}).get('MAP/AF_FRINGE.PROPS')):
+                    verify_props((mods/'MAP/AF_FRINGE.PROPS').read_bytes(), targets)
                 if args.worldcover:
                     result['worldcover'] = stage_worldcover(args.worldcover,mods,files)
                 if args.worlddem:

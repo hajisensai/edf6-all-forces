@@ -50,6 +50,28 @@ def files_for(name):
 
 
 class RangeCatalogTests(unittest.TestCase):
+    def test_installed_airframes_do_not_require_the_model_authoring_kit(self):
+        name = 'edf6tr_pjet_fighter_mission'
+        plan = gen.Plan(vehicles={name: 1})
+        with tempfile.TemporaryDirectory() as game, patch.object(gen, 'makeable', return_value=False):
+            self.assertNotIn(name, gen.without_missing(game, plan)[0].vehicles)
+            self.assertIn(name, gen.without_missing(game, plan, installed_only=True)[0].vehicles)
+            with self.assertRaises(FileNotFoundError):
+                gen._check_installed_vehicle(game, name)
+            folder = Path(game, 'Mods', 'OBJECT')
+            folder.mkdir(parents=True)
+            (folder / (name.upper() + '.SGO')).write_bytes(b'test')
+            archive, member = gen.JETS[name].model
+            with patch.object(sgo, 'load', return_value={'mission_setup': True}), patch('make_jets.model_ref') as model:
+                model.return_value = (archive, 'wrong')
+                with self.assertRaisesRegex(RuntimeError, 'wrong installed airframe'):
+                    gen._check_installed_vehicle(game, name)
+                model.return_value = (archive, member)
+                with self.assertRaisesRegex(RuntimeError, 'missing installed archive'):
+                    gen._check_installed_vehicle(game, name)
+                (folder / archive.split('/')[-1].upper()).write_bytes(b'archive')
+                gen._check_installed_vehicle(game, name)
+
     def test_ctest_names_every_class(self):
         # CMakeLists.txt runs these classes by name (tracked_range, tracked_range_native_<I>): a new one must be added
         classes = {n for n, v in globals().items() if isinstance(v, type) and issubclass(v, unittest.TestCase)}
