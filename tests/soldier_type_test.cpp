@@ -183,6 +183,21 @@ int main() {
     DamageRows();
     DamageStub();
     ResultScreenStubs();
+    {
+        st::ResultLabel label{};
+        const auto all=[](const wchar_t*){return true;};
+        wchar_t first[]=L"Driver";
+        label.Set(first,L'V',all);
+        first[0]=0;
+        Check(label.text[0]==L'D' && label.text[6]==0,"the language table can go away after the result lookup");
+        label.Set(nullptr,L'V',all);
+        Check(label.text[0]==L'V' && !label.text[1],"a missing next lookup never reuses the previous label");
+        const wchar_t next[]=L"Blade";
+        label.Set(next,L'S',[&](const wchar_t* p){return p!=next+2;});
+        Check(label.text[0]==L'S' && !label.text[1],"a partially available name is not published");
+        label.Set(next,L'S',all);
+        Check(label.text[0]==L'B' && label.text[5]==0,"the next result screen can supply fresh text");
+    }
     Sites();
     std::printf("soldier_type_test: %d/%d checks passed\n",checks-failed,checks);
     return failed ? 1 : 0;

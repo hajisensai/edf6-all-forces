@@ -744,8 +744,30 @@ void* __fastcall Delete(unsigned char* view,unsigned flags) {
 bool Chain(std::size_t vtable,std::size_t slot,void* hook,void** next) noexcept {
     return edf::ChainVtableSlot(reinterpret_cast<void**>(image+vtable)+slot,hook,next);
 }
+// The native formatter returns the newly constructed output string in RAX.
+// All four users share the same optional row contract (#120, 0x95A433).
+constexpr std::size_t kLabelFormatter=0x95A330;
+constexpr std::size_t kLabelCalls[]={0x8853E3,0x8AC82B,0x8D6A8F,0x8F7ABE};
+void* __fastcall FormatWeaponLabel(void* context,void* out,const unsigned char* row,unsigned char level) {
+    using Format=void*(__fastcall*)(void*,void*,const unsigned char*,unsigned char);
+    return WeaponLabel(row,[&](const unsigned char* value){
+        return reinterpret_cast<Format>(image+kLabelFormatter)(context,out,value,level);
+    });
+}
 bool Hook() noexcept {
+    constexpr unsigned char load[]={0x49,0x8B,0x50,0x08,0x45,0x84,0xC9};
+    constexpr unsigned char length[]={0x66,0x42,0x39,0x04,0x42};
+    if(std::memcmp(image+0x95A3F3,load,sizeof load) || std::memcmp(image+0x95A433,length,sizeof length))return false;
+    for(auto site:kLabelCalls) {
+        std::int32_t distance=0;
+        std::memcpy(&distance,image+site+1,4);
+        if(image[site]!=0xe8 || image+site+5+distance!=image+kLabelFormatter)return false;
+    }
     bool changed=false;
+    for(auto site:kLabelCalls) {
+        bool routed=false;
+        if(!edf::RedirectCall(image+site,image+kLabelFormatter,reinterpret_cast<void*>(&FormatWeaponLabel),routed))return false;
+    }
     if(!edf::RedirectCall(image+kMenuModelCall,image+kModelLoad,reinterpret_cast<void*>(&MenuModelLoad),changed))return false;
     if(!edf::RedirectCall(image+kWorldMatrixCall,image+kSetWorldMatrix,reinterpret_cast<void*>(&WorldMatrix),changed))return false;
     if(!edf::RedirectCall(image+kPoseHandsCall,image+kPoseHands,reinterpret_cast<void*>(&PoseHands),changed))return false;

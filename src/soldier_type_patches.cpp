@@ -130,7 +130,8 @@ bool InstallScriptType() noexcept {
 
 // ---- the mission result screen (0x8D62B0) ----
 using TextLookupFn=const wchar_t*(__fastcall*)(void*,const wchar_t*);
-const wchar_t* resultNames[2]={L"V",L"S"};
+st::ResultLabel resultLabels[2]={{L"V"},{L"S"}};
+const wchar_t* const resultNames[2]={resultLabels[0].text,resultLabels[1].text};
 alignas(16) constexpr st::ResultColours kResultColours=st::MakeResultColours();
 
 const wchar_t* __fastcall ResultNameLookupHook(void* table,const wchar_t* key) noexcept {
@@ -138,9 +139,8 @@ const wchar_t* __fastcall ResultNameLookupHook(void* table,const wchar_t* key) n
     const wchar_t* const stock=lookup(table,key);
     for(int k=0;k<2;++k) {
         const wchar_t* const nameKey=SoldierClassNameKey(st::kVehicler+k);
-        if(!nameKey)continue;
-        const wchar_t* const text=lookup(table,nameKey);
-        if(text && Readable(text,2) && *text)resultNames[k]=text;
+        const wchar_t* const text=nameKey ? lookup(table,nameKey) : nullptr;
+        resultLabels[k].Set(text,k==0 ? L'V' : L'S',[](const wchar_t* c){return Readable(c,sizeof(*c));});
     }
     return stock;
 }

@@ -335,6 +335,21 @@ void Squad() {
 }  // namespace
 
 int main() {
+    {
+        alignas(16) unsigned char row[0x40]{};
+        row[0x1c]=1;row[0x1a]=3;
+        auto empty=[&](const unsigned char* info)->void* {
+            const wchar_t* text=nullptr;
+            std::memcpy(&text,info+8,sizeof text);
+            return text && !*text && !info[0x1c] && !info[0x1a] ? row : nullptr;
+        };
+        Expect(crew::roompreview::WeaponLabel(nullptr,empty)==row,"absent class slot constructs an empty label");
+        Expect(crew::roompreview::WeaponLabel(row,empty)==row && row[0x1c] && row[0x1a]==3,"empty lookup never uses upgrade text or changes the input");
+        const wchar_t* name=L"Rifle";
+        std::memcpy(row+8,&name,sizeof name);
+        Expect(crew::roompreview::WeaponLabel(row,[&](const unsigned char* info)->void*{return info==row ? row : nullptr;})==row,
+               "valid row and rank go directly to the native formatter");
+    }
     Models();
     Colours();
     Desc();

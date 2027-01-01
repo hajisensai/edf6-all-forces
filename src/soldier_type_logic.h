@@ -88,6 +88,23 @@ constexpr std::size_t kResultNotifyNameSite=0x8D7D5E,kResultNotifyColourSite=0x8
 constexpr std::int32_t kResultNameFallbackDisp=0x150,kResultColourFallbackDisp=0x3D0;
 constexpr std::int32_t kResultNotifyNameFallbackDisp=0x410,kResultNotifyColourFallbackDisp=0x7F0;
 constexpr std::size_t kResultSiteSize=8;
+// Result screen lookups return pointers into the current language table.
+// Keep the two names alive across scene teardown. A missing key on a new
+// screen must not leave the previous table's pointer in a native stub.
+struct ResultLabel {
+    wchar_t text[128]{};
+    template<class Read> void Set(const wchar_t* value,wchar_t letter,Read readable) noexcept {
+        wchar_t copy[128]{};
+        if(value)for(std::size_t i=0;i<128 && readable(value+i);++i) {
+            copy[i]=value[i];
+            if(!copy[i]) {
+                if(i){std::memcpy(text,copy,(i+1)*sizeof(wchar_t));return;}
+                break;
+            }
+        }
+        text[0]=letter;text[1]=0;
+    }
+};
 struct ResultColours { float rgba[2][4]; };
 constexpr ResultColours MakeResultColours() noexcept {
     ResultColours c{};
