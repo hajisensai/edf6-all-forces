@@ -90,7 +90,8 @@ for rva_text, name in uses:
     rva = int(rva_text, 16) if rva_text.startswith('0x') else ac[rva_text]
     want = arrays[name]
     check(img[rva:rva + len(want)] == want, f'{name} at {rva:#x}: {img[rva:rva + len(want)].hex(" ")} != {want.hex(" ")}')
-for slot, vtable, cls in (('kHqDrawSlot', 0x1804DD8, 'HUiHQMain'), ('kRoomDrawSlot', 0x180AC40, 'HUiRoom')):
+for slot, vtable, cls in (('kHqDrawSlot', 0x1804DD8, 'HUiHQMain'), ('kRoomDrawSlot', 0x180AC40, 'HUiRoom'),
+                          ('kStatusDrawSlot', 0x1801168, 'HUiHQCurrentStatus')):
     check(ac[slot] == vtable + 2 * 8, f'{slot} {ac[slot]:#x} is slot 2 of the vtable {vtable:#x}')
     check(rtti_name(vtable) == f'.?AV{cls}@ui@@', f'{vtable:#x} is ui::{cls}\'s vtable (RTTI {rtti_name(vtable)})')
     check(qword(ac[slot]) - base == ac['kStockDraw'], f'{slot} holds {qword(ac[slot]) - base:#x}, not HUiBase::Draw')
@@ -101,6 +102,13 @@ check(ac['kStockDraw'] == 0x7FA970 and img[0x7FA970:0x7FA975] == bytes.fromhex('
 check(ac['kShown'] == 0x15C and ac['kShownDrawn'] == 0x15D and
       arrays['kDrawnSig'][3:5] == bytes([0x5C, 0x01]) and arrays['kDrawnSig'][12:14] == bytes([0x5D, 0x01]),
       'kDrawnSig copies [rcx+0x15C] to [rcx+0x15D], the two offsets armory.cpp names')
+# The stock soldier panel is a window of its own: HUiHQ3DModel's ctor makes it from its own layout (the only user of the name).
+name_at = img.find('lyt_HUiHQCurrentStatus.sgo'.encode('utf-16-le'))
+while name_at > 0 and img[name_at - 2:name_at] != bytes(2):
+    name_at -= 2
+check(img[0x87861E:0x878620] in (bytes.fromhex('488d'), bytes.fromhex('4c8d')) and
+      0x87861E + 7 + struct.unpack_from('<i', img, 0x878621)[0] == name_at,
+      'HUiHQ3DModel (0x8782C0) makes the soldier panel from lyt_HUiHQCurrentStatus.sgo')
 # The same vtables room_ui.cpp hooks OnUpdate / the destructor in (slot 1).
 rc = constants(source('room_ui.cpp'))
 check(rc['kHqSlot'] == ac['kHqDrawSlot'] - 8 and rc['kRoomSlot'] == ac['kRoomDrawSlot'] - 8,

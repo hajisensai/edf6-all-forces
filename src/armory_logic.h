@@ -446,6 +446,14 @@ inline bool HandoffFrame(HandoffState& h,bool hasInput,bool selectDrawn) noexcep
     return h.phase!=Handoff::none;
 }
 
+// Whether the HQ's / the room's stock picture is on the screen, as that screen's draw finds it: what the stock soldier
+// panel (HUiHQCurrentStatus, a window of its own drawn before the screen) may be drawn with. `home`: 整备 is the screen's
+// picture: only a stock sub-screen over it (the screen hidden after it had been shown: 战历, the settings) is stock; a
+// screen not shown yet or a replaced one on its way out is not. Else: whatever 整备 did not paint.
+inline bool StockPicture(bool home,bool shown,bool wasShown,bool painted) noexcept {
+    return home ? !shown && wasShown : !painted;
+}
+
 // 整备 asked by the world map (B / Esc, armory.h AskOpen) opens on the screen under the select at once, while the
 // select is still closing the stock way over it: it waits. Waiting it is drawn (over the select by the select's own draw,
 // worldmap.cpp; on its screen once the select is gone) but reads nothing and takes nothing, and the screen having no

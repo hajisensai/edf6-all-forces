@@ -89,6 +89,7 @@ using hudtext::Tx;
 
 // --- The draw contract (docs/re/armory-re.md §1) ---
 constexpr unsigned kHqDrawSlot=0x1804DE8,kRoomDrawSlot=0x180AC50,kLobbyDrawSlot=0x1809B98,kStockDraw=0x7FA970;
+constexpr unsigned kStatusDrawSlot=0x1801178;   // HUiHQCurrentStatus (vtable 0x1801168): the stock soldier panel
 constexpr std::size_t kDrawDevice=0x8,kDrawViewport=0x398;
 const unsigned char kDrawSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x55,0x57,0x41,0x56,0x48,0x8D};
 const unsigned char kViewportSig[]={0x0F,0x11,0x81,0x98,0x03,0x00,0x00};   // 0x113E90B: movups [rcx+398h],xmm0
@@ -1028,17 +1029,37 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
 // does this frame: closed for the mission select, waiting under a dialog, the GPU's first frame, a replaced object on
 // its way out. (2026-12-22, the user: 「这个页面还是会出现。」 every such frame used to fall back to the stock menu.)
 // A screen hidden by its own sub-screen (kShown 0: 战历, the settings) draws nothing, as stock.
+// What the stock soldier panel reads: it is a window of its own (one per local player, made by HUiHQ3DModel 0x8782C0, drawn
+// before the HQ / the room), so it showed through 整备's translucent ground (2027-01-01).
+std::atomic<bool> stockPicture{false};
+std::atomic<unsigned char*> wasShown{nullptr};   // the home screen drawn visible last (ScreenGone drops it)
 std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx,const std::atomic<bool>* homeScreen) noexcept {
     if(!ctx || !self)return next(self,ctx);
     const bool home=homeScreen && homeScreen->load() && !gpuBroken.load();
     const bool ours=drawOn.load()==self && gone.load()!=self && !gpuBroken.load() && !(holding.load() && mapShown.load());
-    if(!home && !ours)return next(self,ctx);
+    if(!home && !ours) {
+        if(homeScreen)stockPicture.store(true);
+        return next(self,ctx);
+    }
     self[kShownDrawn]=self[kShown];
+    if(home && self[kShown]) {
+        wasShown.store(self);
+        uichrome::CoverStockFrame();   // also on a frame 整备 does not paint (the GPU's first, the select on its way)
+    }
     const bool painted=ours && (!home || self[kShown]) && Paint(ctx);
+    // a replaced object on its way out (not the one 整备 is on) says nothing
+    if(homeScreen && (ours || self[kShown]))stockPicture.store(ar::StockPicture(home,self[kShown]!=0,wasShown.load()==self,painted));
     return painted || home ? 0 : next(self,ctx);   // HUiBase::Draw returns nothing (its rax is left over from its last call, unread)
 }
 std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx,&homeOn[0]); }
 std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx,&homeOn[1]); }
+// The stock soldier panel: drawn with the stock picture only (the plugin off, or 整备 not drawable: all stock again).
+DrawFn nextStatusDraw=nullptr;
+std::uint64_t __fastcall StatusDrawHook(unsigned char* self,unsigned char* ctx) {
+    if(!self || !Cfg().enabled || gpuBroken.load() || stockPicture.load())return nextStatusDraw(self,ctx);
+    self[kShownDrawn]=self[kShown];
+    return 0;
+}
 std::uint64_t __fastcall LobbyDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextLobbyDraw,self,ctx,nullptr); }
 
 bool Chain(unsigned slotRva,void* hook,DrawFn& next,const char* what) noexcept {
@@ -1062,9 +1083,11 @@ bool Install() noexcept {
     const bool hq=Chain(kHqDrawSlot,reinterpret_cast<void*>(&HqDrawHook),nextHqDraw,"HQ");
     const bool room=Chain(kRoomDrawSlot,reinterpret_cast<void*>(&RoomDrawHook),nextRoomDraw,"room");
     const bool lobby=Chain(kLobbyDrawSlot,reinterpret_cast<void*>(&LobbyDrawHook),nextLobbyDraw,"lobby");
-    installed=hq && room && lobby;
+    const bool status=Chain(kStatusDrawSlot,reinterpret_cast<void*>(&StatusDrawHook),nextStatusDraw,"soldier panel");
+    installed=hq && room && lobby && status;
     armorylook::Install();   // its own signatures: refused, the look page says it cannot read (the others stay)
-    Log("HOOK armory Draw chained: HQ=%d room=%d lobby=%d (vtables 0x1804DD8 / 0x180AC40 / 0x1809B88 slot 2)",hq,room,lobby);
+    Log("HOOK armory Draw chained: HQ=%d room=%d lobby=%d soldier panel=%d (vtables 0x1804DD8 / 0x180AC40 / 0x1809B88 / 0x1801168 slot 2)",
+        hq,room,lobby,status);
     return installed;
 }
 bool Installed() noexcept { return installed && !gpuBroken.load(); }
@@ -1503,6 +1526,8 @@ void Forget() noexcept {
 void ScreenGone(unsigned char* self) noexcept {
     gone.store(self);
     unsigned char* expected=self;
+    if(wasShown.compare_exchange_strong(expected,nullptr))stockPicture.store(false);   // the next screen starts with none
+    expected=self;
     if(drawOn.compare_exchange_strong(expected,nullptr)) {
         overSelect.store(false);
         // open on it: the window procedure stops taking the wheel / WM_CHAR now, not at the next HQ / room frame (none
