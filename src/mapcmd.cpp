@@ -45,6 +45,7 @@
 #include "payload.h"
 #include "damagestats.h"
 #include "mapcmd.h"
+#include "campaign_field.h"
 #include "formation.h"
 #include "map_buttons.h"
 #include "hudtext.h"
@@ -392,6 +393,7 @@ NpcCommandResult GiveUnit(const Entry& e,const Command& order,const ObjRef& requ
     // HOLD FIRE is the table's (every module asks UnitHoldsFire before a shot); a squad's and a tank's go through npcai.cpp
     // (the network's executor too), the aircraft's and the crawlers' are set here.
     if(c.order==Order::holdFire && e.owner!=Owner::squad && e.owner!=Owner::tank){SetUnitHoldFire(e.u.v,c.param!=0);return done(true);}
+    if(order.order==Order::withdraw && campaign::CanRally(e.u.v))return done(campaign::Rally(e.u.v,requester.obj));
     // WITHDRAW to an aircraft a call brought: off the field as transport.cpp's (StartLeave / JetWithdrawNow; Retire deletes it).
     if(c.order==Order::withdraw && (e.owner==Owner::heli || e.owner==Owner::jet))return done(SupportWithdrawVehicle(e.u.v));
     switch(e.owner) {
@@ -514,6 +516,7 @@ const wchar_t* OrderText(Order o) noexcept {
 // carries smoke of its own), HOLD FIRE every unit.
 bool Takes(const Entry& e,Order o) noexcept {
     if(e.u.locked)return false;
+    if(o==Order::withdraw && campaign::CanRally(e.u.v))return true;
     if(o==Order::formation)return e.owner==Owner::squad && !e.u.joinOnly && !e.u.riding;   // a squad on foot's (the card)
     if(mapcmd::Retired(o))return false;   // FAST MOVE, SMOKE: no unit takes them (mapcmd_logic.h)
     if(e.owner==Owner::squad && e.u.joinOnly)return (o==Order::recruit || o==Order::follow) && e.u.recruitable;   // the script keeps the rest

@@ -48,7 +48,7 @@ void LoadSlot(const wchar_t* main) noexcept {
     std::lock_guard guard(gate);Reset();
     if(!Sidecar(main,path)){Log("CAMPAIGN no slot path; locked");return;}
     if(GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND){
-        ready=Write(local);return;
+        ready=true;return;   // read-only visits do not create a sidecar
     }
     std::string raw;
     ready=ReadFileBytes(path,&raw) && raw.size()<4096 && Decode(raw,local);

@@ -35,7 +35,7 @@ constexpr std::uint64_t kRescueCooldownMs=30000;   // the default; the host's in
 // registered submarine / gun / blast / doll carrier. This is a separate narrow
 // admission contract, never permission to submit an arbitrary prepared plan.
 constexpr std::uint32_t kPreparedDroneCatalog=16;
-enum class PreparedKind : std::uint8_t { missionCrew,dynamicDrone,troops };
+enum class PreparedKind : std::uint8_t { missionCrew,dynamicDrone,troops,campaign };
 bool ValidPreparedDronePlan(const Plan&) noexcept;
 // A host-prepared foot squad (an X-Morph APC's troops, apc_troops.cpp): independent soldiers only, of an ordinary call
 // catalog, no requester or a canonical one. It goes through the map's channel like a request (queued while another is in
@@ -158,7 +158,7 @@ private:
     enum class Phase { empty,planning,assembling,prepared,spawning,active,cancelled,queued };
     struct Transaction {
         Phase phase=Phase::empty;
-        bool external=false;
+        bool external=false,campaign=false;
         bool dynamicDrone=false; // independent prepared-child channel; same parent/slot serialized only while pending
         bool cancelConfirmed=false;
         bool spawned=false;

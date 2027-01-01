@@ -485,8 +485,11 @@ void Session::HostRequest(std::uint32_t peer,const Message& m,std::uint64_t now)
 std::uint64_t Session::SubmitPrepared(const Plan& plan,std::uint64_t now,PreparedKind kind) noexcept {
     if(!host_ || !Ready() || !ValidPlan(plan,false) ||
        nextTransaction_==UINT32_MAX || nextToken_==UINT64_MAX)return 0;
-    if(kind!=PreparedKind::missionCrew && kind!=PreparedKind::dynamicDrone && kind!=PreparedKind::troops)return 0;
-    if(kind==PreparedKind::troops) {
+    if(kind!=PreparedKind::campaign && kind!=PreparedKind::missionCrew && kind!=PreparedKind::dynamicDrone && kind!=PreparedKind::troops)return 0;
+    if(kind==PreparedKind::campaign) {
+        if(MapBusy() || !backend_.hooks.validate || plan.catalogId==kMissionCrewCatalog || HasRequester(plan) || plan.team)return 0;
+        for(unsigned i=0;i<plan.count;++i)if(plan.units[i].resourceId==kExistingVehicle)return 0;
+    } else if(kind==PreparedKind::troops) {
         if(!ValidPreparedTroopPlan(plan) || !backend_.hooks.validate || !backend_.hooks.validate(plan))return 0;
     } else if(kind==PreparedKind::dynamicDrone) {
         if(!ValidPreparedDronePlan(plan) || !backend_.hooks.validate(plan))return 0;
@@ -509,6 +512,7 @@ std::uint64_t Session::SubmitPrepared(const Plan& plan,std::uint64_t now,Prepare
     }
     auto* allocated=AllocateTransaction();if(!allocated)return 0;
     auto& t=*allocated;t.phase=kind==PreparedKind::troops && MapBusy() ? Phase::queued : Phase::planning;t.external=true;t.plan=plan;t.since=now;
+    t.campaign=kind==PreparedKind::campaign;
     t.dynamicDrone=kind==PreparedKind::dynamicDrone;
     return t.token;
 }
@@ -549,7 +553,7 @@ void Session::Advance(std::uint32_t id,std::uint64_t now) noexcept {
         t.identified=true;
         // What it needs loaded here first (Hooks::prepare, the very question each peer's PREPARE asks, on the plan with its
         // ids as theirs): the host makes it too, at COMMIT. Its BEGIN waits; the transaction's own deadline still runs.
-        if(!t.external && backend_.hooks.prepare) {
+        if((!t.external || t.campaign) && backend_.hooks.prepare) {
             const PlanResult loaded=backend_.hooks.prepare(t.plan);
             if(loaded==PlanResult::pending)return;
             if(loaded==PlanResult::refused){Cancel(id,true,RequestStatus::refused);return;}

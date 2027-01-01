@@ -55,6 +55,7 @@
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include "edf/layout.h"
+#include "../../src/game_message.h"
 #include "airdrop_probe.h"
 #include "building_probe.h"
 #include "wdenergy_probe.h"
@@ -90,7 +91,7 @@ using CoRoutineFn=void*(__fastcall*)(void*,const std::wstring*);
 CoRoutineFn realCoRoutine=nullptr;
 volatile LONG missionRow=-1,missionDifficulty=1;
 volatile LONG offlineMeasurement=0;
-volatile LONG campaignProbe=0;
+volatile LONG campaignProbe=0,campaignAir=0,campaignLoss=0,campaignBay=0;
 volatile LONG stayInHq=0;   // "mission ... hq": the pack's mode and row made current, then the HQ menu itself (its pictures)
 volatile LONG rangeContent=-1;   // "mission range": the test range's content id read from the ini (-1: not asked)
 
@@ -990,7 +991,7 @@ void __fastcall WorldStep(void* app) {
             const int mode=*reinterpret_cast<int*>(gs+kCurrentMode);
             if(mode>=0 && ModeContent(gs,mode)==68 && ModeField(gs,mode,kItemOnline)==0){
                 if(!since)since=GetTickCount64();
-                if(GetTickCount64()-since>=5000){
+                if(GetTickCount64()-since>=(campaignBay?34000ull:14000ull)){
                     InterlockedExchange(&campaignProbe,3);
                     Log("CAMPAIGN leaving offline range via MissionMgr::End(ABORT)");
                     reinterpret_cast<MissionEndFn>(image+kMissionEnd)(mgr,kMissionAbort);
@@ -1405,8 +1406,12 @@ void RunCommand(const char* text) noexcept {
             if(benchviewRequest)Log("PROBE benchview refused: the last one is still waiting");
             else if(QueueProbeArgs(text,"benchview",benchviewArgs,sizeof(benchviewArgs)))InterlockedExchange(&benchviewRequest,1);
         }
-        else if(named && !std::strcmp(what,"campaign") && stayInHq && HookWorldStep("CAMPAIGN"))
+        else if(named && (!std::strcmp(what,"campaign") || !std::strcmp(what,"campaignair") || !std::strcmp(what,"campaignloss") || !std::strcmp(what,"campaignbay")) && stayInHq && HookWorldStep("CAMPAIGN")){
+            InterlockedExchange(&campaignLoss,!std::strcmp(what,"campaignloss"));
+            InterlockedExchange(&campaignBay,!std::strcmp(what,"campaignbay"));
+            InterlockedExchange(&campaignAir,campaignBay || !std::strcmp(what,"campaignair"));
             InterlockedExchange(&campaignProbe,1);
+        }
         else if(named && !std::strcmp(what,"campaignreload") && stayInHq)InterlockedExchange(&campaignProbe,2);
         else if(named && !std::strcmp(what,"feedback")) {
             char args[480]{};
@@ -1555,6 +1560,29 @@ extern "C" __declspec(dllexport) bool __cdecl EDF6Autopilot_OfflineRunV1() noexc
            InterlockedCompareExchange(&missionRow,0,0)>=0 && !InterlockedCompareExchange(&stayInHq,0,0);
 }
 
+// Only the six freshly bound infantry NPCs in the isolated, offline QA mission.
+// Use the native damage message, never write a death flag or edit the report.
+extern "C" __declspec(dllexport) void __cdecl EDF6Autopilot_CampaignDamageV1(unsigned char* npc,int slot) noexcept {
+    if(!campaignLoss || campaignProbe!=4 || !npc || slot<0 || slot>=6)return;
+    auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
+    if(!gs)return;
+    const auto mode=*reinterpret_cast<int*>(gs+kCurrentMode);
+    if(mode<0 || ModeContent(gs,mode)!=68 || ModeField(gs,mode,kItemOnline)!=0)return;
+    constexpr unsigned char sig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
+    if(!edf::Matches(image,0x1DA480,sig,sizeof(sig)) || *reinterpret_cast<void**>(npc+edf::kHumanPad))return;
+    alignas(16) unsigned char gdi[0x90]{};
+    alignas(16) float hit[16]{};
+    std::memcpy(hit,npc+edf::kPosition,12);
+    hit[3]=hit[5]=1.f;
+    std::memcpy(gdi+0x30,hit,16);
+    *reinterpret_cast<int*>(gdi+0x24)=-1;
+    *reinterpret_cast<float*>(gdi+0x50)=10000000.f;
+    gdi[0x60]=0x40;
+    *reinterpret_cast<float**>(gdi+0x78)=hit;
+    reinterpret_cast<bool(*)(void*,std::uint32_t,void*)>(image+0x1DA480)(npc,crew::kMsgDamage,gdi);
+    Log("CAMPAIGN NPC damage slot=%d dead=%d",slot,int(npc[edf::kDead]));
+}
+
 // Offline HQ only. One press and release at design coordinates, always through the real focus and hit testing.
 extern "C" __declspec(dllexport) int __cdecl EDF6Autopilot_CampaignV1(bool map,float* x,float* y) noexcept {
     if(!x || !y){
@@ -1571,15 +1599,20 @@ extern "C" __declspec(dllexport) int __cdecl EDF6Autopilot_CampaignV1(bool map,f
     static bool pressed=false;
     static ULONGLONG next=0;
     const auto now=GetTickCount64();
-    if(!next){next=now+1800;return 1;}
+    if(!next){next=now+1800;return campaignBay?-3:campaignAir?-2:1;}
     if(now<next)return 2;
     const auto count=sizeof(base)/sizeof(base[0]);
     if(step>=count+sizeof(pins)/sizeof(pins[0]))return 2;
     if(map!=(step>=count))return 2;
     const auto& point=map?pins[step-count]:base[step];
     *x=float(point[0]);*y=float(point[1]);
+    if(campaignBay && step==22)*y=330;
+    if(campaignAir && step>=23 && step<=25){
+        *x=step==24?1490.f:1710.f;
+        *y=step==23?520.f:590.f;
+    }
     pressed=!pressed;
-    if(!pressed){Log("CAMPAIGN input %u %d,%d",step,point[0],point[1]);++step;next=now+(step==29?3500:480);}
+    if(!pressed){Log("CAMPAIGN input %u %d,%d",step,int(*x),int(*y));++step;next=now+(step==29?3500:480);}
     return pressed?3:4;
 }
 

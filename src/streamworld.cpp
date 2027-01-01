@@ -23,6 +23,7 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
+#include "campaign_field.h"
 #include "frame_pacing.h"
 #include "frame_seam.h"
 #include "render_landing.h"
@@ -4415,7 +4416,28 @@ bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bo
 bool __fastcall SpawnMember(void* maker,float* out,const float* at,float from,bool ceiling) { return SpawnPlace(maker,out,at,from,ceiling,true); }
 
 // `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
-bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
+// AngelScript ObjectGroup CreateEnemyGroup(string,float,string,int,float,bool).
+// The native method receives the result storage after self. Only the audited
+// Odaiba drone groups change. Every peer executes the same mission script.
+using GroupFn=void*(__fastcall*)(void*,void*,const void*,float,const void*,int,float,bool);
+GroupFn stockGroup=nullptr;
+constexpr unsigned groupRva=0x1AD460;
+constexpr unsigned char groupHead[]={0x40,0x55,0x53,0x56,0x57,0x48,0x8D,0xAC,0x24,0x78,0xFF,0xFF,0xFF,0x48,0x81,0xEC,0x88,0x01,0,0};
+void* __fastcall CampaignGroup(void* self,void* out,const void* site,float radius,const void* resource,int count,float level,bool attack){
+    const auto orders=campaign::CurrentOrders();
+    if(orders.token && orders.dronePercent==50 && count>0 && Readable(resource,edf::wstr::kBytes)){
+        auto* s=static_cast<const unsigned char*>(resource);
+        constexpr wchar_t drone[]=L"app:/object/e507_goldufo.sgo";
+        const auto* path=edf::wstr::Data(s);
+        if(edf::wstr::Size(s)==std::size(drone)-1 && Readable(path,sizeof(drone)) && !_wcsicmp(path,drone)){
+            Log("CAMPAIGN Odaiba drone group %d -> %d",count,campaign::ReducedWave(count));
+            count=campaign::ReducedWave(count);
+        }
+    }
+    return stockGroup(self,out,site,radius,resource,count,level,attack);
+}
+template<class Fn>
+bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,Fn* stock) noexcept {
     if(!Matches(rva,sig,size))return false;
     unsigned char code[kStolen+14];
     std::memcpy(code,sig,kStolen);
@@ -4425,7 +4447,7 @@ bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,
     void* const run=edf::AllocateNearCode(image+rva,code,sizeof code);
     void* const thunk=run ? edf::AllocateNearThunk(image+rva,hook) : nullptr;
     if(!thunk)return false;
-    *stock=reinterpret_cast<AsMapFn>(run);
+    *stock=reinterpret_cast<Fn>(run);
     return edf::RedirectToThunk(image+rva,sig,kStolen,thunk,edf::Branch::kJump);
 }
 }  // namespace
@@ -5187,6 +5209,9 @@ bool InstallStreamWorld() noexcept {
             Log("HOOK stream world NOT installed: the physics step call at %#x could not be redirected%s",kStepCalls[i],changed ? " (half patched)" : "");
             return false;
         }
+    }
+    if(!HookHead(groupRva,groupHead,sizeof groupHead,reinterpret_cast<void*>(&CampaignGroup),&stockGroup)){
+        Log("CAMPAIGN CreateEnemyGroup profile mismatch");return false;
     }
     if(!HookHead(kAsPreloadMap,kAsPreloadMapSig,sizeof kAsPreloadMapSig,reinterpret_cast<void*>(&PreloadMapHook),&stockPreloadMap) ||
        !HookHead(kAsMap,kAsMapSig,sizeof kAsMapSig,reinterpret_cast<void*>(&MapHook),&stockMap)) {

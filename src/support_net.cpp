@@ -1,4 +1,5 @@
 #define _CRT_RAND_S
+#include "campaign_field.h"
 #include "puid_text.h"
 #include "support_protocol.h"
 #include "coop_extension_api.h"
@@ -662,7 +663,7 @@ void RunSupportNetTick() noexcept {
         }
         if(taken<most)break;   // drained: every queued message fits the buffer, so a short batch is the whole queue
     }
-    session.SetRescueCooldown(static_cast<std::uint64_t>(Cfg().seaRescueCooldownSec)*1000);   // the host's own setting decides
+    session.SetRescueCooldown(campaign::AirCooldown(static_cast<std::uint64_t>(Cfg().seaRescueCooldownSec)*1000));   // the host's own setting decides
     session.Tick(now);
     RangeEnemyNetworkTick();
     CommandContext(now);
@@ -866,6 +867,11 @@ std::uint32_t GetMissionAdmissionState(std::uint32_t version,std::uint32_t size,
     else out->phase=0;
     if(out->phase!=3) {out->participantCount=0;std::memset(out->participants,0,sizeof(out->participants));}
     return 1;
+}
+std::uint64_t SubmitCampaignPlan(const SupportPlan& plan) noexcept {
+    SupportNetTick();
+    if(!running || !OnlineHostOnly())return 0;
+    return session.SubmitPrepared(plan,GetTickCount64(),support_net::PreparedKind::campaign);
 }
 std::uint64_t SubmitPreparedSupportPlan(const SupportPlan& plan) noexcept {
     SupportNetTick();

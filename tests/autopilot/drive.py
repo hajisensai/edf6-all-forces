@@ -1374,11 +1374,12 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                 place_file(game, dest, f.read())
         if ini:
             place_file(game, 'Plugins/EDF6VehicleCrew.ini', ini_with(game, ini))
-        campaign_check = 'probe campaign' in extra and hq
+        campaign_check = any(x in extra for x in ('probe campaign', 'probe campaignair', 'probe campaignloss', 'probe campaignbay')) and hq
         campaign_reload = 'probe campaignreload' in extra and hq
         if campaign_check or campaign_reload:
             before_campaign = len(crew_rows(game))
-        command(game, '\n'.join([f'mission {mission} {difficulty}' + (' hq' if hq else ''), *extra,
+        commands = [cmd for cmd in extra if cmd != 'probe campaignlosscheck']
+        command(game, '\n'.join([f'mission {mission} {difficulty}' + (' hq' if hq else ''), *commands,
                                  *([cycle_command(*cycle)] if cycle else [])]))
         try:
             started = launch(game)
@@ -1466,6 +1467,19 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                 print(line)
             expected = ('CAMPAIGN restart PASS',) if campaign_reload else (
                 'probe PASS', 'map mission=2 ', 'map mission=4 ', 'map mission=6 ', 'CAMPAIGN battle 6 ', 'CAMPAIGN settled 6 win=0')
+            if 'probe campaignbay' in extra:
+                expected = ('probe PASS', 'map mission=2 ', 'CAMPAIGN battle 2 ', 'CAMPAIGN Odaiba drone group ',
+                            'CAMPAIGN settled 2 win=0')
+            if campaign_reload and 'probe campaignlosscheck' in extra:
+                expected += ('CAMPAIGN wipeout persisted SOS=2',)
+            if 'probe campaignloss' in extra:
+                expected += ('field final unit=0 alive=0 ',)
+            if campaign_check:
+                ids = range(3, 6) if any(c in extra for c in ('probe campaignair', 'probe campaignbay')) else range(3)
+                expected += tuple(f'field bound unit={unit} slot={slot} ' for unit in ids
+                                  for slot in range((6, 4, 5, 4, 4, 5)[unit]))
+                expected += tuple(f'crew seated unit={unit} slot={slot}' for unit in ids
+                                  for slot in range((0, 4, 4, 4, 4, 5)[unit]))
             if not all(any(marker in line for line in events) for marker in expected):
                 print('CAMPAIGN missing HQ, save, map or battle evidence')
                 return 1
@@ -1910,9 +1924,10 @@ def command_main(argv: list[str]) -> int:
             require_this_build(game, options['place'], installed)
             rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
                      int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
-            if rc == 0 and options.get('hq') and 'probe campaign' in options['extra']:
+            if rc == 0 and options.get('hq') and any(x in options['extra'] for x in ('probe campaign', 'probe campaignair', 'probe campaignloss', 'probe campaignbay')):
                 rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty, 9, None,
-                         extra=('probe campaignreload',), place=options['place'], hq=True, calls=0)
+                         extra=('probe campaignreload', 'probe campaignlosscheck') if 'probe campaignloss' in options['extra']
+                         else ('probe campaignreload',), place=options['place'], hq=True, calls=0)
         if tour:
             print(f'tour: {result["entered"]} of {tour["count"]} loads ran' +
                   (f'; stopped: {result["error"]}' if result['error'] else ''))

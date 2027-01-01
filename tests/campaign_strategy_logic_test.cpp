@@ -1,10 +1,23 @@
 #include "campaign_strategy_codec.h"
+#include "campaign_field.h"
 #include "campaign_strategy_net.h"
 #include <cstdio>
 #include <cstdlib>
 using namespace crew::campaign;
 #define CHECK(x) do {if(!(x)){std::fprintf(stderr,"failed line %d: %s\n",__LINE__,#x);std::exit(1);}}while(false)
 int main(){
+    CHECK(ReducedWave(0)==0 && ReducedWave(1)==1 && ReducedWave(9)==5 && ReducedWave(16)==8);
+    CampaignState field;
+    for(int u=0;u<6;++u)for(int j=0;j<6;++j){
+        CHECK((FieldRows[u][j]!=nullptr)==(j<Slots[u]));
+        if(j<Slots[u])CHECK(EffectsOf(field,u,j).damage==1 && EffectsOf(field,u,j).armor==1);
+    }
+    for(auto& l:field.levels)l=3;
+    CHECK(Buff(field,Armor) && Buff(field,Air));
+    CHECK(EffectsOf(field,2,0).armor>1 && EffectsOf(field,2,4).armor==1);
+    CHECK(EffectsOf(field,5,0).damage>1 && EffectsOf(field,0,0).damage==1);
+    CHECK(Buff(field,Armor) && Buff(field,Air) && Buff(field,Med) && Buff(field,Lab));
+    CHECK(EffectsOf(field,0,0).damage>1 && EffectsOf(field,0,0).armor>1);
     CampaignState s;
     CHECK(Valid(s) && !Upgrade(s,Lab));
     auto poor=s;

@@ -1,5 +1,6 @@
 // Support requests select and verify an entry before any object exists. The host sends the resulting
 // matrices to peers. Real soldiers board stationary hulls, then the existing vehicle controllers enter.
+#include "campaign_field.h"
 #include "arrival_frame.h"
 #include "flight_plan.h"
 #include "support_arrival.h"
@@ -1113,6 +1114,7 @@ struct RequesterLoadout {
 // The room's origin moved: the request being planned (its point is also its key), the offline plan and the deployments'
 // own copies of theirs move with it (the session's copies: support_net::Session::MoveOrigin); their routes are planned again.
 OriginShiftHook dispatchShift([](const float* off) noexcept {
+    campaign::ShiftField(off);
     if(planning.active) {
         AddOffset(planning.target,off);
         if(planning.entriesMade)for(int i=0;i<planning.entries.count;++i) {
@@ -1462,6 +1464,7 @@ void Retire(Deployment& deployed) noexcept {
         auto& retired=deployed.retiredFrame[i];
         if(!retired) {
             if(!SupportAircraftLeft(deployed.objects[i]))continue;
+            campaign::LeftField(hull);
             // Only the ones still aboard: a transport's soldiers got off and fight on (transport.cpp); a delivered one
             // still seated is put off, never deleted (ClearSeated).
             ClearSeated(deployed,i,hull);
@@ -2512,6 +2515,38 @@ void SupportActorFrame(const void* actor) noexcept {
     actorFrame=f;
     PlayAreaTick();
     SupportDispatchTick();
+}
+const void* campaign::AirActivated(std::uint64_t tx) noexcept {
+    for(auto& d:deployments)if(d.used && d.id==tx && !d.remote && d.plan.count &&
+        (!d.networked || SupportTransactionActive(tx)) && objref::Alive(d.objects[0]))return d.objects[0].obj;
+    return nullptr;
+}
+campaign::Launch campaign::Flight(const char* key,const float* at) noexcept {
+    if(offlinePending)return {nullptr,0,true};
+    const wchar_t* call=!std::strcmp(key,"FIGHTER")?L"FIGHTER":!std::strcmp(key,"MULTIROLE")?L"MULTIROLE":L"HELI";
+    for(int i=0;i<AirCount();++i){
+        const auto* name=SupportCallKey(i);
+        if(!name || std::wcscmp(name,call))continue;
+        SupportPlan p{};
+        auto result=Plan(unsigned(i),at,0,&p);
+        if(result!=support_net::PlanResult::ready)return {nullptr,0,result==support_net::PlanResult::pending};
+        SupportAircraft spec{};
+        if(!AircraftSpecOf(unsigned(i),&spec))return {};
+        const unsigned group=1+AirCrew(unsigned(i),spec);
+        if(p.count<group)return {};
+        p.count=group;
+        GiveLocalArms(&p);
+        result=NpcArmsLoaded(p);
+        if(result!=support_net::PlanResult::ready)return {nullptr,0,result==support_net::PlanResult::pending};
+        if(InSession()){
+            const auto tx=SubmitCampaignPlan(p);
+            return {nullptr,tx,!tx};
+        }
+        const auto id=nextOffline++;
+        if(!SpawnDeployment(id,p,false,false))return {};
+        return {AirActivated(id)};
+    }
+    return {};
 }
 void SupportDispatchTick() noexcept {
     if(dispatchFrame==GameFrame())return;

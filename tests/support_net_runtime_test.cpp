@@ -67,6 +67,7 @@ FARPROC WINAPI Proc(HMODULE,LPCSTR);
 // support dispatch's ResetSupportNet, then the plugin net module's plugin_net::Reset (every Channel.reset).
 void MissionReset() noexcept { crew::ResetSupportNet();crew::plugin_net::Reset(); }
 namespace crew {
+namespace campaign { Orders CurrentOrders() noexcept { return {}; } }
 Config config;
 const Config& Cfg() noexcept { config.enabled=true;return config; }
 bool InSession() noexcept { return fixture::online; }

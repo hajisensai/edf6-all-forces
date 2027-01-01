@@ -5,6 +5,8 @@
 //
 // Nothing of it runs while it is off: PreloadDebugSpawn returns before touching the preload manager, DebugSpawnFrame
 // before reading a key, DebugSpawnReadout has nothing to show. It patches nothing at all, on or off.
+#include "mission_crew.h"
+#include "campaign_field.h"
 #include "edf/input_source.h"
 #include "objref.h"
 #include "origin_shift.h"
@@ -855,6 +857,45 @@ bool PreloadsRow(const Entry& e,bool range) noexcept {
     return e.preload || Cfg().rangePlaceAll;
 }
 
+campaign::Launch campaign::Ground(const char* key,const float* pos,const float* dir) noexcept {
+    int row=-1;
+    for(int i=0;i<kEntryCount;++i)if(!std::strcmp(kEntries[i].id,key)){row=i;break;}
+    if(row<0 || broken[row] || missing[row])return {};
+    const auto& entry=kEntries[row];
+    if(entry.how!=How::soldier && entry.how!=How::vehicle)return {};
+    float at[3]={pos[0],pos[1],pos[2]};
+    if(!GroundUnder(at))return {};
+    at[1]+=entry.lift;
+    alignas(16) float matrix[16];
+    FacingMatrix(dir,at,matrix);
+    if(InSession()){
+        SupportPlan plan;
+        if(!RangePlaceOn() || !BuildNetworkPlan(row,matrix,&plan))return {};
+        const auto tx=SubmitCampaignPlan(plan);
+        return {nullptr,tx,!tx};
+    }
+    if(entry.how==How::soldier){
+        ObjRef ref{};
+        if(!ApplySupportSoldierResource(matrix,SupportSoldierResource(static_cast<SupportWeapon>(entry.arg),false),nullptr,true,&ref))return {};
+        if(!HoldSupportSoldier(ref,false)){DeleteSupportSoldier(ref);return {};}
+        return {ref.obj};
+    }
+    if(!profile || !preloaded[row])return {};
+    const char* why="";
+    auto* v=SpawnVehicle(row,matrix,&why);
+    if(!v){Log("CAMPAIGN vehicle %s failed: %s",key,why);return {};}
+    if(!RequestCampaignCrew(v)){reinterpret_cast<DeleteFn>(image+kDelete)(v);return {};}
+    return {v};
+}
+const void* campaign::Activated(std::uint64_t tx,bool air) noexcept {
+    if(air)return AirActivated(tx);
+    for(auto& e:networkEnemies)if(e.token==tx && e.activated && NetworkEnemyLive(e)){
+        if(e.how==How::vehicle && !RequestCampaignCrew(static_cast<unsigned char*>(const_cast<void*>(e.ref.obj))))return nullptr;
+        return e.ref.obj;
+    }
+    return nullptr;
+}
+
 void PreloadDebugSpawn() noexcept {
     for(auto& p:preloaded)p=false;
     for(auto& m:missing)m=false;
@@ -876,6 +917,17 @@ void PreloadDebugSpawn() noexcept {
     // A PvP match this machine started from (room_pvp.h): every member's unit is made on every machine, so each preloads
     // them all (the transaction refuses a peer that has not: PrepareRangeEnemy).
     bool pvpRows[kEntryCount]{};int pvpUnits=0;
+    const auto snapshot=campaign::Read();
+    const auto& state=snapshot.state;
+    const auto* mission=worldmapui::CurrentKey();
+    if(snapshot.available && mission && state.selected && !std::wcscmp(mission,campaign::Keys[state.selected])){
+        for(auto id:state.deployUnits)if(id<5)
+            for(int j=0;j<campaign::Slots[id];++j)if(campaign::Vehicle(id,j))
+                for(int i=0;i<kEntryCount;++i)if(!std::strcmp(kEntries[i].id,campaign::FieldRows[id][j])){
+                    if(!pvpRows[i]){pvpRows[i]=true;++pvpUnits;}
+                    break;
+                }
+    }
     {
         pvp_protocol::State lock{};
         if(c.enabled && RoomPvpMatch(&lock,nullptr))

@@ -228,7 +228,8 @@ namespace crew {
 //     computes a different collision surface and cannot share the room.
 // 67: AFCA host worm pose, transit and release. Older guests would see no boss.
 // 68: AF_ROOM v8 carries host campaign progress, SOS, deployment and facility levels.
-constexpr std::int64_t kAllForcesRoomProtocol=68;
+// 69: mission actors, crew creation and the script's Odaiba group sizes must agree on all peers.
+constexpr std::int64_t kAllForcesRoomProtocol=69;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

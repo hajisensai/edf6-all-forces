@@ -32,6 +32,7 @@
 // Per heli the module keeps a Heli, keyed by its ObjRef (a new object at an old address is a new heli),
 // dropped at a new mission (ResetHelis, with the player's track and the rescue) and reused only once its heli
 // has not been flown for kStaleMs: a full table takes on no new heli rather than drop a live one.
+#include "campaign_field.h"
 #include "edf/input_source.h"
 #include "edf/step_objects.h"
 #include "origin_shift.h"
@@ -4330,7 +4331,7 @@ void StartRescue(unsigned char* human,ULONGLONG ms) noexcept {
         call.warned=true;call.retryAt=ms+kRetryMs;
         return;
     }
-    const ULONGLONG cooldown=static_cast<ULONGLONG>(Cfg().seaRescueCooldownSec)*1000;
+    const ULONGLONG cooldown=campaign::AirCooldown(static_cast<ULONGLONG>(Cfg().seaRescueCooldownSec)*1000);
     if(const ULONGLONG wait=rescue::CooldownLeft(rescueMadeAt,ms,cooldown)) {
         if(!cooldownSaid) {
             const int left=static_cast<int>((wait+999)/1000);

@@ -87,6 +87,12 @@ void __fastcall aircraft::FixedWingRide(void* v,bool spawned) noexcept {
 #endif
 
 void ConfigureMissionCrew(MissionCrewFactoryFn f,MissionVehicleIdFn ids,MissionCrewTickFn step) noexcept {factory=f;readId=ids;tick=step;}
+bool RequestCampaignCrew(unsigned char* v) noexcept {
+    if(!installed || !v || !OnlineMaySeatNpc(v))return false;
+    RequestRide(v,true);
+    const auto* entry=Observe(v);
+    return entry && entry->requested;
+}
 void RetryMissionCrew(unsigned char* v) noexcept {if(Entry* e=Observe(v))e->dispatched=false;}
 
 bool InstallMissionCrewHooks(const unsigned* tables,std::size_t count) noexcept {

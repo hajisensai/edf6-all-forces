@@ -24,7 +24,7 @@ int Probe(bool map,float& x,float& y) noexcept {
     const auto test=Driver();
     if(!test)return 0;
     const int action=test(map,&x,&y);
-    if(action==1 || action==-1){
+    if(action==1 || action==-1 || action==-2 || action==-3){
         wchar_t temp[MAX_PATH];
         if(!GetTempPathW(MAX_PATH,temp) ||
            _snwprintf_s(directory,_TRUNCATE,L"%lsEDF6Campaign-roundtrip",temp)<0 ||
@@ -34,9 +34,11 @@ int Probe(bool map,float& x,float& y) noexcept {
             const auto snap=Read();
             const auto& s=snap.state;
             const bool pass=snap.available && s.supplies==210 && s.samples==3 && s.levels[Intel]==2 &&
-                s.units[1].defaultGoal==2 && s.units[1].integrity==100 && s.units[1].sorties==1 &&
-                s.sos[0].turnsLeft==1 && s.selected==Rescue && GetFileAttributesW(mainFile)==INVALID_FILE_ATTRIBUTES;
-            Log("CAMPAIGN restart %s sorties=%u SOS=%u",pass?"PASS":"FAIL",unsigned(s.units[1].sorties),unsigned(s.sos[0].turnsLeft));
+                s.units[1].defaultGoal==2 && s.units[1].integrity==100 && s.units[Contains(s.deployUnits,4)?4:1].sorties==1 &&
+                s.sos[0].turnsLeft==1 && s.selected==(Cleared(s,SideA)?M02:Rescue) && GetFileAttributesW(mainFile)==INVALID_FILE_ATTRIBUTES;
+            Log("CAMPAIGN restart %s sorties=%u SOS=%u",pass?"PASS":"FAIL",unsigned(s.units[Contains(s.deployUnits,4)?4:1].sorties),unsigned(s.sos[0].turnsLeft));
+            if(s.units[0].status==SosLost && s.sos[1].active && s.sos[1].unitId==0 && s.sos[1].turnsLeft==2 &&
+               !s.units[0].integrity && !Contains(s.deployUnits,0))Log("CAMPAIGN wipeout persisted SOS=2");
             return 0;
         }
         if(!CreateDirectoryW(directory,nullptr)){
@@ -47,9 +49,11 @@ int Probe(bool map,float& x,float& y) noexcept {
         auto& s=snap.state;
         SettleMission(s,{M01,true});
         Upgrade(s,Med);
-        Deploy(s,5);
+        if(action==-3)s.clearedSideMask=1;
+        const int lost=action<=-2?0:5;
+        Deploy(s,lost);
         MissionReport r{M02,false};
-        r.losses[5]={true,false,0,0};
+        r.losses[lost]={true,false,0,0};
         SettleMission(s,r);
         s.units[1].aliveSlotMask=3;Restore(s.units[1],50);
         Log("CAMPAIGN probe private slot created=%d",Store(snap));
@@ -64,9 +68,10 @@ void ProbeResult() noexcept {
     const auto& s=after.state;
     bool same=false;
     try{same=Encode(before.state)==Encode(s);}catch(...){Log("CAMPAIGN probe encoding failed");}
-    const bool pass=after.available && same && s.selected==Rescue && s.units[1].integrity==100 &&
+    const int first=s.sos[0].unitId==0?3:0;
+    const bool pass=after.available && same && s.selected==(Cleared(s,SideA)?M02:Rescue) && s.units[1].integrity==100 &&
         s.units[1].defaultGoal==2 && s.supplies==210 && s.samples==3 && s.levels[Intel]==2 &&
-        Contains(s.deployUnits,0) && Contains(s.deployUnits,1) && Contains(s.deployUnits,2) &&
+        Contains(s.deployUnits,first) && Contains(s.deployUnits,first+1) && Contains(s.deployUnits,first+2) &&
         Contains(s.deployBuffs,Intel) && Contains(s.deployBuffs,Med) && GetFileAttributesW(mainFile)==INVALID_FILE_ATTRIBUTES;
     Log("CAMPAIGN probe %s reload=%d supplies=%u samples=%u level=%d goal=%d integrity=%d mission=%d",
         pass?"PASS":"FAIL",same,s.supplies,s.samples,s.levels[Intel],s.units[1].defaultGoal,s.units[1].integrity,s.selected);
