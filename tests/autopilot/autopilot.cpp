@@ -825,14 +825,18 @@ void* MissionMgr() noexcept {return *reinterpret_cast<void**>(image+kMissionMgr)
 
 volatile LONG mushroomRequest=0;
 LONG ReadPackContent(const wchar_t* key) noexcept;
-// Game thread: this mission is the range's row 8, running, inside a cycle that keeps the save.
-bool InRangeEight() noexcept {
+// Game thread: the requested range row is running inside a cycle that protects the save.
+bool InRangeRow(int row) noexcept {
     auto* const gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
     const LONG content=ReadPackContent(L"TestRangeContent");
     const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
     auto* const mgr=MissionMgr();
     return cyclePhase==kCycleStaying && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) &&
-        content>0 && mode>=0 && *reinterpret_cast<int*>(gs+kMissionRow)==8 && FindRangeMode(gs,content)==mode;
+        content>0 && mode>=0 && *reinterpret_cast<int*>(gs+kMissionRow)==row && FindRangeMode(gs,content)==mode;
+}
+bool InRangeEight() noexcept {return InRangeRow(8);}
+bool RangerTapAllowed() noexcept {
+    return cyclePhase==kCycleStaying && !cycleLeft && GetTickCount64()-cycleSince>=25000 && InRangeRow(0);
 }
 void MushroomStep() noexcept {
     if(!mushroomRequest)return;
@@ -1231,6 +1235,9 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"airdrop_ranger"))
+            Log("PROBE ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr) &&
+                autopilot::InstallRangerTap(&RangerTapAllowed));
         else if(named && !std::strcmp(what,"airdrop_observe"))
             Log("PROBE airdrop observer installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr));
         else if(named && !std::strcmp(what,"building")) {

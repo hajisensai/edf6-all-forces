@@ -26,6 +26,8 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
         options (after the positional ones):
           --cmd TEXT       one more plugin command handed with the mission's (repeatable), e.g. --cmd "probe airdrop"
                            (the stock air delivery probe: tests/autopilot/airdrop_probe.cpp)
+                           or --cmd "probe airdrop_ranger" (offline range row 0 with --cycle and ranger_blacker.ini:
+                           tap the native second backpack input once, 25 s into the first mission)
                            or --cmd "probe airdrop_observe" with explicit --key events (no automatic key trials)
                            or --cmd "probe wdenergy" (the Wing Diver's energy and her weapons' charge every 250 ms:
                            tests/autopilot/wdenergy_probe.cpp)
