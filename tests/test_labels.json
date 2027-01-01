@@ -5256,15 +5256,8 @@
   },
   "feedback_core": {
    "labels": [
-    "plugin-air",
     "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
     "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -5276,6 +5269,28 @@
     "edf5",
     "installer",
     "misc",
+    "plugin-core",
+    "plugin-native",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_feedback_core.py"
+   ]
+  },
+  "feedback_run": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -5288,11 +5303,21 @@
     "pylib-model",
     "sim",
     "test-data",
+    "testhub",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/test_feedback_core.py"
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/battle_feedback_run.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/feedback_run.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
+    "tests/feedback_run_test.py",
+    "tools/terrain_check.py"
    ]
   },
   "feedback_send": {
