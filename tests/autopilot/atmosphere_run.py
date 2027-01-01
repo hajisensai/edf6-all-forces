@@ -51,12 +51,12 @@ def sealed_evidence(entry: dict) -> bool:
 
 
 @contextmanager
-def observation(enabled: bool, player: bool = False):
+def observation(enabled: bool, player: bool = False, visit: bool = False):
     key = 'EDF6_WIND_WINDOW_PROBE'
     old = os.environ.get(key)
     try:
         if enabled or player:
-            os.environ[key] = '2' if player else '1'
+            os.environ[key] = '3' if visit else '2' if player else '1'
         else:
             os.environ.pop(key, None)
         yield
@@ -702,7 +702,10 @@ def main():
                     help='require active ray composition and a resolved MDB building for each selected urban map')
     ap.add_argument('--stay', type=int, default=22)
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--visit-window', action='store_true', help='move the offline soldier beside a flowing window once per scene')
     args = ap.parse_args()
+    if args.visit_window and not args.require_player_window:
+        ap.error('--visit-window requires --require-player-window')
     if args.require_partial_face and args.require_player_window:
         ap.error('--require-partial-face observes the reset secondary domain only')
     args.require_window_gpu |= args.require_partial_face
@@ -718,7 +721,7 @@ def main():
         ap.error('Expected stock, EDF 4.1 or EDF 5 zero-based rows and the built crew DLL')
     out = args.out.resolve()
     game = gamedir.find_or_dev()
-    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window):
+    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window, args.visit_window):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         out.mkdir(parents=True, exist_ok=False)

@@ -14,7 +14,7 @@ falls back to another mission.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import argparse
 import hashlib
 import json
@@ -538,6 +538,24 @@ def excursion(game, gate, read, timeout: float) -> dict:
                 first_surface=float(changed[1]),return_surface=float(recovered[1]))
 
 
+@contextmanager
+def island_dispatch(enabled):
+    if not enabled:
+        yield
+        return
+    import os
+    key = 'EDF6_SW_ISLANDS'
+    previous = os.environ.get(key)
+    os.environ[key] = 'dispatch'
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
 def window_probe(mode):
     if mode is None:
         return nullcontext()
@@ -563,6 +581,7 @@ def main() -> int:
     ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 512000, 516000, 600000, 700000, 720000, 728000),
                     default=180000, help='outbound route length in metres, limited to 516 km on each axis')
     ap.add_argument('--battle-angle', type=int, default=0, help='degrees from positive X towards positive Z, 0 to 359')
+    ap.add_argument('--island-dispatch', action='store_true', help='enable native island dispatch for an offline engagement')
     ap.add_argument('--battle-return', action='store_true', help='fly home after the 50 s observation and verify the original squad')
     ap.add_argument('--battle-round-sync', action='store_true',
                     help='also shift one block during natural fire in the existing 50 s observation, no test weapon')
@@ -642,6 +661,8 @@ def main() -> int:
         ap.error('--battle-hit needs --battle-crossing')
     if not 0 <= args.battle_angle < 360 or (args.battle_angle and not args.battle_crossing):
         ap.error('--battle-angle needs a battle crossing and an integer heading from 0 to 359')
+    if args.island_dispatch and not args.battle_engagement:
+        ap.error('--island-dispatch needs --battle-engagement')
     if args.battle_return and not args.battle_engagement:
         ap.error('--battle-return needs --battle-engagement')
     if args.battle_round_sync and (not args.battle_return or args.battle_distance < 320000):
@@ -696,7 +717,7 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
-    with gamelease.lease(game, 'Streaming map verification'), window_probe(args.window_probe):
+    with gamelease.lease(game, 'Streaming map verification'), window_probe(args.window_probe), island_dispatch(args.island_dispatch):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         with drive.test_mount(game), tempfile.TemporaryDirectory(prefix='earth-',dir=out) as local_tmp:

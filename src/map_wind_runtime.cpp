@@ -3,6 +3,9 @@
 // object state. The pressure solve never holds a lock needed by drawing.
 #include "worker_end.h"
 #include "map_wind_runtime.h"
+#include "scene.h"
+#include "sidecar.h"
+#include "heli.h"
 #include "netprobe.h"
 #include "wind_vents.h"
 #include "wind_tiles.h"
@@ -338,28 +341,67 @@ WindowMode WindowProbeMode() noexcept {
     static const auto requested=[]() {
         wchar_t value[2]{};
         if(GetEnvironmentVariableW(L"EDF6_WIND_WINDOW_PROBE",value,2)!=1)return WindowMode::off;
-        return value[0]==L'1' ? WindowMode::secondary : value[0]==L'2' ? WindowMode::player : WindowMode::off;
+        return value[0]==L'1' ? WindowMode::secondary : (value[0]==L'2' || value[0]==L'3') ? WindowMode::player : WindowMode::off;
     }();
     if(requested==WindowMode::off || !Cfg().debug || !Cfg().gpuFxProbe ||
        !GetModuleHandleW(L"EDF6Autopilot.dll") || !ConfirmedOfflineSession())return WindowMode::off;
     return requested;
 }
-std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe* prior,const Jet* player) {
+// Explicit offline autopilot fixture only. Move the actual soldier once.
+// The next frame must rebuild the ordinary listener field at that position.
+// Never use the target jet as input to the measured field or the readback.
+bool VisitWindow() noexcept {
+    wchar_t option[2]{};
+    if(GetEnvironmentVariableW(L"EDF6_WIND_WINDOW_PROBE",option,2)!=1 || option[0]!=L'3' ||
+       WindowProbeMode()!=WindowMode::player || !current || !current->through || !MapRayReady())return false;
+    auto* human=PlayerHuman();
+    if(!human || !HumanOnFoot(human))return false;
+    const auto& vents=current->vents;
+    const auto visitSerial=current->grid->serial;
+    if(vents.empty())return false;
+    unsigned tested=0,floors=0;
+    for(std::size_t i=0;i<vents.size();++i) {
+        const auto& v=vents[(visitSerial*47+i)%vents.size()];
+        const auto& j=v.jet;
+        if(v.internal || !(std::abs(j.speed)>.005f))continue;
+        Value flow{};
+        if(!ThroughVelocity(*current,j.center[0]-.1f*j.normal[0],j.center[1],j.center[2]-.1f*j.normal[2],flow))continue;
+        if(tested==16)break;
+        ++tested;
+        const float offset=(visitSerial%2 ? 1.f : -1.f)*(1.5f+float(visitSerial%3));
+        const float x=j.center[0]+moved[0]+offset*j.normal[0],y=j.center[1]+moved[1],z=j.center[2]+moved[2]+offset*j.normal[2];
+        const float from[3]={x,y+1.f,z},to[3]={x,y-7.f,z};
+        float foot[3]{},normal[3]{};
+        if(MapFixedRayNormal(from,to,foot,normal)<0 || normal[1]<.85f || foot[1]>y-.55f)continue;
+        ++floors;foot[1]+=.12f;
+        const float head[3]={x,foot[1]+2.2f,z};
+        float hit[3]{};
+        if(MapFixedRay(foot,head,hit)>=0)continue;
+        if(!WarpHuman(human,foot)){Log("WIND offline visit refused warp");return false;}
+        Log("WIND offline visit serial=%llu player=(%.3f,%.3f,%.3f) window=(%.3f,%.3f,%.3f)",
+            static_cast<unsigned long long>(current->grid->serial),x,foot[1],z,
+            j.center[0]+moved[0],y,j.center[2]+moved[2]);
+        return true;
+    }
+    if(visitSerial%20==0)Log("WIND offline visit search tested=%u floors=%u",tested,floors);
+    return false;
+}
+std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe* prior,const Jet* playerJet) {
     if(!current || !current->grid || current->vents.empty())return {};
     const Released* best=nullptr;
     float score=0;
     bool paired=false;
     for(const auto& v:current->vents) {
         const auto& j=v.jet;
-        if(v.internal || !(std::abs(j.speed)>(player ? .0001f : .005f)))continue;
+        if(v.internal || !(std::abs(j.speed)>(playerJet ? .0001f : .005f)))continue;
         const auto* p=j.center;
         // Recover identity from the exact published jet. Never substitute
         // a remote or merely similar window for the player's selection.
-        if(player && (p[0]+moved[0]!=player->center[0] || p[1]+moved[1]!=player->center[1] ||
-           p[2]+moved[2]!=player->center[2] || j.normal[0]!=player->normal[0] ||
-           j.normal[2]!=player->normal[2] || j.halfWidth!=player->halfWidth ||
-           j.halfHeight!=player->halfHeight || j.speed!=player->speed ||
-           j.reach!=player->reach || j.heat!=player->heat))continue;
+        if(playerJet && (p[0]+moved[0]!=playerJet->center[0] || p[1]+moved[1]!=playerJet->center[1] ||
+           p[2]+moved[2]!=playerJet->center[2] || j.normal[0]!=playerJet->normal[0] ||
+           j.normal[2]!=playerJet->normal[2] || j.halfWidth!=playerJet->halfWidth ||
+           j.halfHeight!=playerJet->halfHeight || j.speed!=playerJet->speed ||
+           j.reach!=playerJet->reach || j.heat!=playerJet->heat))continue;
         Value flow{};
         const bool route=current->through && ThroughVelocity(*current,p[0]-.1f*j.normal[0],
                                                             p[1],p[2]-.1f*j.normal[2],flow);
@@ -376,7 +418,7 @@ std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe* prior,const Jet* p
     out->serial=current->grid->serial;out->building=best->building;out->part=best->part;
     out->target=best->jet;out->paired=paired;
     for(int k=0;k<3;++k)out->target.center[k]+=moved[k];
-    if(player){out->player=true;return out;}
+    if(playerJet){out->player=true;return out;}
     current->Nearby(out->target.center,moved,out->local);
     return out->local.jets.empty() ? nullptr : out;
 }
