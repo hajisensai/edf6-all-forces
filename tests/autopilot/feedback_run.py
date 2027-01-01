@@ -303,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
     ns.out.mkdir(parents=True, exist_ok=True)
     game, checks = gamedir.find_or_dev(), []
-    with gamelease.lease(game, 'feedback_run'):
+    with gamelease.lease(game, 'feedback_run'), drive.test_mount(game):
         if ns.only != 'hq':
             checks += session(game, ns.out, 'mission', mission_steps, False)
         if ns.only != 'mission':
