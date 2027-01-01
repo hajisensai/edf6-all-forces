@@ -535,6 +535,28 @@ inline float BoardStop(float drop,float reach) noexcept {
     return side<kBoardStopLeast ? 0.0f : side<kBoardStopMost ? side : kBoardStopMost;
 }
 
+// A doorway may be centred on a kerb or a gap. Probe the centre first,
+// then the adjacent floor inside the same spherical boarding trigger.
+// Subtract the offset from BOTH the stop and the hull exemption.
+template<class Ray>
+inline float BoardingFloor(const float* at,float reach,float* point,Ray ray) noexcept {
+    if(!std::isfinite(reach) || reach<=0 || !std::isfinite(at[0]+at[1]+at[2]))return 0;
+    constexpr float directions[][2]={{0,0},{1,0},{-1,0},{0,1},{0,-1}};
+    const float shift=reach<2.f ? .35f*reach : .7f;
+    for(const auto& direction:directions) {
+        const float x=at[0]+shift*direction[0],z=at[2]+shift*direction[1];
+        const float above[]={x,at[1]+.3f,z},below[]={x,at[1]-reach,z};
+        float hit[3]{};
+        if(!(ray(above,below,hit)>=0.f) || !std::isfinite(hit[0]+hit[1]+hit[2]))continue;
+        const float dx=hit[0]-at[0],dz=hit[2]-at[2];
+        const float room=BoardRoom(at[1]-hit[1],reach)-std::sqrt(dx*dx+dz*dz);
+        if(!(room>=kBoardStopLeast))continue;
+        for(int k=0;k<3;++k)point[k]=hit[k];
+        return room;
+    }
+    return 0;
+}
+
 // A board order's walk (npcai.cpp Board): `best` the nearest the soldier has been to its seat's riding point, `since`
 // when it last got `step` m nearer than that. Each frame at `off` m: a new best renews the order. Dropped (false) once
 // `window` ms passed with no such step: a soldier still walking to a seat 150 m off keeps the order however long the walk

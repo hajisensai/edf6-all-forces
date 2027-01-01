@@ -2256,15 +2256,16 @@ bool Board(Soldier& s,unsigned char* h,const float* pos,ULONGLONG ms) noexcept {
         // The native riding point is a trigger centre, not necessarily a walkable foot position.
         // Project only within that trigger's vertical reach, never onto a roof or another floor.
         // Stop near enough that arriving anywhere in the stop circle is inside the trigger (npc_logic.h BoardStop).
-        const float above[3]={at[0],at[1]+0.3f,at[2]},below[3]={at[0],at[1]-reach,at[2]};
         float walkAt[3];
-        const bool floor=MapFloorRay(above,below,walkAt)>=0.0f;
-        const float stop=floor ? npc::BoardStop(at[1]-walkAt[1],reach) : 0.0f;
+        const float room=npc::BoardingFloor(at,reach,walkAt,[](const float* a,const float* b,float* hit){
+            return MapFloorRay(a,b,hit);
+        });
+        const float stop=(std::min)(room,npc::kBoardStopMost);
         if(stop<=0.0f) {
             Stand(h); // nextThink already wrote native movement; a rejected entrance must hold, not reuse that intent.
             return true;
         }
-        MoveTo(h,pos,walkAt,stop,ms,1.0f,BoardHull(v,walkAt,npc::BoardRoom(at[1]-walkAt[1],reach)));
+        MoveTo(h,pos,walkAt,stop,ms,1.0f,BoardHull(v,walkAt,room));
         return true;
     }
     auto ctrl=At<unsigned char*>(v,kSelfCtrl);

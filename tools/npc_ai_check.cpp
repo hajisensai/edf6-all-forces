@@ -421,6 +421,24 @@ void Boards() {
     Check(BoardStop(1.2f,reach)==0.0f,"a floor out of the sphere: no stand");
     Check(BoardStop(0.0f,reach)==kBoardStopMost,"a floor-level door keeps the 0.5 m stop");
     Check(BoardStop(std::nanf(""),reach)==0.0f && BoardStop(0.0f,std::nanf(""))==0.0f,"not finite: no stand");
+    {
+        const float door[]={2,1,3};
+        float foot[3]{};
+        int probes=0;
+        auto gap=[&](const float* a,const float*,float* hit) {
+            ++probes;
+            if(a[0]<=2.f)return -1.f;
+            hit[0]=a[0];hit[1]=.25f;hit[2]=a[2];return 1.05f;
+        };
+        const float room=BoardingFloor(door,1.f,foot,gap);
+        Check(probes==2 && room>=kBoardStopLeast && foot[0]>2.f,"an offset floor rescues a gap at the seat");
+        const float side=foot[0]-door[0]+room;
+        Check(side*side+.8f*.8f<1.f,"the entire hull exemption stays inside the sphere");
+        Check(BoardingFloor(door,.8f,foot,gap)==0.f,"a different floor at the edge cannot board");
+        probes=0;
+        Check(BoardingFloor(door,1.f,foot,[&](const float*,const float*,float*){++probes;return -1.f;})==0.f &&
+              probes==5,"a missing floor has bounded work and no synthetic fallback");
+    }
     // Measured 2026-10-12 (report #12): 95 m to the Proteus's driver seat at ~2.3 m/s, about 41 s.
     BoardWalk w{1e30f,0};
     bool kept=true;
