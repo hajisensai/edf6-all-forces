@@ -522,6 +522,7 @@ int MissionPacks(MissionPack* out,int capacity) noexcept {
         if(!views[i].selectable && i!=current)continue;
         MissionPack& p=out[n];
         p.mode=i;
+        p.content=ContentOfMode(gs,i);
         p.current=i==current;
         if(!ModeName(modes[i],p.name,std::size(p.name)))_snwprintf_s(p.name,_TRUNCATE,L"#%d",i);
         ++n;

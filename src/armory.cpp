@@ -17,6 +17,7 @@
 #include "armory_keys.h"
 #include "armory_logic.h"
 #include "armory_nav.h"
+#include "base_view_logic.h"
 #include "armory_presets.h"
 #include "armory_tabs.h"
 #include "host_settings.h"
@@ -429,7 +430,7 @@ char memberAsked[ar::roomview::kIdMost]{};   // a member whose own menu of the g
 bool readyWanted=false;   // Button_Mission asked: the state it is to reach (the button only toggles)
 bool pressing=false;                  // ...taken: room_ui presses it this frame
 // The workspaces (armory_nav.h Kind) in the order of armory_tabs.h's pages.
-static_assert(ar::nav::kKinds==5 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
+static_assert(ar::nav::kKinds==6 && ar::nav::kBase==ar::tabs::kBase && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
               ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook && ar::nav::kRoom==ar::tabs::kRoom,
               "a page's index is its drawer");
 
@@ -446,6 +447,7 @@ HubClasses hubClasses;
 ar::nav::HubState hub;
 ar::State& state=hub.screen;
 ar::nav::Hub hubDef;
+ar::baseview::BaseView baseView;
 ar::nav::HubWords hubWords;
 ar::roomview::Words roomWords;
 ar::roomview::Panel roomPanel;   // the room's member column, start conditions and host's rules (FillRoom)
@@ -1165,6 +1167,8 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
     hardpointView.Attach(&vehicleEdit,previewOn);
     lookEdit.Attach(&lookGame,&lookTexts);
     lookView.Attach(&lookEdit,previewOn);
+    baseView.data=campaign::Read();
+    hubDef.views[ar::nav::kBase]=&baseView;
     hubDef.views[ar::nav::kLook]=&lookView;
     hubDef.views[ar::nav::kWeapons]=&weaponView;
     hubDef.views[ar::nav::kSquads]=&squadView;
@@ -1279,9 +1283,21 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     }
     textBox=state.popup==ar::Popup::rename ? hub.menu.at : hub.focus.at;
     ar::Input in=ReadInput(toggleDown,ar::nav::Typing(hub,hubDef));
+    float px=0,py=0;
+    const int probe=campaign::Probe(false,px,py);
+    if(probe>=3){in.pointer=true;in.x=px;in.y=py;in.held[ar::kMouseLeft]=probe==3;}
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);
-    const ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);
+    baseView.data=campaign::Read();
+    ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);
+    if(baseView.dirty){
+        if(!campaign::Store(baseView.data)){
+            baseView.data=campaign::Read();
+            ar::Note(state,EDF_TR(L"战略存档写入失败"));
+        }else if(baseView.go){he.sortie=true;ar::Close(state);}
+        baseView.dirty=baseView.go=false;
+    }
+    if(probe==4)Log("CAMPAIGN base drawer=%d roster=%d index=%d available=%d",hub.drawer,baseView.roster,baseView.index,baseView.data.available);
     ar::Effects fx=he.fx;
     if(he.cue==ar::Cue::move)worldmapui::Sound(worldmapui::Se::move);
     else if(he.cue==ar::Cue::confirm)worldmapui::Sound(worldmapui::Se::confirm);

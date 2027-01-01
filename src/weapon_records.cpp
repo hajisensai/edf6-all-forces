@@ -28,6 +28,7 @@
 // The network: nothing to do. Rooms check content numbers (docs/re/loadout-re.md 8.5), member records carry weapon ids
 // as int32 and the equipped weapons' stars by value (0x78E9A0 reads them from the relocated table: patched).
 #include "weapon_records.h"
+#include "campaign_strategy_save.h"
 #include "vehicle_request_selection.h"
 #include "weapon_records_logic.h"
 #include "edf_layout.h"
@@ -269,6 +270,7 @@ void* __cdecl NewGameCopyHook(void* dst,const void* src,std::size_t n) {
         ReadFromBlock(gs);
         std::memset(Ext(gs),0,kExtBytes);
         Locked l;
+        campaign::NewSlot();
         held=false;   // a new game's first save replaces MAIN.GST, as the game's own
     }
     return dst;
@@ -305,6 +307,7 @@ void* __cdecl ResultCopyHook(void* dst,const void* src,std::size_t n) {
     const void* buffers[kMostLoads];
     for(std::size_t i=0;i<loadCount;++i)buffers[i]=loads[i].buffer;
     const std::size_t at=PickLoad(buffers,loadCount,src);
+    campaign::LoadSlot(at<loadCount && IsMainSave(loads[at].path)?loads[at].path:nullptr);
     if(at==loadCount) {   // never silent, never another save's rows: none until a load this session saw read
         std::memset(Ext(gs),0,kExtBytes);
         held=true;
@@ -369,7 +372,7 @@ int __fastcall WriteHook(void* path,void* desc) {
         if(r>=0)Log("WEAPONREC save %ls: written without a request this session saw: the sidecar is left as it was",writePath);
         return r;
     }
-    if(r>=0)WriteSidecar(writePath,saves[at].ext.data());
+    if(r>=0){campaign::WrittenSlot(writePath);WriteSidecar(writePath,saves[at].ext.data());}
     else Log("WEAPONREC save %ls failed (%d): the sidecar is left as it was",writePath,r);
     for(std::size_t i=at;i-->0;)if(saves[i].hash==hash)saves.erase(saves.begin()+static_cast<std::ptrdiff_t>(i));
     return r;
@@ -385,6 +388,7 @@ HANDLE WINAPI WriteOpenHook(LPCWSTR path,DWORD access,DWORD share,LPSECURITY_ATT
 BOOL WINAPI DeleteHook(LPCWSTR path) {
     const BOOL ok=reinterpret_cast<DeleteFn>(gameDelete)(path);
     if(ok && path && IsMainSave(path)) {
+        campaign::DeleteSlot(path);
         wchar_t sidecar[MAX_PATH];
         if(SidecarOf(path,sidecar) && DeleteFileW(sidecar))Log("WEAPONREC %ls deleted: its sidecar too",path);
     }

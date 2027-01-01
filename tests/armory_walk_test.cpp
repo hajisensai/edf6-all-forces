@@ -6,6 +6,7 @@
 //     弹窗开着时背后的页面收不到输入；滚轮不改值；拖模型不误点；Esc / B 一次一层；底栏写着的键都有用。
 //   - 乱按几万帧，焦点始终在一个看得见、能用的东西上。
 #include "armory_scenes.h"
+#include "../src/worldmap_strategy_logic.h"
 #include "../src/ui_fit.h"
 #include <cstring>
 #include <deque>
@@ -26,15 +27,18 @@ void Check(bool ok,const char* kind,const std::string& what) {
 struct Snap {
     nav::HubState h;ar::Presets ps;Weapons weapons;Look look;wpage::WeaponsPage page;look::LookEdit lookEdit;rm::Menu menu;sp::Model model;
     sp::SquadEdit squad;sp::VehicleEdit vehicle;ar::wview::WeaponView weaponView;sqv squadView;hpv hardView;ar::lookview::LookView lookView;
+    ar::baseview::BaseView baseView;
     rwv roomView;rw::Data room;rv::Panel panel;
     void Take() {
         h=armoryscene::page.h;ps=armoryscene::page.ps;weapons=armoryscene::page.weapons;look=armoryscene::page.lookGame;page=armoryscene::page.page;lookEdit=armoryscene::page.lookEdit;menu=armoryscene::page.menu;model=armoryscene::page.model;
         squad=armoryscene::page.squad;vehicle=armoryscene::page.vehicle;weaponView=armoryscene::page.weaponView;squadView=armoryscene::page.squadView;hardView=armoryscene::page.hardView;
+        baseView=armoryscene::page.baseView;
         lookView=armoryscene::page.lookView;roomView=armoryscene::page.roomView;room=armoryscene::page.room;panel=armoryscene::page.panel;
     }
     void Put() const {
         armoryscene::page.h=h;armoryscene::page.ps=ps;armoryscene::page.weapons=weapons;armoryscene::page.lookGame=look;armoryscene::page.page=page;armoryscene::page.lookEdit=lookEdit;armoryscene::page.menu=menu;armoryscene::page.model=model;
         armoryscene::page.squad=squad;armoryscene::page.vehicle=vehicle;armoryscene::page.weaponView=weaponView;armoryscene::page.squadView=squadView;armoryscene::page.hardView=hardView;
+        armoryscene::page.baseView=baseView;
         armoryscene::page.lookView=lookView;armoryscene::page.roomView=roomView;armoryscene::page.room=room;armoryscene::page.panel=panel;
     }
 };
@@ -753,6 +757,43 @@ void NoUndo() {
 
 int main(int argc,char** argv) {
     page.Setup();
+    if(argc==1){
+        using namespace crew::campaign;
+        for(int lang=0;lang<4;++lang)for(int set=0;set<3;++set){
+            i18n::Use(lang);crew::uiskin::Current()={set,set};
+            crew::strategy::Panel d;
+            d.snap.available=true;
+            auto& state=d.snap.state;
+            SettleMission(state,{M01,true});
+            Upgrade(state,Intel);Upgrade(state,Med);Deploy(state,5);
+            MissionReport report{M02,false};
+            report.losses[5]={true,false,0,0};
+            SettleMission(state,report);
+            for(float width:{960.f,1280.f,1920.f,2560.f,3840.f}){
+                const worldmap::Screen screen{1920,1080,width};
+                crew::strategy::Locate(d,worldmap::FramePlace(worldmap::Project(35.53f,139.46f),screen,1.6f,{932,514}),screen);
+                focus::Spots all;crew::strategy::Spots(d,all);
+                for(int i=0;i<all.n;++i){
+                    const auto& r=all.s[i].r;
+                    Check(r.H()>=40 && all.At(ui::MidX(r),ui::MidY(r))==&all.s[i],"map hit","strategy #"+std::to_string(all.s[i].id));
+                }
+                for(int m=0;m<=Rescue;++m){
+                    d.focus.id=d.mission=m;d.pad=m%2!=0;
+                    crew::strategy::Build(d,page.view,24);
+                    std::vector<std::string> bad;
+                    ck::Rules rules;rules.off=ui::kOff;
+                    ck::Check(page.view.layer[0],ck::Of(0xFF101010u),rules,&bad);
+                    for(const auto& why:bad)Check(false,"map layout",std::to_string(lang)+"/"+std::to_string(m)+" "+why);
+                    Check(page.view.chrome.keys==3,"map keys","incomplete bottom bar");
+                    for(int i=0;i<page.view.chrome.keys;++i){
+                        const auto& key=page.view.chrome.key[i];
+                        Check(d.pad?!key.kbd[0][0]:!key.pad[0][0],"map keys","mixed devices");
+                    }
+                }
+            }
+        }
+        crew::uiskin::Current()={};
+    }
     const std::string only=argc>1 ? argv[1] : "";
     const auto each=[&](const auto& run){ for(const Scene& s:Scenes())if(only.empty() || only==s.name){s.set();Check(sceneBad.empty(),"scene",std::string(s.name)+sceneBad);sceneBad.clear();run(s);} };
     for(int l=0;l<4;++l){

@@ -210,9 +210,9 @@ inline bool InBox(Box b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && 
 // the bars: src/ui_chrome_logic.h (the same on every plugin page)
 inline constexpr Box kTopBar{0.f,0.f,crew::uichrome::kWidth,crew::uichrome::Top(crew::uichrome::TopKind::map).height};
 // The shell's tabs, where the loadout screen has them (armory_nav.h geo::kTopTab): 房间, 武器与外观, 支援, 地图.
-inline constexpr int kShellTabs=4;
+inline constexpr int kShellTabs=5;
 inline constexpr Box ShellTab(int i) noexcept {
-    constexpr float x[kShellTabs][2]={{48.f,184.f},{188.f,404.f},{408.f,544.f},{548.f,664.f}};
+    constexpr float x[kShellTabs][2]={{48.f,152.f},{156.f,362.f},{366.f,476.f},{480.f,574.f},{578.f,674.f}};
     return Box{x[i][0],14.f,x[i][1],66.f};
 }
 inline int ShellTabAt(float x,float y) noexcept {

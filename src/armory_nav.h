@@ -29,7 +29,7 @@
 
 namespace crew::armory::nav {
 
-enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kRoom, kKinds };   // armory_tabs.h's first five
+enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kRoom, kBase, kKinds };   // armory_tabs.h's first six
 
 inline constexpr int kStay=-2,kNoBack=-3;
 
@@ -41,6 +41,7 @@ struct DrawerKeys {
 };
 class DrawerView {
 public:
+    virtual void DrawResources(Layer&) const noexcept {}
     virtual void Open(int row,int cls) noexcept=0;                  // the first time since 整备 opened
     // One frame: its data followed, its own keys (LT / RT, X, PgUp / PgDn), the 3D view turned.
     virtual void Frame(const DrawerKeys& k) noexcept=0;
@@ -149,8 +150,8 @@ struct HubEffects {
 
 // ---- layout ----------------------------------------------------------------------------------------------------------
 namespace geo {
-inline constexpr int kTabs=4;
-inline constexpr skin::Rect kTopTab[kTabs]={{48,14,184,72},{188,14,404,72},{408,14,544,72},{548,14,664,72}};
+inline constexpr int kTabs=5;
+inline constexpr skin::Rect kTopTab[kTabs]={{48,14,152,72},{156,14,362,72},{366,14,476,72},{480,14,574,72},{578,14,674,72}};
 inline constexpr skin::Rect kPreset{688,20,928,64};
 inline constexpr skin::Rect kUndo{936,20,1036,64};
 inline constexpr skin::Rect kOffer{1044,20,1184,64};
@@ -171,13 +172,13 @@ inline constexpr unsigned char kZoneBar=100,kZoneSub=101;
 
 // The pages in Q / E's order; kMap is the mission select, not a page of ours.
 inline constexpr int kMap=kKinds;
-inline constexpr int kOrder[]={kRoom,kWeapons,kLook,kVehicles,kSquads,kMap};
+inline constexpr int kOrder[]={kRoom,kWeapons,kLook,kVehicles,kSquads,kBase,kMap};
 constexpr int WorkspaceOf(int kind) noexcept {
-    return kind==kRoom ? 0 : kind==kVehicles || kind==kSquads ? 2 : kind==kMap ? 3 : 1;
+    return kind==kRoom ? 0 : kind==kVehicles || kind==kSquads ? 2 : kind==kBase ? 3 : kind==kMap ? 4 : 1;
 }
 constexpr bool PageThere(const Hub& hub,int kind) noexcept {
     if(kind==kMap)return !hub.lobby;
-    return kind>=0 && kind<kKinds && hub.views[kind] && !(hub.lobby && kind==kRoom);
+    return kind>=0 && kind<kKinds && hub.views[kind] && !(hub.lobby && (kind==kRoom || kind==kBase));
 }
 constexpr int FirstPage(const Hub& hub) noexcept {
     if(PageThere(hub,kWeapons))return kWeapons;
@@ -235,7 +236,7 @@ inline void UseClass(HubState& h,const Hub& hub,const HubWords& w,int cls,HubEff
 // The primary button: the room's handshake, else the mission select.
 inline void Primary(HubState& h,const Hub& hub,HubEffects* e) noexcept {
     if(hub.lobby || !CommitView(h.screen,*hub.views[h.drawer]))return;
-    if(hub.room){e->ready=true;return;}
+    if(hub.room && h.drawer!=kBase){e->ready=true;return;}
     e->sortie=true;
     Close(h.screen);
 }
@@ -250,7 +251,8 @@ inline void OpenSystem(HubState& h,const Hub& hub) noexcept {
 // What the two bars have to press.
 inline void BarSpots(const HubState& h,const Hub& hub,const Presets& ps,focus::Spots* out) noexcept {
     for(int i=0;i<geo::kTabs;++i)
-        if((i!=0 || PageThere(hub,kRoom)) && (i!=3 || PageThere(hub,kMap)))out->Add(kTabId+i,geo::kTopTab[i],kZoneBar);
+        if((i!=0 || PageThere(hub,kRoom)) && (i!=3 || PageThere(hub,kBase)) && (i!=4 || PageThere(hub,kMap)))out->Add(kTabId+i,geo::kTopTab[i],kZoneBar);
+    if(h.drawer==kBase){out->Add(kPrimaryId,geo::kPrimary,kZoneBar);return;}
     out->Add(kPresetId,geo::kPreset,kZoneBar);
     if(ps.canUndo || hub.views[h.drawer]->HasPendingEdits())out->Add(kUndoId,geo::kUndo,kZoneBar);
     if(hub.localPlayer>=0 || ps.roomOffer)out->Add(kOfferId,geo::kOffer,kZoneBar);
@@ -259,7 +261,7 @@ inline void BarSpots(const HubState& h,const Hub& hub,const Presets& ps,focus::S
         out->Add(kPrimaryId,geo::kPrimary,kZoneBar);
     }
     if(hub.systems>0)out->Add(kSystemId,geo::kSystem,kZoneBar);
-    if(h.drawer==kRoom)return;
+    if(h.drawer==kRoom || h.drawer==kBase)return;
     for(int i=0;i<2;++i)out->Add(kPairId+i,geo::PairTab(i),kZoneSub);
     if(OwnPage(h.drawer))for(int c=0,n=ClassCount(hub);c<n;++c)out->Add(kClassId+c,geo::ClassTab(c,n),kZoneSub);
 }
@@ -283,7 +285,7 @@ inline void UseBars(HubState& h,const Hub& hub,const Presets& ps,const HubWords&
     if(id<kTabId+geo::kTabs){
         const int i=id-kTabId;
         if(i==WorkspaceOf(h.drawer))ToPage(h,v);
-        else to(i==0 ? kRoom : i==1 ? h.lastEquip : i==2 ? h.lastAssembly : kMap);
+        else to(i==0 ? kRoom : i==1 ? h.lastEquip : i==2 ? h.lastAssembly : i==3 ? kBase : kMap);
         return;
     }
     switch(id){
@@ -563,9 +565,13 @@ inline void DrawTopBar(Layer& b,const HubState& h,const Hub& hub,const Presets& 
     const focus::Focus& f=h.focus;
     b.quads.Box(skin::Rect{-2000.f,0,skin::kWidth+2000.f,ui::kBar.y1},0xB0080C10u);
     ui::Divider(b,-2000.f,skin::kWidth+2000.f,ui::kBar.y1);
-    const wchar_t* const tab[geo::kTabs]={EDF_TR(L"房间"),EDF_TR(L"武器与外观"),EDF_TR(L"支援"),EDF_TR(L"地图")};
+    const wchar_t* const tab[geo::kTabs]={EDF_TR(L"房间"),EDF_TR(L"武器与外观"),EDF_TR(L"支援"),EDF_TR(L"基地"),EDF_TR(L"地图")};
     for(int i=0;i<geo::kTabs;++i)
         if(all.Find(kTabId+i))ui::Tab(b,geo::kTopTab[i],tab[i],i==WorkspaceOf(h.drawer),f.Of(kTabId+i),ui::kHead);
+    if(h.drawer==kBase){
+        ui::Button(b,geo::kPrimary,EDF_TR(L"前往世界地图"),ui::Kind::primary,f.Of(kPrimaryId),true,ui::kBody);
+        return;
+    }
     {
         wchar_t name[kTextMost]{};
         const bool have=ps.current>=0 && ps.current<ps.count;
@@ -609,7 +615,7 @@ inline void DrawTopBar(Layer& b,const HubState& h,const Hub& hub,const Presets& 
 // The tab's two pages filled, side by side; the classes words under a line, their name before them: three kinds of tab,
 // three looks.
 inline void DrawSubBar(Layer& b,const HubState& h,const Hub& hub) noexcept {
-    if(h.drawer==kRoom)return;
+    if(h.drawer==kRoom || h.drawer==kBase)return;
     const bool own=OwnPage(h.drawer);
     const wchar_t* const pair[2]={own ? EDF_TR(L"武器") : EDF_TR(L"载具"),own ? EDF_TR(L"护甲与外观") : EDF_TR(L"小队")};
     const int second=own ? kLook : kSquads;
@@ -647,6 +653,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     ui::Backdrop(b);
     v.Build(&b,h.focus);
     detail::DrawTopBar(b,h,hub,ps,hw,all);
+    v.DrawResources(b);
     detail::DrawSubBar(b,h,hub);
     if(status)detail::DrawStatus(b,*status);
     Chrome& c=out->chrome;
@@ -685,7 +692,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     const int nh=v.Hints(keys,uichrome::kMostKeys-5);
     for(int i=0;i<nh;++i)key(keys[i]);
     key(Caps(EDF_TR(L"换页"),L"LB",L"RB",L"Q",L"E"));
-    key(Caps(EDF_TR(L"方案"),L"Y",nullptr,L"F",nullptr));
+    if(h.drawer!=kBase)key(Caps(EDF_TR(L"方案"),L"Y",nullptr,L"F",nullptr));
     const wchar_t* back=v.BackWord(h.focus.id);
     if(!back)back=hub.home ? EDF_TR(L"系统菜单") : EDF_TR(L"关闭");
     key(Caps(back,L"B",nullptr,L"Esc",nullptr,true));

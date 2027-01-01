@@ -98,6 +98,8 @@ inline int LineOf(const wchar_t* key) {
 inline void Unfold() { OnUnit(L"STRIKE");UseSpot(LineOf(nullptr)); }
 inline const std::vector<Scene>& Scenes() {
     static const std::vector<Scene> k={
+        {"base",[]{Fresh(false,nav::kBase);}},
+        {"base-roster",[]{Fresh(false,nav::kBase);UseSpot(1);UseSpot(11);Idle();}},
         {"weapons",[]{Fresh(false,nav::kWeapons);}},
         {"weapons-series",[]{Fresh(false,nav::kWeapons);Kbd({vk::kDown});Kbd({vk::kReturn});Kbd({vk::kDown});}},
         {"weapons-search",[]{Fresh(false,nav::kWeapons);Kbd({vk::kSlash});page.Type(L"雷");Kbd({vk::kReturn});}},

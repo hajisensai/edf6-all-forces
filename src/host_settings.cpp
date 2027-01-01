@@ -1,5 +1,6 @@
 // The host's settings and the room's builds online: host_settings.h (the logic and the word: host_settings_logic.h).
 #include "host_settings.h"
+#include "campaign_strategy_net.h"
 #include "building_structure_runtime.h"
 #include "host_settings_logic.h"
 #include "coop_attr.h"
@@ -50,6 +51,7 @@ preload::Set othersNeeds{};
 
 Word Mine() noexcept {
     Word w;
+    campaign::Publish(w.strategy);
     strncpy_s(w.version,EDF6VC_VERSION,_TRUNCATE);
     w.features=kFeatures|(roompack::ChecksRoomTerrain() ? kStateRoomDig : 0u);   // the dig state: room_pack.h
     if(Cfg().voxelBuildings && BuildingHooksReady())w.features|=kStateVoxelBuildings;
@@ -97,6 +99,7 @@ void Read(bool mission) noexcept {
             surveyed=t->snapshot(kKey,&CountMember,&survey,nullptr)!=0;
         } __except(EXCEPTION_EXECUTE_HANDLER){hostWord=false;surveyed=false;}
     }
+    campaign::Receive(room.inRoom && !room.isHost,hostWord ? host.strategy : nullptr);
     const scopespread::Params mine=LocalScope();
     const Effective e=Decide(room.inRoom!=0,room.isHost!=0,hostWord,host,Cfg().vanillaRecruit,Cfg().npcFreeSquadCover,mine);
     {
@@ -201,6 +204,7 @@ void HostSettingsRoomTick() noexcept {
 void HostSettingsMissionSync() noexcept { Read(true); }
 
 void HostSettingsOfflineMission() noexcept {
+    campaign::Receive(false,nullptr);
     preload::DecideOffline();
     explosionModel.store(-1);   // offline: the ini, live (ExplosionModelInEffect)
     const bool command=CommanderAtSync(false,false,Cfg().commanderMode,false,false,false,0,0);

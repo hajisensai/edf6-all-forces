@@ -1374,6 +1374,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                 place_file(game, dest, f.read())
         if ini:
             place_file(game, 'Plugins/EDF6VehicleCrew.ini', ini_with(game, ini))
+        campaign_check = 'probe campaign' in extra and hq
+        if campaign_check:
+            before_campaign = len(crew_rows(game))
         command(game, '\n'.join([f'mission {mission} {difficulty}' + (' hq' if hq else ''), *extra,
                                  *([cycle_command(*cycle)] if cycle else [])]))
         try:
@@ -1456,6 +1459,14 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             if not _finish_late_exit(started):
                 print('game left running, no further commands or file changes')
             return 1
+        if campaign_check:
+            events = [line for line in crew_rows(game)[before_campaign:] if ' CAMPAIGN ' in line or 'campaign sortie' in line]
+            for line in events:
+                print(line)
+            if not all(any(marker in line for line in events) for marker in (
+                    'probe PASS', 'map mission=2 ', 'map mission=4 ', 'map mission=6 ', 'CAMPAIGN battle 6 ')):
+                print('CAMPAIGN missing HQ, save, map or battle evidence')
+                return 1
         return 0 if not cycle or cycled == 'done' else 1
     finally:
         # before anything is copied or put back: `during` writes nothing more (a write under way finishes first)

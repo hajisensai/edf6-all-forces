@@ -1,4 +1,5 @@
 #pragma once
+#include "../src/base_view_logic.h"
 // 整备各页的假数据：假的游戏侧（武器表、外观、兵种、ini）和一屋子人，经真的外壳（armory_nav.h）驱动。离线出图
 // （tools/armory_shots.cpp）和逐控件的遍历测试（tests/armory_walk_test.cpp）共用。
 #include "../src/armory_nav.h"
@@ -126,6 +127,7 @@ inline bool Save(void*,const crew::roomui::SaveItem*,int,wchar_t*,std::size_t) n
 
 struct Page {
     ar::View view;
+    ar::baseview::BaseView baseView;
     sp::Model model;
     rm::Menu menu;
     wlist::Catalog catalog;
@@ -264,6 +266,12 @@ struct Page {
         weaponView.Attach(&page,&wvw,true);
         squadView.Attach(&squad,true);hardView.Attach(&vehicle,true);
         lookEdit.Attach(&lookGame,&lt);lookView.Attach(&lookEdit,true);
+        baseView.data={};baseView.data.available=true;
+        baseView.data.state.supplies=520;
+        baseView.data.state.samples=4;
+        baseView.data.state.units[1].aliveSlotMask=5;
+        crew::campaign::Restore(baseView.data.state.units[1],50);
+        hub.views[nav::kBase]=&baseView;
         hub.views[nav::kWeapons]=&weaponView;hub.views[nav::kSquads]=&squadView;hub.views[nav::kVehicles]=&hardView;
         hub.views[nav::kLook]=&lookView;hub.views[nav::kRoom]=&roomView;
         hub.classes=&classes;hub.home=true;
