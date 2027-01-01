@@ -46,6 +46,7 @@
 #include "edf41layer_live.h"
 #include "edf41classes.h"
 #include "edf41mother_pose.h"
+#include "heli.h"
 #include "edf41_sound_channels.h"
 #include "edf41net.h"
 #include "enemy_control_legacy_mother.h"
@@ -710,18 +711,24 @@ bool AimAt(void* part,float* aim) noexcept {
 }
 
 // The main cannon's shot f of the sweep (4.1 0x2570C0): direction (sin q, -cos q cos phi, -cos q sin phi), q = (f/30 - 1) 1.5,
-// from local (0, -790, 0); every 8th a heavy one (blast radius 100, custom [2], the hit sound).
+// from local (0, -790, 0) where clear; every 8th a heavy one (blast radius 100 and the hit sound).
 void BigCannonShot(void* obj,Part& p,int f) noexcept {
     float w[16];
     Matrix(obj,w);
     const float q=(static_cast<float>(f)/30.0f-1.0f)*1.5f;
     const float d[3]={std::sin(q),-std::cos(q)*std::cos(p.phi),-std::cos(q)*std::sin(p.phi)};
-    const float o[3]={0.0f,-790.0f,0.0f};
-    float from[3],dir[3],m[16];
+    float o[3]={0.0f,-790.0f,0.0f};
+    float from[3],dir[3],m[16],hit[3];
+    Point(w,o,from);
+    // The authored offset can extend below the map before the hull
+    // finishes climbing. Keep both shot classes on the same sweep and
+    // let the real projectile handle impact, team and explosion.
+    const float distance=MapFixedRay(w+12,from,hit);
+    o[1]=-edf41pose::MuzzleDrop(distance);
     Point(w,o,from);
     Direction(w,d,dir);
     AimMatrix(from,dir,m);
-    const bool heavy=f%8==0;
+    const bool heavy=edf41pose::HeavyShot(f);
     const SgoNode* custom=Key(obj,L"mp_LaserCustomParameter");
     wchar_t factory[64];
     FactoryName(obj,L"mp_BulletFactory",factory,64,L"LaserBullet02");
@@ -729,7 +736,12 @@ void BigCannonShot(void* obj,Part& p,int f) noexcept {
     b.factory=factory;
     b.speed=20.0f; b.life=60; b.damage=5000.0f; b.size=50.0f;
     b.explosion=heavy ? 100.0f : 0.0f;
-    b.custom=Custom(Child(custom,heavy ? 1 : 0));
+    // EDF6 LaserBullet02 reads explosion_skip by name in mode 2. The
+    // positional SGO visitor always reports it absent, so 2540CA defaults
+    // to divisor 1 and 254135 clears the blast radius on EVERY such shot.
+    // Use the ordinary laser impact: native radius still selects explosions
+    // at 254EB0, and the existing 1-in-8 schedule already spaces them out.
+    b.custom=Custom(Child(custom,0));
     if(heavy) { b.hitSeTable=p.hull; b.hitSe=L"母船UFO砲台命中"; }   // 4.1 P+0xB0: every 8th, else cleared
     if(Fire(obj,m,b))++shotCount[kBigCannon];
 }

@@ -19,6 +19,17 @@ namespace crew::edf41pose {
 
 enum class Group { kHatch, kCover, kCannon, kBigCannon, kPanel, kHull };
 
+constexpr bool HeavyShot(int frame) noexcept {
+    return frame>=1 && frame<=61 && frame%8==0;
+}
+
+// Keep a low ship's muzzle on the ship side of the first fixed surface.
+// Leave one beam width for the sweep, or half the gap on very low passes.
+constexpr float MuzzleDrop(float distance) noexcept {
+    if(!(distance>=0.0f && distance<=790.0f))return 790.0f;
+    return distance<100.0f ? distance*.5f : distance-50.0f;
+}
+
 // What to do with the clip the EDF6 constructor started.
 enum class Hold {
     kNone,          // already 4.1's rest

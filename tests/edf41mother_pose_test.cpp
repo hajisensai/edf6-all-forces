@@ -15,6 +15,13 @@ using namespace crew::edf41pose;
 }  // namespace
 
 int main() {
+    Check(MuzzleDrop(-1)==790 && MuzzleDrop(900)==790,"clear muzzle retains the authored offset");
+    Check(MuzzleDrop(600)==550 && MuzzleDrop(790)==740,"a low ship fires above the surface");
+    Check(MuzzleDrop(0)==0 && MuzzleDrop(30)==15 && MuzzleDrop(100)==50,"short gaps never cross the hull");
+    for(int d=1;d<=790;++d)Check(MuzzleDrop(float(d))>=0 && MuzzleDrop(float(d))<d,"origin stays inside clear segment");
+    int bursts=0;
+    for(int i=0;i<=64;++i)if(HeavyShot(i))Check(i==8*++bursts,"only every eighth laser explodes");
+    Check(bursts==7,"seven heavy lasers per sweep");
     // the two classes whose EDF6 constructor starts a moving clip 4.1 never plays at spawn
     Check(RestHold(Group::kCannon)==Hold::kFirstKeyStill,"a cannon holds appear's first key (folded), not its end (unfolded)");
     Check(RestHold(Group::kHull)==Hold::kLastKey,"the hull holds close's last key (closed), not its first (open)");
