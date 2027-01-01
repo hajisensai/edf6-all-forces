@@ -396,7 +396,28 @@ std::shared_ptr<const Snapshot> ReferenceHeat(const std::vector<Force>& sources,
     detail.received=&received;
     return solver.Step(state,&detail);
 }
+void SourceLow() {
+    const Force warm{{32,2,32},64,{0,0,0,16.f},0};
+    const Force pulse{{32,2,32},64,{0,0,0,.0000001f},0};
+    const auto one=ReferenceHeat({warm},0,0);
+    const auto two=ReferenceHeat({warm,pulse},0,0);
+    const auto tiny=ReferenceHeat({pulse},0,0);
+    const auto low=[](const Grid& g){double v=0;for(const auto& x:g.remainder)v+=x.savedJ;return v;};
+    std::printf("source carry low=%.12g delta=%.12g expected=%.12g\n",low(*two->grid)-low(*one->grid),
+                two->stats.appliedJ-one->stats.appliedJ,tiny->stats.sourceJ);
+    Check(!two->grid->remainder.empty() && std::abs(low(*two->grid)-low(*one->grid)-tiny->stats.sourceJ)<1.e-5*(1.+tiny->stats.sourceJ) &&
+          std::abs(two->stats.appliedJ-one->stats.appliedJ-tiny->stats.sourceJ)<1.e-5*(1.+tiny->stats.sourceJ),
+          "a below-ULP source retains its energy in the actual published state");
+    // Non-power-of-two baseline can promote a low word to the high float.
+    // Account for both, never infer deposited energy from the low word alone.
+    const Force hot{{32,2,32},64,{0,0,0,24.f},0};
+    const Force weak{{32,2,32},64,{0,0,0,.0000004f},0};
+    const auto base=ReferenceHeat({hot},0,0),added=ReferenceHeat({hot,weak},0,0),single=ReferenceHeat({weak},0,0);
+    Check(std::abs(added->stats.appliedJ-base->stats.appliedJ-single->stats.sourceJ)<1.e-5*(1.+single->stats.sourceJ),
+          "rounded source carry and high temperature together preserve the smaller impulse");
+}
 void Overflow() {
+    SourceLow();
     Input in=Base();in.inflow={};
     TileSurvey survey;TileSolver solver;
     const float eye[]={32,2,32};
