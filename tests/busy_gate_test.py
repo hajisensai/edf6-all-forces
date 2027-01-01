@@ -28,7 +28,8 @@ def check(ok: object, what: str) -> None:
         failures.append(what)
 
 
-CALM = bg.Load(8.0, 9000.0, 20.0)
+# Model the same fractions on a small CI runner and a workstation.
+CALM = bg.Load(0.5 * bg.CORES, 9000.0, 20.0)
 CPU = bg.Load(15.0 / 16 * bg.CORES, 9000.0, 20.0)
 
 
@@ -152,11 +153,13 @@ def latch() -> None:
 
 def flutter() -> None:
     edge = 0.85 * bg.CORES
-    w = World(lambda t: bg.Load(edge + (0.5 if int(t) % 3 else -0.5), 9000.0, 0.0))
+    delta = bg.CORES / 32
+    w = World(lambda t: bg.Load(edge + (delta if int(t) % 3 else -delta), 9000.0, 0.0))
     got = flip(w)
     check(w.busy.pauses == 0 and w.busy.waited == 0 and all('windows' in m for m in got), 'a load to and fro over the mark: never paused')
     low = 0.75 * bg.CORES
-    w = World(lambda t: CALM if t < 70 or t > 130 else bg.Load(low + 3 if t < 80 else low + (0.5 if int(t) % 3 else -0.5), 9000.0, 0.0))
+    w = World(lambda t: CALM if t < 70 or t > 130 else CPU if t < 80 else
+              bg.Load(low + (delta if int(t) % 3 else -delta), 9000.0, 0.0))
     got = flip(w)
     check(w.busy.pauses == 1 and balanced(seconds(got), 70, 130), 'to and fro over the lower mark: one pause, not one a swing')
 
@@ -213,16 +216,16 @@ def limits() -> None:
 
 
 def memory() -> None:
-    low = bg.Load(8.0, 2000.0, 20.0)
+    low = bg.Load(CALM.others, 2000.0, 20.0)
     w = World(burst(77, 100, low))
     got = seconds(flip(w))
     check(balanced(got, 77, 100) and w.quits == 0 and w.busy.log[0]['cause'] == 'memory', 'commit low: paused, gone on with, the game left alone')
-    w = World(lambda t: CALM if t < 95 else low if t < 110 else bg.Load(8.0, 900.0, 20.0))
+    w = World(lambda t: CALM if t < 95 else low if t < 110 else bg.Load(CALM.others, 900.0, 20.0))
     marks = flip(w)
     got = seconds(marks)
     check(w.quits == 1 and (w.busy.over or '').startswith('memory') and w.t < 116 and all(got[:2]) and not any(got[2:])
           and marks[4]['ended'] == w.busy.over, 'commit nearly gone: the game quit once, within seconds, the pair before it kept, the reason said')
-    w = World(lambda t: bg.Load(8.0, 900.0 if 90 <= t < 91 else 9000.0, 20.0))
+    w = World(lambda t: bg.Load(CALM.others, 900.0 if 90 <= t < 91 else 9000.0, 20.0))
     flip(w)
     check(w.quits == 0 and w.busy.pauses == 0, 'one low reading is not it')
 
@@ -294,7 +297,7 @@ def gpu() -> None:
             ('pid_9_luid_0x0_0x1_phys_0_eng_0_engtype_3D', 25.0), ('pid_9_luid_0x0_0x1_phys_0_eng_5_engtype_VideoEncode', 99.0),
             ('pid_8_luid_0x0_0x1_phys_0_eng_1_engtype_Compute_0', 40.0)]
     check(bg.others_share(rows, 7) == 55.0, 'gpu: the busiest 3D / compute engine, without the game and the video encoder')
-    card = bg.Load(8.0, 9000.0, 95.0)
+    card = bg.Load(CALM.others, 9000.0, 95.0)
     w = World(burst(77, 110, card))
     check(balanced(seconds(flip(w)), 77, 110) and w.busy.log[0]['cause'] == 'gpu', 'the card taken by others: paused')
     w = World(burst(77, 110, card), gpu=False)

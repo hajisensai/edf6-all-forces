@@ -153,7 +153,7 @@ class Slots(unittest.TestCase):
         def local(args, **kw):
             if args[0] == 'ssh':
                 self.assertEqual(args[-2], 'fixture')
-                args = ['bash', '-c', args[-1]]
+                args = [vm.bash_executable(), '-c', args[-1]]
             return popen(args, **kw)
 
         with patch.object(build_vm, '_git') as push, patch.object(subprocess, 'Popen', local):
@@ -172,7 +172,7 @@ class Slots(unittest.TestCase):
         for failure in ('return 0', 'echo "raise SystemExit(17)"; return 1'):
             def local(args, **kw):
                 if args[0] == 'ssh':
-                    args = ['bash', '-c', 'git() { ' + failure + '; }; ' + args[-1]]
+                    args = [vm.bash_executable(), '-c', 'git() { ' + failure + '; }; ' + args[-1]]
                 return popen(args, **kw)
 
             with patch.object(build_vm, '_git'), patch.object(build_vm, 'ssh'), \
@@ -253,12 +253,12 @@ class Slots(unittest.TestCase):
         code = """import vm_slot, subprocess, sys
 def blocked(*args):
     assert vm_slot._JOB
-    subprocess.run(['bash', '-c', 'echo ready; read -r finish; echo survived'])
+    subprocess.run([sys.argv[3], '-c', 'echo ready; read -r finish; echo survived'])
     sys.exit(1)
 vm_slot.git = blocked
 sys.exit(vm_slot.hold('job', sys.argv[1], sys.argv[2], 'false'))
 """
-        self.assert_job_ends_children(self.start([*PYTHON, '-c', code, self.snap, self.repo]))
+        self.assert_job_ends_children(self.start([*PYTHON, '-c', code, self.snap, self.repo, vm.bash_executable()]))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows Job Object')
     def test_nested_job(self):
