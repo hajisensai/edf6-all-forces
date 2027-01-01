@@ -222,7 +222,7 @@ void AirdropProbeMissionStarted() noexcept {missionAt=GetTickCount64();}
 void AirdropProbeTick() noexcept {
     if(!say)return;
     const ULONGLONG now=GetTickCount64();
-    if(missionAt && !transporterSeen && now>=missionAt+kTrialDelayMs && trial<static_cast<int>(_countof(kCallKeys))) {
+    if(hold && missionAt && !transporterSeen && now>=missionAt+kTrialDelayMs && trial<static_cast<int>(_countof(kCallKeys))) {
         if(!trialAt)trialAt=now;
         if(!holding && now>=trialAt) {
             hold(kCallKeys[trial],true);holding=true;trialAt=now+kHoldMs;
@@ -232,7 +232,7 @@ void AirdropProbeTick() noexcept {
         }
     }
     // The transporter comes a little after the tap (the soldier's call animation, the flare): the last input tapped.
-    if(transporterSeen && !reported) {
+    if(hold && transporterSeen && !reported) {
         reported=true;
         const int last=holding ? trial : trial ? trial-1 : 0;
         if(holding){hold(kCallKeys[trial],false);holding=false;}

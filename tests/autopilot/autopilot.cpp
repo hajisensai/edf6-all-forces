@@ -1231,6 +1231,8 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"airdrop_observe"))
+            Log("PROBE airdrop observer installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr));
         else if(named && !std::strcmp(what,"building")) {
             char stage[12]{};
             bool ok=sscanf_s(text,"%*s %*s %11s",stage,static_cast<unsigned>(sizeof(stage)))==1 &&

@@ -7,6 +7,7 @@ namespace autopilot {
 using LogFn=void(*)(const char* format,...) noexcept;
 using HoldFn=void(*)(int vk,bool down) noexcept;
 
+// A null hold callback records the delivery without cycling through any keys.
 // The probe's hooks on the stock delivery chain (call sites inside Transporter508 / Transporter_Container): false
 // when the image is not the build they were read from, nothing patched then.
 bool InstallAirdropProbe(unsigned char* image,LogFn log,HoldFn hold) noexcept;
