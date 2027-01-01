@@ -110,6 +110,8 @@ int NpcBoardRoom(const void* leader,const void* vehicle) noexcept;
 bool NpcBoardingOn() noexcept;
 // Whether `vehicle` is one a squad gets into at all (a vehicle the plugin knows with a seat a soldier fits, not a fighter):
 // the map's BOARD names, counts and right-clicks only these (mapcmd.cpp Entry::u.boards). Not whether a seat is free.
+// Live soldiers aboard, by the four dismount classes and other soldiers.
+void NpcSeatRoster(const void* vehicle,std::uint8_t (&counts)[5]) noexcept;
 bool NpcBoardable(const void* vehicle) noexcept;
 // The auto ride's vehicles for squad `leader` (transport.cpp AutoTick, test site #45 4): `own` its transport (any distance;
 // crewed or driven by a member), and the empty vehicles nobody owns (team 5, NpcDrivable) within kBoardFar a member of it

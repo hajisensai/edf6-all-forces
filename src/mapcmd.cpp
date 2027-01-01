@@ -1803,6 +1803,8 @@ void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool poi
         m.owner=e.owner==Owner::heli ? kCmdOwnerHeli : e.owner==Owner::jet ? kCmdOwnerJet : kCmdOwnerGround;
         std::snprintf(m.name,sizeof(m.name),"%s",e.u.name ? e.u.name : "?");
         m.of=reinterpret_cast<std::uintptr_t>(e.id.obj);
+        if(m.selected && e.owner!=Owner::squad)NpcSeatRoster(e.u.v,m.npcSeats);
+        else std::memset(m.npcSeats,0,sizeof(m.npcSeats));
         m.groups=groups[i];m.ways=0;
         m.high=high[i];m.agl=agl[i];m.altSince=altSince[i];m.holdFire=e.u.holdFire;m.squadNumber=e.u.squadNumber;
         m.goal=e.u.goal;m.goalDrives=e.u.goalDrives;std::memcpy(m.goalAt,e.u.goalAt,12);

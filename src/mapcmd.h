@@ -202,6 +202,7 @@ struct CmdMark { float pos[3]; Command now; bool selected,air,locked; std::uint8
     std::int8_t high=-1; float agl=-1.0f; std::uint32_t altSince=0xFFFFFFFFu;
     bool holdFire=false;      // HOLD FIRE on (the selection's cards)
     std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};   // its own goal (CommandUnit::goal; another machine's: its host's)
+    std::uint8_t npcSeats[5]{};   // selected vehicles only, copied while live on the game thread
     std::uint32_t squadNumber=0;   // CommandUnit::squadNumber
 };
 // The support catalog as the map's bar shows it (copied on the game thread: the draw reads no support state).

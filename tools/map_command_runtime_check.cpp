@@ -304,6 +304,7 @@ bool NpcMarked() noexcept {return marked!=nullptr;}
 int stubBoardRoom=4;   // npcai.cpp NpcBoardRoom: the seats a squad could take (the card's BOARD)
 int NpcBoardRoom(const void*,const void*) noexcept {return stubBoardRoom;}
 const void* stubJet=nullptr;   // npcai.cpp NpcBoardable: every unit but this one (a fighter) is a vehicle squads get into
+void NpcSeatRoster(const void*,std::uint8_t (&counts)[5]) noexcept { for(auto& n:counts)n=0; }
 bool NpcBoardable(const void* v) noexcept {return v!=stubJet;}
 bool stubBoardingOn=true;      // npcai.cpp NpcBoardingOn: NpcBoarding=1 and the native ride as read
 bool NpcBoardingOn() noexcept {return stubBoardingOn;}

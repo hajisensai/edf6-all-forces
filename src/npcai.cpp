@@ -5295,6 +5295,21 @@ bool NpcSweepToggle(const void* const* tops,int n) noexcept {
 }
 bool NpcSweepOn() noexcept { return sweep.on; }
 bool NpcBoardingOn() noexcept { return ok && Cfg().customNpcAi && Cfg().npcBoarding && rideOk; }
+void NpcSeatRoster(const void* vehicle,std::uint8_t (&counts)[5]) noexcept {
+    std::memset(counts,0,sizeof(counts));
+    auto* const v=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+    if(!stepobj::Reads(v,kSeatCount+8) || v[kDead])return;
+    const unsigned n=SeatCount(v);
+    for(unsigned i=0;i<n;++i) {
+        auto* const seat=SeatAt(v,i);
+        if(!stepobj::Reads(seat,kSeatRiderCtrl+8) || SeatRider(seat)!=Rider::other)continue;
+        const auto* const h=At<const unsigned char*>(seat,kSeatRider);
+        if(!stepobj::Reads(h,kHumanRiding+8) || !IsSoldierClassLive(h) || h[kDead] || IsAnyPlayer(h) ||
+           At<const void*>(h,kHumanSeat)!=seat || At<const void*>(h,kHumanRiding)!=v)continue;
+        const int cls=SoldierClassIndex(h);
+        ++counts[cls>=0 && cls<4 ? cls : 4];
+    }
+}
 bool NpcBoardable(const void* vehicle) noexcept {
     __try {return Boardable(static_cast<const unsigned char*>(vehicle));} __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }

@@ -814,10 +814,23 @@ int main() {
             Put<void*>(seat,kSeatRider,human);Put<const void*>(seat,kSeatRiderCtrl,At<const void*>(human,kSelfCtrl));
             Put<std::uint64_t>(seat,kSeatWeaponCount,weapons);
         };
-        Reset();Put<void*>(human,kLeader,nullptr);SeeSquad(human,human,0,npc::Control::free,now);
+        Reset();Put<void*>(human,kLeader,nullptr);
+        unsigned char riderControl[0x10]{};
+        Put<long>(riderControl,8,1);
+        Put<void*>(human,kSelfCtrl,riderControl);
+        SeeSquad(human,human,0,npc::Control::free,now);
         const int k0=kicks;
         seatIn(1,0);
+        std::uint8_t roster[5]{};
+        NpcSeatRoster(vehicle,roster);
+        Expect(roster[0]==1,"the vehicle card lists the seated Ranger");
+        Put<void*>(human,kHumanSeat,SeatAt(vehicle,0));
+        NpcSeatRoster(vehicle,roster);
+        Expect(roster[0]==0,"a stale passenger link is not counted during a seat change");
+        Put<void*>(human,kHumanSeat,SeatAt(vehicle,1));
         Expect(SquadCommand(human,Command{Order::dismount,{}}) && kicks==k0+1 && HumanOnFoot(human),"DISMOUNT takes a passenger off");
+        NpcSeatRoster(vehicle,roster);
+        Expect(roster[0]==0,"the vehicle card removes a dismounted Ranger");
         seatIn(1,1);
         Expect(!SquadCommand(human,Command{Order::dismount,{}}) && kicks==k0+1 && !HumanOnFoot(human) &&
                LastNpcCommandResult().reason==NpcCommandReason::noPassengers,"DISMOUNT leaves a gunner aboard (and says why)");
