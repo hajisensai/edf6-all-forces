@@ -1,11 +1,8 @@
 // The room / HQ screen frame's pure side (src/room_ui.cpp), offline-testable (tests/room_ui_test.cpp):
-//   names       vcRoot, the marker tools/room_layout.py adds to both screens' layouts (our layout installed: the native
-//               整备 button is created only then; tests/room_layout_test.py checks both sides agree)
-//   input       the keyboard and the XInput pad mapped onto room_menu.h Keys; the toggle's pad combination
-//   gate        when the screen's own input is taken away (整备 / the 对战 pages up, and after they close until every
-//               key is up: the key that closed them must not reach the room as a cancel)
+//   input       the XInput pad's bits from the game's own table; whether 整备's system menu key / combination is held
+//   home        when a closed 整备 opens on the screen
 //   screens     which room / HQ object the menu follows when two run at once (the old one retired until it ends)
-//   texts       the native button's label and description in the HUD's language (hudtext.h)
+//   texts       the generator's state, the support units' names (hudtext.h)
 //   catalog     the units 整备's support pages list, from the live support catalog (support_call.h)
 //   crews       a crew's soldier kind (SupportVehicleCrewWeapon / SupportAircraftCrewWeapon), the colours it wears
 //   preview     the crew / vehicle the 整备 support pages' 3D view shows (room_preview.h)
@@ -33,49 +30,15 @@ using hudtext::Tx;
 // The rows a page of the menu model holds (room_menu.h Menu::pageRows).
 inline constexpr int kRows=12;
 static_assert(kRows<=roommenu::kPageMost,"a page shows at most the snapshot's rows");
-// tools/room_layout.py ROOT: at most 7 characters (the game's std::wstring holds it in place, room_ui.cpp Wide).
-inline constexpr const wchar_t* kRootName=L"vcRoot";
 
 // --- Input ---
 // XInput button bits (XINPUT_GAMEPAD_*), the pad map.cpp MapPadButtons reads.
 inline constexpr std::uint16_t kPadUp=0x0001,kPadDown=0x0002,kPadLeft=0x0004,kPadRight=0x0008,kPadBack=0x0020,
     kPadA=0x1000,kPadB=0x2000,kPadX=0x4000,kPadY=0x8000;
-// What is held now: the keyboard's keys (the game window in front) and the first XInput pad.
-struct Raw {
-    bool foreground=false;
-    bool toggleKey=false,up=false,down=false,left=false,right=false,enter=false,escape=false,insert=false,del=false,home=false;
-    bool padOk=false;
-    std::uint16_t pad=0;
-};
-// The menu's keys held now. `combo`: the pad buttons that together toggle (0: none); while all are held they toggle and
-// do nothing else. Nothing is held while the game is not in front.
-inline roommenu::Keys KeysDown(const Raw& r,std::uint16_t combo) noexcept {
-    if(!r.foreground)return roommenu::Keys{};
-    const std::uint16_t pad=r.padOk ? r.pad : 0;
-    const bool comboHeld=combo && (pad&combo)==combo;
-    const std::uint16_t b=comboHeld ? static_cast<std::uint16_t>(pad&~combo) : pad;
-    return roommenu::Keys{r.toggleKey || comboHeld,r.up || (b&kPadUp),r.down || (b&kPadDown),r.left || (b&kPadLeft),
-                          r.right || (b&kPadRight),r.enter || (b&kPadA),r.escape || (b&kPadB),r.insert || (b&kPadX),
-                          r.del || (b&kPadY),r.home || (b&kPadBack)};
-}
-inline constexpr std::uint16_t kPadKnownBits=0xF3FF;
-inline constexpr bool PadToggleAvailable(bool padOk,std::uint16_t combo) noexcept {
-    return padOk && combo && !(combo & static_cast<std::uint16_t>(~kPadKnownBits));
-}
-// The pad combination's name for the hint ("L3+R3"); empty for none.
-inline void PadComboName(std::uint16_t combo,wchar_t* out,std::size_t n) noexcept {
-    struct Bit { std::uint16_t bit; const wchar_t* name; };
-    static constexpr Bit kBits[]={{0x0100,L"LB"},{0x0200,L"RB"},{0x0040,L"L3"},{0x0080,L"R3"},{0x0020,L"Back"},{0x0010,L"Start"},
-        {0x1000,L"A"},{0x2000,L"B"},{0x4000,L"X"},{0x8000,L"Y"},{0x0001,L"Up"},{0x0002,L"Down"},{0x0004,L"Left"},{0x0008,L"Right"}};
-    if(!out || !n)return;
-    out[0]=0;
-    std::size_t used=0;
-    for(const Bit& b:kBits) {
-        if(!(combo&b.bit))continue;
-        const int w=_snwprintf_s(out+used,n-used,_TRUNCATE,L"%ls%ls",used ? L"+" : L"",b.name);
-        if(w<0)return;
-        used+=static_cast<std::size_t>(w);
-    }
+// The key of 整备's system menu (`key`: held now) or its pad combination (all of `combo`'s buttons in `pad`; 0: none) is
+// held, the game in front.
+inline constexpr bool ToggleDown(bool foreground,bool key,std::uint16_t pad,std::uint16_t combo) noexcept {
+    return foreground && (key || (combo && (pad&combo)==combo));
 }
 // The game's own pad table (EDF+0x2136530, two slots 0x4A0 apart, a pointer per channel; the channel's +0x4C held,
 // +0x4D suppressed: 0x1182A00 / 0x1188270): which channel is which XInput button (the writer reads wButtons into them).
@@ -95,43 +58,8 @@ template<class Channel> std::uint16_t PadBits(Channel channel) noexcept {
         }
     return bits;
 }
-inline bool AnyDown(const roommenu::Keys& k) noexcept {
-    return k.toggle || k.up || k.down || k.left || k.right || k.confirm || k.cancel || k.add || k.remove || k.reset;
-}
 
-// A native menu button queues one open after the game's Click dispatch returns. The native weak-screen callback
-// supplies the screen identity; covered / closing / replaced / disabled screens cannot leave a delayed request behind.
-struct NativeEntry {
-    bool attempted=false,ready=false,enabled=false,requested=false;
-};
-inline void NativeEntryInput(NativeEntry& e,bool canUse) noexcept {
-    e.enabled=e.ready && canUse;
-    if(!e.enabled)e.requested=false;
-}
-inline bool NativeEntryClick(NativeEntry& e,bool currentScreen) noexcept {
-    if(!currentScreen || !e.enabled || e.requested)return false;
-    e.requested=true;
-    return true;
-}
-inline bool TakeNativeEntry(NativeEntry& e,bool currentScreen) noexcept {
-    const bool take=currentScreen && e.enabled && e.requested;
-    e.requested=false;
-    return take;
-}
-
-// --- The input gate ---
-// The screen's own input (ctx+8) is taken away while the menu is open, and, once it closes, until every menu key is up:
-// the key that closed it (toggle, cancel = the room's own cancel, confirm on save) is still down then, and the room would
-// read it the next frame (docs/re/room-ui-re.md §1).
-struct Gate { bool latched=false; };
-inline bool TakeInput(Gate& g,bool open,bool anyDown) noexcept {
-    if(open){g.latched=true;return true;}
-    if(g.latched && anyDown)return true;
-    g.latched=false;
-    return false;
-}
-
-// --- 整备 is the picture of the HQ and of the room (AutoSortiePrep; 2026-11-29: 「默认打开房间应该是在出击准备这里，而不是
+// --- 整备 is the picture of the HQ and of the room (2026-11-29: 「默认打开房间应该是在出击准备这里，而不是
 // 地图」, 2026-12-22 on the stock menu and its loadout page: 「这个页面还是会出现。」) ---
 // Whether a closed 整备 opens on the screen now. `seen`: it was opened on this screen object already (a new object, even at
 // a dead one's address, was not). Not seen: at once, input or not (it waits). Seen: when the screen has its input back
@@ -145,9 +73,8 @@ inline bool HomeOpenDue(bool hasInput,bool seen,bool packAsked) noexcept {
 // Two screen objects of the hooked classes can run OnUpdate in the same frames: the HQ's pack switch (pack_switch.cpp)
 // closes the HQ and the script builds the next HQ at once, and the old one keeps updating through its close (the
 // 2026-11-27 run: ~0.27 s of frames from both after every switch). The menu follows one object; a newer one replaces it
-// and the replaced one is retired: its frames pass straight through (nothing of the menu run, nothing created on it)
-// until its destructor runs (Unretire). Without that every frame alternated between the two, forgetting the menu and
-// creating the native 整备 button anew on each (dozens of orphan buttons left in the new HQ's list). When the followed
+// and the replaced one is retired: its frames pass straight through (nothing of the menu run on it)
+// until its destructor runs (Unretire). Without that every frame alternated between the two, forgetting the menu on each. When the followed
 // object itself ends first (its destructor), every retired one may be followed again (ClearRetired): an older object
 // still alive is then the only screen.
 // The destructor hooks may run on another thread than the frames: the retired slots are atomic; the ring index is the
@@ -190,7 +117,7 @@ inline Track TrackScreen(ScreenTrack& t,const void* current,const void* self) no
     return Track::Replaced;
 }
 
-// --- The switches over one screen frame: Enabled && RoomLoadout (`on`) and RoomPreSync ---
+// --- The switches over one screen frame: Enabled (`on`) and RoomPreSync ---
 // Off: the screen's own update is chained with its own ctx and nothing else runs (no key read, no input taken, no
 // pre-sync, no preview; only what the plugin drew on this screen earlier is taken back). The room pre-sync runs only on
 // the online room's screen with both switches on; whenever it stops running (a switch turned off, the HQ, the screen
@@ -208,13 +135,6 @@ inline bool LeaveOnForget(Switches& s) noexcept {
     const bool leave=s.syncing;
     s.syncing=false;
     return leave;
-}
-
-// A text's font colour (HUiTextField +0x2B0, RGBA; room_ui.cpp SetText), the layout's default white, as the game's
-// float4 (RGBA 0..1).
-inline constexpr std::uint32_t kWhite=0xFFFFFFFFu;
-inline void RgbaFloat(std::uint32_t rgba,float out[4]) noexcept {
-    for(int i=0;i<4;++i)out[i]=static_cast<float>((rgba>>(24-8*i))&0xFF)/255.0f;
 }
 
 // --- Labels in the HUD's language ---
@@ -244,10 +164,6 @@ template<class... A> void Put(wchar_t* out,std::size_t n,const wchar_t* format,A
     if(_snwprintf_s(out,n,_TRUNCATE,format,args...)<0 && n)out[n-1]=0;
 }
 }  // namespace detail
-inline const wchar_t* Title(bool dirty) noexcept { return hudtext::Tr(dirty ? Tx::roomTitleUnsaved : Tx::roomTitle); }
-inline void EntryLine(const wchar_t* toggleName,wchar_t* out,std::size_t n) noexcept {
-    detail::Put(out,n,hudtext::Tr(Tx::roomEntry),toggleName && *toggleName ? toggleName : L"-");
-}
 // The generator's state as a line (armory.cpp FillStatus, the 整备 status strip); false when there is nothing to say (idle,
 // or done: 「文件就绪」 said nothing the player acts on, 2026-11-29 「删掉没用的垃圾说明」).
 inline bool GenerateLine(const GenerateStatus& s,wchar_t* out,std::size_t n) noexcept {

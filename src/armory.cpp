@@ -116,8 +116,8 @@ std::atomic<bool> holding{false},mapDrawn{false},mapShown{false};
 // Opened from the world map's title bar, waiting for its screen's input under the closing select (armory_logic.h
 // Arrival): the select's draw paints it over itself (PaintOverSelect).
 std::atomic<bool> overSelect{false};
-// 整备 is the HQ's / the room's own picture (armory.h SetHome): their stock layouts are not drawn at all, open or not.
-std::atomic<bool> homeOn{false};
+// 整备 is the HQ's / the room's own picture (armory.h SetHome): that stock layout is not drawn at all, open or not.
+std::atomic<bool> homeOn[2]{};   // [0] the HQ, [1] the room
 std::atomic<unsigned char*> gone{nullptr};   // a destructor ran on this object since the UI thread last looked
 
 // The render thread's: the renderer, its labels, the viewport last drawn into (for the pointer).
@@ -423,6 +423,7 @@ ar::lookview::LookView lookView;     // the look drawer over lookEdit
 ar::roomws::RoomWorkspaceView roomWsView;
 ar::roomws::Data roomWsData;
 const wchar_t* buttonAsked=nullptr;   // a button of the screen's own layout to press (TakeButtonRequest)
+char memberAsked[ar::roomview::kIdMost]{};   // a member whose own menu of the game's to open (TakeMemberRequest)
 bool readyWanted=false;   // Button_Mission asked: the state it is to reach (the button only toggles)
 bool pressing=false;                  // ...taken: room_ui presses it this frame
 // The workspaces (armory_nav.h Kind) in the order of armory_tabs.h's pages.
@@ -815,6 +816,7 @@ void FillRoom() noexcept {
     }
     roomWsData.chatReady=roomnative::NativeChatReady();
     roomWsData.kickReady=roomnative::NativeKickReady();
+    roomWsData.menuReady=roomnative::NativeMemberReady();
     roomWsView.SetData(&roomWsData);
 }
 
@@ -1026,18 +1028,18 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
 // does this frame: closed for the mission select, waiting under a dialog, the GPU's first frame, a replaced object on
 // its way out. (2026-12-22, the user: 「这个页面还是会出现。」 every such frame used to fall back to the stock menu.)
 // A screen hidden by its own sub-screen (kShown 0: 战历, the settings) draws nothing, as stock.
-std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx,bool homeScreen) noexcept {
+std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx,const std::atomic<bool>* homeScreen) noexcept {
     if(!ctx || !self)return next(self,ctx);
-    const bool home=homeScreen && homeOn.load() && !gpuBroken.load();
+    const bool home=homeScreen && homeScreen->load() && !gpuBroken.load();
     const bool ours=drawOn.load()==self && gone.load()!=self && !gpuBroken.load() && !(holding.load() && mapShown.load());
     if(!home && !ours)return next(self,ctx);
     self[kShownDrawn]=self[kShown];
     const bool painted=ours && (!home || self[kShown]) && Paint(ctx);
     return painted || home ? 0 : next(self,ctx);   // HUiBase::Draw returns nothing (its rax is left over from its last call, unread)
 }
-std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx,true); }
-std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx,true); }
-std::uint64_t __fastcall LobbyDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextLobbyDraw,self,ctx,false); }
+std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx,&homeOn[0]); }
+std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx,&homeOn[1]); }
+std::uint64_t __fastcall LobbyDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextLobbyDraw,self,ctx,nullptr); }
 
 bool Chain(unsigned slotRva,void* hook,DrawFn& next,const char* what) noexcept {
     void** const slot=reinterpret_cast<void**>(image+slotRva);
@@ -1066,8 +1068,8 @@ bool Install() noexcept {
     return installed;
 }
 bool Installed() noexcept { return installed && !gpuBroken.load(); }
-void SetHome(bool on) noexcept { homeOn.store(on); }
-bool Home() noexcept { return homeOn.load(); }
+void SetHome(bool hq,bool room) noexcept { homeOn[0].store(hq);homeOn[1].store(room); }
+bool Home(bool room) noexcept { return homeOn[room].load(); }
 
 namespace {
 DrawFn nextSlots=nullptr;
@@ -1138,9 +1140,9 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
     hubDef.classes=&hubClasses;
     hubDef.room=room;
     hubDef.lobby=where==Where::lobby;
-    hubDef.home=homeOn.load() && !hubDef.lobby;
+    hubDef.home=Home(openRoomNow) && !hubDef.lobby;
     mapAsked=false;
-    buttonAsked=nullptr;
+    buttonAsked=nullptr;memberAsked[0]=0;
     openRoom=room;
     handoff=ar::HandoffState{};
     holding.store(false);
@@ -1193,12 +1195,17 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         CloseNow("its screen changed or ended");
         latched=false;
     }
+    if(state.open && gpuBroken.load()) {   // the screen draws its own layout again: it has its input back too
+        CommitEdits("it cannot be drawn");
+        CloseNow("it cannot be drawn");
+        latched=false;
+    }
     if(!state.open) {
         if(!latched)return false;
         latched=AnyHeld(ReadInput(toggleDown,ar::nav::Typing(hub,hubDef)));
         return latched;
     }
-    hubDef.home=homeOn.load() && !hubDef.lobby;
+    hubDef.home=Home(openRoomNow) && !hubDef.lobby;
     if(!hasInput && hubDef.home && arrival==ar::Arrival::none) {
         // Something of the game's over the screen (a dialog, a sub-screen, a transition): 整备 is the screen's picture, so
         // it stays, reads nothing, and goes on when the screen has its input again.
@@ -1284,6 +1291,10 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             if(roomnative::KickNativeMember(openOn,ra.memberId))
                 ar::Note(state,EDF_TR(L"已发起踢出请求"),false);
             else ar::Note(state,EDF_TR(L"无法踢出该成员"),true);
+            break;
+        case ar::roomws::ActionKind::memberMenu:
+            CommitEdits("member menu");
+            std::memcpy(memberAsked,ra.memberId,sizeof(memberAsked));
             break;
         case ar::roomws::ActionKind::sendChat:
             if(!roomnative::SendNativeChat(ra.chatText))
@@ -1384,7 +1395,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         return true;   // this frame's keys were ours
     }
     Publish(true);
-    pressing=buttonAsked && !AnyHeld(in) && !in.held[ar::kMouseLeft];   // the key that asked is up: the sub-screen it opens does not read it too
+    pressing=(buttonAsked || memberAsked[0]) && !AnyHeld(in) && !in.held[ar::kMouseLeft];   // the key that asked is up: the sub-screen it opens does not read it too
     return true;
 }
 
@@ -1435,7 +1446,7 @@ bool TakeMapRequest() noexcept {
     return asked;
 }
 const wchar_t* TakeButtonRequest() noexcept {
-    if(state.open && !pressing)return nullptr;
+    if(!buttonAsked || (state.open && !pressing))return nullptr;
     const wchar_t* const name=buttonAsked;
     buttonAsked=nullptr;pressing=false;
     // the game changed the ready state itself while the keys were still down (the host's new mission): a press would undo it
@@ -1448,8 +1459,16 @@ void ButtonRefused(const wchar_t* name) noexcept {
     if(state.open)ar::Note(state,said);
     else ar::CopyText(noteNext,ar::kTextMost,said);
 }
+const char* TakeMemberRequest() noexcept {
+    static char id[ar::roomview::kIdMost];   // the UI thread's, until the next request
+    if(!memberAsked[0] || (state.open && !pressing))return nullptr;
+    std::memcpy(id,memberAsked,sizeof(id));
+    memberAsked[0]=0;pressing=false;
+    return id;
+}
+void MemberRefused() noexcept { ar::Note(state,EDF_TR(L"打不开这名成员的菜单（可能刚离开房间）"),true); }
 int LastTab() noexcept { return hub.drawer>=0 && hub.drawer<ar::nav::kKinds ? hub.drawer : -1; }
-bool Busy() noexcept { return state.open || handoff.phase!=ar::Handoff::none || mapAsked || buttonAsked; }
+bool Busy() noexcept { return state.open || handoff.phase!=ar::Handoff::none || mapAsked || buttonAsked || memberAsked[0]; }
 void MapPressed(bool pressed) noexcept {
     if(handoff.phase!=ar::Handoff::asked)return;
     mapDrawn.store(false);
@@ -1478,7 +1497,7 @@ void Forget() noexcept {
     CloseNow("forgotten: a mission starting, the screen left or the plugin off");
     latched=false;
     mapAsked=false;
-    buttonAsked=nullptr;
+    buttonAsked=nullptr;memberAsked[0]=0;
 }
 
 void ScreenGone(unsigned char* self) noexcept {

@@ -57,11 +57,8 @@ using ShareAddressesFn=std::uint32_t(__cdecl*)(char* out,std::uint32_t size);
 using JoinAddressesFn=std::uint32_t(__cdecl*)(const char* addresses);
 
 bool ready=false;
-bool held=false;            // Ctrl+Shift+C / V down last frame (one action per press)
 bool commandLineDone=false; // +connect_lobby looked at (once a run)
 nativedialog::Handle dialog{};
-std::uint64_t pendingLobby=0;   // the lobby the open 加入 dialog asks about
-char pendingDirect[kDirectSize]{};   // and the host addresses its invite named ("" none)
 wchar_t dialogTitle[320]{};
 
 struct Text { const wchar_t* t[4]; };
@@ -102,13 +99,9 @@ constexpr Text kBadCheck{{L"The room code does not check out (mistyped?).",L"房
 constexpr Text kSameRoom{{L"You are already in this room.",L"已经在这个房间里了。",L"已經在這個房間裡了。",L"すでにこのルームにいます。"}};
 constexpr Text kNotReady{{L"The game's Steam invites are not ready: not joined.",L"游戏的 Steam 邀请还没就绪，未加入。",
     L"遊戲的 Steam 邀請還沒就緒，未加入。",L"ゲームの Steam 招待が準備できていないため、参加しませんでした。"}};
-constexpr Text kJoin{{L"Join",L"加入",L"加入",L"参加"}};
-constexpr Text kCancel{{L"Cancel",L"取消",L"取消",L"キャンセル"}};
 constexpr Text kOk{{L"OK",L"确定",L"確定",L"OK"}};
 
-constexpr std::uint64_t kIdJoin=1,kIdClose=2;
-
-bool KeyDown(int vk) noexcept { return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0; }  // gives way to the map
+constexpr std::uint64_t kIdClose=1;
 
 std::uint64_t CurrentLobby() noexcept {
     std::uint64_t lobby=0;
@@ -194,16 +187,12 @@ bool ReadClipboard(wchar_t* out,std::size_t size) noexcept {
     return ok;
 }
 
-void Show(const wchar_t* title,bool ask) noexcept {
+void Show(const wchar_t* title) noexcept {
     if(dialog.object){nativedialog::CloseDialog(dialog);}
     wcsncpy_s(dialogTitle,title,_TRUNCATE);
-    nativedialog::Button buttons[2];
-    int n=0;
-    if(ask){buttons[n++]={Say(kJoin),kIdJoin};buttons[n++]={Say(kCancel),kIdClose};}
-    else buttons[n++]={Say(kOk),kIdClose};
-    if(!nativedialog::NativeDialogReady() || !nativedialog::OpenDialog(dialogTitle,buttons,n,0,&dialog)) {
+    const nativedialog::Button button{Say(kOk),kIdClose};
+    if(!nativedialog::NativeDialogReady() || !nativedialog::OpenDialog(dialogTitle,&button,1,0,&dialog)) {
         dialog=nativedialog::Handle{};
-        if(ask)pendingLobby=0;
         Log("ROOMSHARE the game's dialog did not open (ready=%d): %ls",nativedialog::NativeDialogReady(),title);
     }
 }
@@ -236,75 +225,8 @@ bool Join(std::uint64_t lobby,const char* from,const char* direct="") noexcept {
     return done;
 }
 
-void Copy(bool room) noexcept {
-    const std::uint64_t lobby=room ? CurrentLobby() : 0;
-    if(!lobby){Log("ROOMSHARE copy: no Steam lobby (room screen=%d)",room);Show(Say(kNoRoom),false);return;}
-    const std::uint64_t me=MySteamId();
-    if(!me){Log("ROOMSHARE copy: this player's SteamID unreadable");Show(Say(kNoSteamId),false);return;}
-    wchar_t text[2048],code[32];
-    char direct[kDirectSize];
-    ShareAddresses(direct);
-    const int protocol=static_cast<int>(kAllForcesRoomProtocol);
-    if(!FormatInvite(static_cast<int>(hudtext::InUse()),protocol,lobby,me,direct,text,std::size(text)) ||
-       !FormatCode(protocol,lobby,code,std::size(code)))
-        return;
-    if(!PutClipboard(text)){Log("ROOMSHARE copy: the clipboard refused (%lu)",GetLastError());Show(Say(kNoClipboard),false);return;}
-    Log("ROOMSHARE copied the invitation of lobby %llu as %ls (direct addresses: %s)",static_cast<unsigned long long>(lobby),
-        code,direct[0] ? direct : "none");
-    wchar_t title[320];
-    if(direct[0]) {
-        char first[80]{};
-        for(std::size_t i=0;i+1<sizeof(first) && direct[i] && direct[i]!=' ';++i)first[i]=direct[i];
-        std::swprintf(title,std::size(title),Say(kCopiedDirect),code,first);
-    } else std::swprintf(title,std::size(title),Say(kCopied),code);
-    Show(title,false);
-}
-
-void Paste() noexcept {
-    wchar_t text[2048];
-    ReadClipboard(text,std::size(text));
-    const int ours=static_cast<int>(kAllForcesRoomProtocol);
-    const Parsed p=ParseInvite(text,ours);
-    Log("ROOMSHARE paste: found %d (lobby %llu, protocol %d, direct addresses: %s)",static_cast<int>(p.found),
-        static_cast<unsigned long long>(p.lobby),p.protocol,p.direct[0] ? p.direct : "none");
-    wchar_t title[320];
-    switch(p.found) {
-    case Found::otherProtocol: std::swprintf(title,std::size(title),Say(kOtherProtocol),p.protocol,ours);Show(title,false);return;
-    case Found::otherApp: Show(Say(kOtherApp),false);return;
-    case Found::badCheck: Show(Say(kBadCheck),false);return;
-    case Found::addressOnly: Show(Say(kAddressOnly),false);return;
-    case Found::none: Show(Say(kNothing),false);return;
-    default: break;
-    }
-    if(p.lobby==CurrentLobby()){Show(Say(kSameRoom),false);return;}
-    wchar_t name[32];
-    if(!FormatCode(ours,p.lobby,name,std::size(name)))return;
-    if(p.direct[0]) {
-        char first[80]{};
-        for(std::size_t i=0;i+1<sizeof(first) && p.direct[i] && p.direct[i]!=' ';++i)first[i]=p.direct[i];
-        std::swprintf(title,std::size(title),Say(kAskJoinDirect),name,first);
-    } else std::swprintf(title,std::size(title),Say(kAskJoin),name);
-    pendingLobby=p.lobby;
-    std::memcpy(pendingDirect,p.direct,sizeof(pendingDirect));
-    Show(title,true);
-}
-
 void DriveDialog() noexcept {
-    if(!dialog.object)return;
-    std::uint64_t id=0;
-    if(nativedialog::TakePicked(dialog,&id) && id==kIdJoin && pendingLobby) {
-        const std::uint64_t lobby=pendingLobby;
-        char direct[kDirectSize];
-        std::memcpy(direct,pendingDirect,sizeof(direct));
-        pendingLobby=0;
-        pendingDirect[0]=0;
-        nativedialog::CloseDialog(dialog);
-        if(!Join(lobby,"pasted",direct))Show(Say(kNotReady),false);
-        return;
-    }
-    if(nativedialog::DialogAlive(dialog))return;
-    nativedialog::ForgetDialog(dialog);
-    pendingLobby=0;
+    if(dialog.object && !nativedialog::DialogAlive(dialog))nativedialog::ForgetDialog(dialog);
 }
 }  // namespace
 
@@ -320,24 +242,15 @@ bool InstallRoomShare() noexcept {
     return true;
 }
 
-void RoomShareTick(bool idle,bool room) noexcept {
+void RoomShareTick(bool idle) noexcept {
     if(!ready)return;
     DriveDialog();
-    if(!idle){held=true;return;}   // keys down while something was over the screen do not act once it goes
-    if(!commandLineDone) {
-        commandLineDone=true;
-        if(const std::uint64_t lobby=ConnectLobby(GetCommandLineW())) {
-            Log("ROOMSHARE +connect_lobby %llu on the command line (Steam started the game to join it)",static_cast<unsigned long long>(lobby));
-            if(lobby!=CurrentLobby() && !Join(lobby,"+connect_lobby"))Show(Say(kNotReady),false);
-        }
+    if(!idle || commandLineDone)return;
+    commandLineDone=true;
+    if(const std::uint64_t lobby=ConnectLobby(GetCommandLineW())) {
+        Log("ROOMSHARE +connect_lobby %llu on the command line (Steam started the game to join it)",static_cast<unsigned long long>(lobby));
+        if(lobby!=CurrentLobby() && !Join(lobby,"+connect_lobby"))Show(Say(kNotReady));
     }
-    const bool ctrlShift=KeyDown(VK_CONTROL) && KeyDown(VK_SHIFT);
-    const bool copy=ctrlShift && KeyDown('C'),paste=ctrlShift && KeyDown('V');
-    const bool was=held;
-    held=copy || paste;
-    if(was || dialog.object)return;
-    if(copy)Copy(room);
-    else if(paste)Paste();
 }
 
 bool CopyInviteDirect(bool room,wchar_t* noteOut,std::size_t noteCap) noexcept {

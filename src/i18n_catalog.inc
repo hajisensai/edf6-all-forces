@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1131
+inline constexpr Entry kPack_en[]={   // en: 1134
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -126,6 +126,7 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0x18FA7D3D4A2510C9ull,L"Warp Out / Reappear"},   // 跃迁消失／再现
     {0x1958A9270B2C746Cull,L"4.1 Shield Bearer ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"This EDF6Coop build (version unreadable)"},   // 这个 EDF6Coop（读不出版本）
+    {0x19B0EE24B1FE088Dull,L"Open"},   // 打开
     {0x19BB56944A3E8EE8ull,L"Fit"},   // 装上
     {0x19BC20AB652E5665ull,L"Mission pack"},   // 切换任务包
     {0x19BD1F0E0B2FAD48ull,L"Tail Anchor"},   // 尾型锚塔
@@ -410,6 +411,7 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0x5FB96153D6B83EE1ull,L"Fire Spines"},   // 针弹射击
     {0x5FCAE852B8108E68ull,L"Panel: Enhance"},   // 面板强化
     {0x5FD2B6C7AD272A84ull,L"Command Vehicle"},   // 指挥车
+    {0x6128B5082146ECFFull,L"Could not open this member's menu (they may have just left)"},   // 打不开这名成员的菜单（可能刚离开房间）
     {0x612B57E7D70709B4ull,L"High Breath"},   // 上方吐息
     {0x61306D6B26FE1B47ull,L"Aggressor Beta"},   // 侵略生物β
     {0x6133D56B270101D6ull,L"Aggressor Gamma"},   // 侵略生物γ
@@ -1059,6 +1061,7 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0xEF3DD8156D5FC1AAull,L"Tank·Empty delivery"},   // 坦克·空车交付
     {0xEF65F5CC2BB27170ull,L"The room's mission pack is \"%ls\". It is installed here, but the load hook that converts mission numbers for the pack's save is not installed (log: CALLS ownership), so this mission pack cannot be used.\n\nPlease send the log to the author."},   // 房间的任务包是「%ls」。本机装了它，但给任务包存档换算关号的读档钩子没有装上（日志 CALLS ownership），...
     {0xEF692A8FFEA1E4A2ull,L"Team Setup"},   // 全员编排
+    {0xEFBAAD1A306CEEB2ull,L"More"},   // 更多
     {0xF05AF56496ED68FCull,L"Aggressor Alpha 04"},   // 侵略生物α 04
     {0xF079B31A310FD4ECull,L"Replace"},   // 更换
     {0xF0AAA53C4725CCCEull,L"Accept Shared Preset"},   // 收下队友的方案
@@ -1136,7 +1139,7 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0xFFC35BDEA71D655Dull,L"Support Aircraft"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1134
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1259,6 +1262,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0x18FA7D3D4A2510C9ull,L"躍遷消失／再現"},   // 跃迁消失／再现
     {0x1958A9270B2C746Cull,L"4.1 護盾運載者 ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"這個 EDF6Coop（讀不出版本）"},   // 这个 EDF6Coop（读不出版本）
+    {0x19B0EE24B1FE088Dull,L"打開"},   // 打开
     {0x19BB56944A3E8EE8ull,L"裝上"},   // 装上
     {0x19BC20AB652E5665ull,L"切換任務包"},   // 切换任务包
     {0x19BD1F0E0B2FAD48ull,L"尾型錨塔"},   // 尾型锚塔
@@ -1543,6 +1547,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0x5FB96153D6B83EE1ull,L"針彈射擊"},   // 针弹射击
     {0x5FCAE852B8108E68ull,L"面板強化"},   // 面板强化
     {0x5FD2B6C7AD272A84ull,L"指揮車"},   // 指挥车
+    {0x6128B5082146ECFFull,L"打不開這名成員的選單（可能剛離開房間）"},   // 打不开这名成员的菜单（可能刚离开房间）
     {0x612B57E7D70709B4ull,L"上方吐息"},   // 上方吐息
     {0x61306D6B26FE1B47ull,L"侵略生物β"},   // 侵略生物β
     {0x6133D56B270101D6ull,L"侵略生物γ"},   // 侵略生物γ
@@ -2192,6 +2197,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0xEF3DD8156D5FC1AAull,L"坦克·空車交付"},   // 坦克·空车交付
     {0xEF65F5CC2BB27170ull,L"房間的任務包是「%ls」。本機裝了它，但給任務包存檔換算關號的讀檔鉤子沒有裝上（日誌 CALLS ownership），所以不能使用這個任務包。\n\n請把日誌發給作者。"},   // 房间的任务包是「%ls」。本机装了它，但给任务包存档换算关号的读档钩子没有装上（日志 CALLS ownership），...
     {0xEF692A8FFEA1E4A2ull,L"全員編排"},   // 全员编排
+    {0xEFBAAD1A306CEEB2ull,L"更多"},   // 更多
     {0xF05AF56496ED68FCull,L"侵略生物α 04"},   // 侵略生物α 04
     {0xF079B31A310FD4ECull,L"更換"},   // 更换
     {0xF0AAA53C4725CCCEull,L"收下隊友的方案"},   // 收下队友的方案
@@ -2269,7 +2275,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0xFFC35BDEA71D655Dull,L"支援飛機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1131
+inline constexpr Entry kPack_ja[]={   // ja: 1134
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2392,6 +2398,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0x18FA7D3D4A2510C9ull,L"ワープ消失／再出現"},   // 跃迁消失／再现
     {0x1958A9270B2C746Cull,L"4.1 シールドベアラー ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"この EDF6Coop（バージョンを読み取れません）"},   // 这个 EDF6Coop（读不出版本）
+    {0x19B0EE24B1FE088Dull,L"開く"},   // 打开
     {0x19BB56944A3E8EE8ull,L"装着"},   // 装上
     {0x19BC20AB652E5665ull,L"ミッションパック切替"},   // 切换任务包
     {0x19BD1F0E0B2FAD48ull,L"テール型アンカー塔"},   // 尾型锚塔
@@ -2676,6 +2683,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0x5FB96153D6B83EE1ull,L"針弾射撃"},   // 针弹射击
     {0x5FCAE852B8108E68ull,L"パネルを強化"},   // 面板强化
     {0x5FD2B6C7AD272A84ull,L"指揮車"},   // 指挥车
+    {0x6128B5082146ECFFull,L"このメンバーのメニューを開けません（退室した可能性があります）"},   // 打不开这名成员的菜单（可能刚离开房间）
     {0x612B57E7D70709B4ull,L"上方ブレス"},   // 上方吐息
     {0x61306D6B26FE1B47ull,L"巨大生物β"},   // 侵略生物β
     {0x6133D56B270101D6ull,L"巨大生物γ"},   // 侵略生物γ
@@ -3325,6 +3333,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0xEF3DD8156D5FC1AAull,L"戦車·無人で引き渡し"},   // 坦克·空车交付
     {0xEF65F5CC2BB27170ull,L"ルームのミッションパックは「%ls」です。このPCにはインストールされていますが、ミッションパックのセーブ用にステージ番号を換算するロードフックが組み込まれていません（ログ CALLS ownership）。そのためこのミッションパックは使用できません。\n\nログを作者に送ってください。"},   // 房间的任务包是「%ls」。本机装了它，但给任务包存档换算关号的读档钩子没有装上（日志 CALLS ownership），...
     {0xEF692A8FFEA1E4A2ull,L"全員の編成"},   // 全员编排
+    {0xEFBAAD1A306CEEB2ull,L"その他"},   // 更多
     {0xF05AF56496ED68FCull,L"巨大生物α 04"},   // 侵略生物α 04
     {0xF079B31A310FD4ECull,L"交換"},   // 更换
     {0xF0AAA53C4725CCCEull,L"共有プリセットを受け取る"},   // 收下队友的方案
@@ -3402,4 +3411,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0xFFC35BDEA71D655Dull,L"支援航空機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1131},{kPack_zh_TW,1131},{kPack_ja,1131}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1134},{kPack_zh_TW,1134},{kPack_ja,1134}};

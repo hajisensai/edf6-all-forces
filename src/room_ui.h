@@ -1,7 +1,6 @@
-// The room / HQ support loadout menu's screen (docs/plans/feature-2026-10-12-room-loadout-menu.md stage 4; room_ui.cpp): the
-// online room's (HUiRoom) and the offline HQ's (HUiHQMain) OnUpdate chained, the menu (room_menu.h) stepped from the
-// keyboard and pad or its native menu Button Click, the screen's own input taken while it is open, and drawn into the elements tools/room_layout.py adds
-// to their layouts (room_ui_logic.h decides what; the game's own TextField / ColorChipBox / texture skins draw it).
+// The online room's (HUiRoom) and the offline HQ's (HUiHQMain) screen frame (room_ui.cpp; docs/re/room-ui-re.md): their
+// OnUpdate chained, 整备 (armory.h) kept open as their picture, the screen's own input taken away under it, what 整备 asks of
+// the screen done, the room's pre-sync (room_sync.h) ticked.
 #pragma once
 namespace crew {
 // At load: checks the code it calls and chains both OnUpdates (reading each slot's current value: EDF6Coop chains the

@@ -41,6 +41,7 @@
 #include "room_sync.h"
 #include "armory_tabs.h"
 #include "ui_fit.h"
+#include "worldmap.h"
 #include "room_ui_logic.h"
 #include "support_call.h"
 #include "support_config.h"
@@ -363,162 +364,6 @@ Shared Find(unsigned char* self,const wchar_t* name) noexcept {
     __try { reinterpret_cast<FindFn>(image+kFind)(self,&s,&n); } __except(EXCEPTION_EXECUTE_HANDLER){ s=Shared{}; }
     return s;
 }
-void Show(void* component,bool shown) noexcept {
-    __try { static_cast<unsigned char*>(component)[kShown]=shown ? 1 : 0; } __except(EXCEPTION_EXECUTE_HANDLER){}
-}
-// Called by the game's own weak-screen member callback, after native Button mouse/keyboard/pad activation.
-// Only queue here: changing the preview/menu while Component::Click is traversing its action list would be reentrant.
-void __fastcall NativeEntryClicked(unsigned char* self,void*) noexcept {
-    const bool current=self==st.self && followed.load()==self && !followedGone.load() &&
-                       Cfg().enabled && Cfg().roomLoadout;
-    NativeEntryClick(st.nativeEntry,current);
-}
-void __fastcall NativeEntryFocused(unsigned char* self,void*) noexcept {
-    if(self==st.self && followed.load()==self && !followedGone.load()) {
-        st.nativeFocused=true;
-        st.written.key[kSlotNativeDesc]=~0ull;
-    }
-}
-void __fastcall NativeEntryUnfocused(unsigned char* self,void*) noexcept {
-    if(self==st.self && followed.load()==self && !followedGone.load())st.nativeFocused=false;
-}
-bool BindNativeEntryAction(unsigned char* self,void* button,const wchar_t* event,NativeClickFn callback) noexcept {
-    Shared weak{},action{};
-    reinterpret_cast<ScreenWeakFn>(image+kScreenWeak)(self,&weak);
-    if(!weak.control)return false;
-    const MemberClick member{callback,0,0};
-    reinterpret_cast<MakeClickFn>(image+kMakeClick)(&action,&weak,&member); // consumes weak, owns native weak lifetime
-    bool bound=action.object && action.control;
-    if(bound && !st.room) {
-        // The native specializations share the weak reference and member pointer layout.
-        // Install the HQ dispatcher on this action before registration so it can weak-lock HUiHQMain.
-        auto& table=*static_cast<const void**>(action.object);
-        bound=table==image+kRoomActionTable;
-        if(bound)table=image+kHqActionTable;
-    }
-    if(bound)reinterpret_cast<AddActionFn>(image+kAddAction)(button,event,&action); // copies, does not consume
-    Release(action);
-    return bound;
-}
-void MoveNativeEntryFocus(unsigned char* self) noexcept {
-    const wchar_t* names[2]={st.room ? L"Button_Mission" : L"ButtonGotoSelectMission",
-                             st.room ? L"Button_Exit" : L"ButtonGotoTitle"};
-    for(const wchar_t* name:names) {
-        Shared target=Find(self,name);
-        const bool enabled=target.object && target.control && static_cast<const unsigned char*>(target.object)[kComponentEnabled];
-        if(enabled)reinterpret_cast<FocusComponentFn>(image+kFocusComponent)(target.object,true);
-        Release(target);
-        if(enabled)return;
-    }
-}
-void NativeEntryVisible(unsigned char* self,void* button,bool visible) noexcept {
-    reinterpret_cast<EnableComponentFn>(image+kEnableComponent)(button,visible);
-    if(!visible) {
-        // Parent navigation precedes its children's pending->current update. Commit *our* button's disable now:
-        // otherwise a hidden entry can still be selected for one frame. Showing uses the native transition path.
-        static_cast<unsigned char*>(button)[kComponentEnabled]=0;
-        if(reinterpret_cast<HasFocusFn>(image+kHasFocus)(button))MoveNativeEntryFocus(self);
-    }
-    Show(button,visible);
-}
-void EnsureNativeEntry(unsigned char* self) noexcept {
-    if(st.nativeEntry.attempted || !nativeEntryOk)return;
-    st.nativeEntry.attempted=true;
-    // Old/foreign layouts can keep using the hotkey. Never create a button outside our installed layout contract.
-    Shared root=Find(self,kRootName);
-    const bool installed=root.object!=nullptr;
-    Release(root);
-    if(!installed)return;
-    Shared parent=Find(self,st.room ? L"ButtonsGroup" : L"LeftButtonsBase2");
-    if(!parent.object || !parent.control){Release(parent);return;}
-    InterlockedIncrement(&parent.control->uses);
-    Shared parentCopy=parent,button{};
-    reinterpret_cast<CreateButtonFn>(image+kCreateButton)(self,&button,&parentCopy,kNativeEntryName); // consumes copy
-    Release(parent);
-    if(!button.object || !button.control){Release(button);Log("ROOMUI native entry absent: reinstall layouts; hotkey remains available");return;}
-    // Disable before binding too: a failed weak/action allocation must never leave a hidden focusable Button behind.
-    NativeEntryVisible(self,button.object,false);
-    st.nativeEntry.ready=BindNativeEntryAction(self,button.object,L"Click",&NativeEntryClicked);
-    if(st.nativeEntry.ready) {
-        BindNativeEntryAction(self,button.object,L"focus",&NativeEntryFocused);
-        BindNativeEntryAction(self,button.object,L"kill_focus",&NativeEntryUnfocused);
-        st.nativeButton=button;
-    } else Release(button);
-    Log("ROOMUI native %s menu entry=%d (stock Button Click/focus, native weak-screen lifetime)",
-        st.room ? "room" : "HQ",st.nativeEntry.ready);
-}
-void NativeEntryDisplay(unsigned char* self,bool shown) noexcept {
-    if(!st.nativeEntry.ready)return;
-    const Shared& button=st.nativeButton;
-    if(button.object && button.control) {
-        const wchar_t* label=Title(false);
-        if(st.nativeLabel!=label) {
-            Shared text=LockButtonLabel(button.object);
-            if(text.object) {
-                // Button owns ui::TextField, not HUiTextField: its native SetText accepts a nullable font override.
-                reinterpret_cast<SetButtonTextFn>(image+kSetButtonText)(text.object,label,nullptr);
-                if(Cfg().debug && !st.nativeLabel)Log("ROOMUI native %s button label initialized",st.room ? "room" : "HQ");
-                st.nativeLabel=label;
-            }
-            Release(text);
-        }
-        NativeEntryVisible(self,button.object,shown && st.nativeLabel!=nullptr);
-    }
-}
-// The stock class / weapon select entries (HQ ButtonGotoSelectArmy and split screen's 2P pair -> lyt_HUiHQSoldierSelect,
-// the room's Button_Weapon -> Request_Equipment) go: 整备 is the one place weapons and the class are picked (6 classes;
-// the stock screens know 4; split screen's second player is edited there too). Every frame: the screen's own update may
-// enable them again. RoomLoadout turned off mid-screen does not bring them back (the stock state they had is not known):
-// the next time the screen is built it has them.
-void HideStockEntries(unsigned char* self) noexcept {
-    if(!nativeEntryOk || !armoryui::Installed())return;   // no 整备 (its contracts refused): the stock entries are the way in
-    if(!armoryui::Home() && !st.nativeEntry.ready)return;   // AutoSortiePrep=0 and no 整备 button bound: the same
-    static constexpr const wchar_t* kRoom[]={L"Button_Weapon"};
-    static constexpr const wchar_t* kHq[]={L"ButtonGotoSelectArmy",L"ButtonGotoSelectArmy2P_1",L"ButtonGotoSelectArmy2P_2"};
-    const wchar_t* const* const names=st.room ? kRoom : kHq;
-    const int n=static_cast<int>(st.room ? std::size(kRoom) : std::size(kHq));
-    int hidden=0;
-    for(int i=0;i<n;++i) {
-        Shared button=Find(self,names[i]);
-        __try {
-            if(button.object && button.control){NativeEntryVisible(self,button.object,false);++hidden;}
-        } __except(EXCEPTION_EXECUTE_HANDLER){}
-        Release(button);
-    }
-    if(!st.stockHidden) {
-        st.stockHidden=true;
-        Log("ROOMUI %d of the %s's %d stock loadout buttons in its layout: hidden, 整备 picks the weapons and the class",
-            hidden,st.room ? "room" : "HQ",n);
-    }
-}
-// A TextField's text, font colour and shown flag (the canonical call: index by name, then the TextField at it, 0x886800).
-// No text: the empty text (what SetText gives a null one: 0x86369F), as the layout file has it.
-void SetText(unsigned char* self,int slot,const wchar_t* name,const wchar_t* text,std::uint32_t rgba=kWhite) noexcept {
-    const bool shown=text && *text;
-    if(!Changed(slot,Hash(text,rgba,shown)))return;
-    const WideString n=Wide(name);
-    Shared field{},node{};
-    bool done=false;
-    __try {
-        const int index=reinterpret_cast<FindIndexFn>(image+kFindIndex)(self,&n);
-        if(index>=0) {
-            reinterpret_cast<AtFn>(image+kTextAt)(self,&field,index);
-            reinterpret_cast<AtFn>(image+kComponentAt)(self,&node,index);
-        }
-        // SetText does nothing while the field has no font yet (+0x228 null: its first instruction): not written then.
-        done=field.object && *reinterpret_cast<void* const*>(static_cast<unsigned char*>(field.object)+kTextFont);
-        if(done) {
-            reinterpret_cast<SetTextFn>(image+kSetText)(field.object,shown ? text : L"");
-            float colour[4];
-            RgbaFloat(rgba,colour);
-            std::memcpy(static_cast<unsigned char*>(field.object)+kFontColour,colour,sizeof(colour));
-        }
-        if(node.object)Show(node.object,shown);
-    } __except(EXCEPTION_EXECUTE_HANDLER){ done=false; }
-    Release(field);
-    Release(node);
-    if(!done)st.written.key[slot]=~0ull;   // tried again next frame
-}
 // --- 整备 opened (armory.h) over st.menu loaded from the ini now (Opened) ---
 void OpenArmory(unsigned char* self,armoryui::Where where,int tab=-1,bool waitInput=false,bool overMap=false) noexcept {
     Opened();
@@ -527,10 +372,10 @@ void OpenArmory(unsigned char* self,armoryui::Where where,int tab=-1,bool waitIn
 }
 armoryui::Where Here() noexcept { return st.room ? armoryui::Where::room : armoryui::Where::hq; }
 
-// --- 出击准备 opened by itself, once per HQ / room screen object (room_ui_logic.h AutoOpenDue) ---
-// The screen object it was tried on (opened or not), cleared by that object's destructor (HqGoneHook / RoomGoneHook): a
-// new screen at its address is a new screen (every return from a mission builds a new HQ: docs/re/worldmap-hq-open-re.md §1;
-// every room created / joined a new HUiRoom).
+// --- 整备 kept open on the screen (room_ui_logic.h HomeOpenDue) ---
+// The screen object it was opened on, cleared by that object's destructor (HqGoneHook / RoomGoneHook): a new screen at its
+// address is a new screen (every return from a mission builds a new HQ: docs/re/worldmap-hq-open-re.md §1; every room
+// created / joined a new HUiRoom).
 std::atomic<unsigned char*> autoTried{nullptr};
 Shared* __fastcall ApplyInfoTarget(ApplyInfo* info) noexcept { return info->target; }
 void* const kApplyInfoVtable[]={reinterpret_cast<void*>(&ApplyInfoTarget)};
@@ -547,7 +392,7 @@ const char* Press(unsigned char* self,Shared& button) noexcept {
     return nullptr;
 }
 bool PressNamedButton(unsigned char* self,const wchar_t* name) noexcept {
-    if(!pressOk || !name || !*name)return false;
+    if(!name || !*name)return false;
     Shared button=Find(self,name);
     bool enabled=false;
     __try { enabled=button.object && button.control && static_cast<const unsigned char*>(button.object)[kComponentEnabled]; }
@@ -568,27 +413,27 @@ void AutoGone(unsigned char* self) noexcept {
     unsigned char* tried=self;
     autoTried.compare_exchange_strong(tried,nullptr);
 }
-// Whether 整备 is the picture of the screens (armory.h SetHome): the switches, and everything it needs checked out.
-bool HomeOn() noexcept { return Cfg().enabled && Cfg().roomLoadout && Cfg().autoSortiePrep && armoryui::Installed() && pressOk; }
+// Whether 整备 is the picture of that screen (armory.h SetHome): the plugin on, 整备 drawable, and the screen's own frames
+// ours (a room whose update could not be chained has nobody to open 整备 on it: wholly stock, never an empty screen).
+bool HomeOn(const Screen& screen) noexcept { return Cfg().enabled && armoryui::Installed() && screen.ok; }
+void PublishHome() noexcept { armoryui::SetHome(HomeOn(screens[1]),HomeOn(screens[0])); }
 // In the followed screen's frame: 整备 kept open on it. From its first frame, before it has its input (drawn, waiting);
 // after that only when the screen has its input and nothing of ours is on the way (the mission select asked, a pack
 // switch, for which the HQ needs its input).
 void KeepArmory(unsigned char* self,bool hasInput) noexcept {
-    if(!armoryui::Home() || armoryui::Busy() || !HomeOpenDue(hasInput,autoTried.load()==self,PackSwitchAsked()))return;
+    if(!armoryui::Home(st.room) || armoryui::Busy() || !HomeOpenDue(hasInput,autoTried.load()==self,PackSwitchAsked()))return;
     const bool first=autoTried.load()!=self;
     autoTried.store(self);
     OpenArmory(self,Here(),first ? -1 : armoryui::LastTab(),!hasInput);
 }
 
 // --- One frame of either screen ---
-// Off (Enabled / RoomLoadout turned 0 since the load): the screen's own update with its own ctx, nothing read; the menu
-// dropped, the preview put back, and what the menu drew on this screen taken back (write-on-change: once).
+// Off (the plugin's Enabled turned 0 since the load): the screen's own update with its own ctx, nothing read; 整备 dropped,
+// the preview put back.
 std::uint64_t Off(Screen& screen,unsigned char* self,void* ctx) noexcept {
-    if(armoryui::IsOpen())Log("ROOMUI 整备 closed: RoomLoadout / Enabled turned off");
+    if(armoryui::IsOpen())Log("ROOMUI 整备 closed: Enabled turned off");
     armoryui::Forget();st.armoryTake=false;
-    armoryui::SetHome(false);
-    st.held=rm::Keys{};st.gate=Gate{};
-    NativeEntryInput(st.nativeEntry,false);NativeEntryDisplay(self,false);
+    PublishHome();
     HidePreview();
     roompreview::TickPreview(false);
     return screen.next(self,ctx);
@@ -598,32 +443,25 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     if(resetAsked.exchange(false)) {
         Log("ROOMUI a mission started since the last screen frame: the room is left, the menu dropped");
         ForgetMenu();
-        st.held=rm::Keys{};
     }
     if(!Follow(self,screen.room))return screen.next(self,ctx);   // a replaced object finishing: nothing of the menu
     PvpRoomTick();       // capability advertisement only; native team changes stay on the game-thread PvpFrame
     RoomPvpTick();       // this member's faction pick, the host's settings and start lock (room_pvp.cpp)
-    Outfit41RoomTick();   // the EDF4.1 outfit told to the room whatever the menu's switches (outfit41.cpp)
+    Outfit41RoomTick();   // the EDF4.1 outfit told to the room (outfit41.cpp)
     KeyConfigTick();      // the keys seeded into / read from the game's key store (keyconfig.cpp)
     HostSettingsRoomTick();   // this machine's word to the room, the host's settings and the room's builds (host_settings.h)
     Edf5OnlineRoomTick(); // this machine's word that it creates every player of an EDF5/4.1 mission (edf5online_room.cpp)
-    const bool on=Cfg().enabled && Cfg().roomLoadout;
-    const SwitchPlan sw=PlanSwitches(st.switches,on,Cfg().roomPreSync,screen.room);
+    const SwitchPlan sw=PlanSwitches(st.switches,Cfg().enabled,Cfg().roomPreSync,screen.room);
     if(sw.leave) {   // a switch turned off: withdrawn, and the next mission does not take the host's list either
         roomsync::LeaveRoomSync();
         roomsync::ForgetRoomList();
-        Log("ROOMSYNC stopped (Enabled / RoomLoadout / RoomPreSync off): this machine's keys withdrawn, the host's list dropped");
+        Log("ROOMSYNC stopped (Enabled / RoomPreSync off): this machine's keys withdrawn, the host's list dropped");
     }
     if(sw.pass)return Off(screen,self,ctx);
     bool hasInput=false;
     __try { hasInput=reinterpret_cast<GetInputFn>(image+kGetInput)(self,ctx)!=nullptr; } __except(EXCEPTION_EXECUTE_HANDLER){ hasInput=false; }
-    EnsureNativeEntry(self);
-    const rm::Keys down=KeysDown(ReadRaw(),static_cast<std::uint16_t>(Cfg().roomLoadoutButton));
-    const rm::Keys press=rm::Presses(st.held,down);
-    armoryui::SetHome(HomeOn());
+    PublishHome();
     if(screen.room)roomsync::SetRoomArmed(roomnative::NativeReady(self));   // 准备 is the room's own handshake, told to the host's gate
-    // The toggle only opens 整备 (its own keys close it, armory_logic.h).
-    if(hasInput && press.toggle && !armoryui::Home() && !armoryui::IsOpen() && !st.armoryTake)OpenArmory(self,Here());
     // The world map asked 出击准备 back (its select closing the stock way over this screen): opened at once,
     // drawn over the select while it slides away and waiting for this screen's input (armory_logic.h Arrival), so no
     // frame of the select's windows moving or of this screen's own menu shows between the map and 整备.
@@ -635,46 +473,33 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
         }
     }
     KeepArmory(self,hasInput);
-    st.armoryTake=armoryui::Frame(self,hasInput,down.toggle);
+    st.armoryTake=armoryui::Frame(self,hasInput,ToggleHeld());
     // Open the next screen only after the closing input is released; otherwise the same Esc also closes the map.
     const bool mapAsked=hasInput && !st.armoryTake && armoryui::TakeMapRequest();
-    // The screen reads no input while 整备 is up, nor ever while 整备 is its picture (its buttons are not seen), nor in
-    // the frame its mission select is pressed for it: the key would press the focused button as well, a second select
-    // (2026-12-21 18:39:33). A pack switch reads the HQ's input itself (pack_switch.cpp).
-    const bool take=TakeInput(st.gate,false,AnyDown(down)) || st.armoryTake || mapAsked ||
-                    (armoryui::Home() && !(PackSwitchAsked() && !armoryui::IsOpen()));
-    const bool entryShown=!armoryui::Home() && !armoryui::IsOpen() && !st.armoryTake;
-    NativeEntryInput(st.nativeEntry,entryShown && hasInput && !st.gate.latched && Foreground());
-    NativeEntryDisplay(self,entryShown);
-    HideStockEntries(self);
+    // The screen reads no input while 整备 is its picture (its buttons are not seen). A pack switch reads the HQ's input itself
+    // (pack_switch.cpp HqUpdate runs only on a frame that owns it): that frame has it with every key taken out, or the key
+    // still down would press the focused button as well.
+    const bool home=armoryui::Home(screen.room);
+    const bool pack=home && PackSwitchAsked() && !armoryui::IsOpen() && !st.armoryTake && !mapAsked;
+    const bool take=st.armoryTake || mapAsked || (home && !pack);
     std::uint64_t result;
-    if(take && ctx) {
+    if((take || pack) && ctx) {
         alignas(16) unsigned char copy[kCtxSize];
+        alignas(16) static unsigned char keyless[worldmapui::kInputCopy];   // UI thread only
+        void* const input=pack && worldmapui::CopyStripped(static_cast<const unsigned char*>(ctx),keyless,0xFFFFFFFFu) ? keyless : nullptr;
         std::memcpy(copy,ctx,kCtxSize);
-        std::memset(copy+kCtxInput,0,sizeof(void*));
+        std::memcpy(copy+kCtxInput,&input,sizeof(input));
         result=screen.next(self,copy);
     } else result=screen.next(self,ctx);
     if(mapAsked)armoryui::MapPressed(OpenMissionSelect(self));
-    if(const wchar_t* name=hasInput && (armoryui::IsOpen() || !st.armoryTake) ? armoryui::TakeButtonRequest() : nullptr)
-        if(!PressNamedButton(self,name))armoryui::ButtonRefused(name);
-    if(TakeNativeEntry(st.nativeEntry,self==st.self && !followedGone.load() && !armoryui::IsOpen())) {
-        OpenArmory(self,Here());
-        st.gate.latched=true;
-        NativeEntryInput(st.nativeEntry,false);
-        NativeEntryDisplay(self,false);
+    if(hasInput && (armoryui::IsOpen() || !st.armoryTake)) {
+        if(const wchar_t* name=armoryui::TakeButtonRequest())
+            if(!PressNamedButton(self,name))armoryui::ButtonRefused(name);
+        if(const char* id=armoryui::TakeMemberRequest())
+            if(!roomnative::OpenNativeMember(self,id))armoryui::MemberRefused();
     }
-    if(st.nativeFocused && hasInput) {
-        wchar_t key[128],line[kLineMost];
-        ToggleName(key,128);
-        if(key[0])EntryLine(key,line,kLineMost);
-        else wcscpy_s(line,Title(false)); // the native menu remains available when both shortcut bindings are disabled
-        SetText(self,kSlotNativeDesc,L"MenuDescText",line);
-    }
-    roomshare::RoomShareTick(entryShown && hasInput && !st.gate.latched && Foreground(),screen.room);   // Ctrl+Shift+C / V (room_share.h)
+    roomshare::RoomShareTick(hasInput && Foreground() && (!home || armoryui::IsOpen()));   // +connect_lobby (room_share.h)
     if(sw.tick)roomsync::TickRoomSync();
-    // The 3D preview shows only in 整备's viewport (the 支援编成 / 载具 pages). Closed, nothing of ours is drawn on the
-    // screen: the entry is the native button (its description, MenuDescText, names the shortcut on focus), never a line
-    // of our own in HUiMainFrame's guide band (2026-10-25: it covered EDF6Coop's label there).
     DrivePreview();
     return result;
 }
@@ -685,7 +510,7 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
 // screen's next frame.
 using EquipFn=void(__fastcall*)(unsigned char*,void*);
 constexpr unsigned kRoomEquip=0x8FC020,kRoomEquipLea=0x8F2F9B,kLobbyEquip=0x8EC020,kLobbyEquipLea=0x8E3C9A;
-bool EquipOurs() noexcept { return Cfg().enabled && Cfg().roomLoadout && armoryui::Installed(); }
+bool EquipOurs() noexcept { return Cfg().enabled && armoryui::Installed(); }
 void __fastcall RoomEquip(unsigned char* self,void* info) noexcept {
     if(!EquipOurs()){reinterpret_cast<EquipFn>(image+kRoomEquip)(self,info);return;}
     armoryui::AskOpen(armory::tabs::kPlayer);
@@ -779,7 +604,7 @@ bool Chain(Screen& s,void* hook,void* goneHook) noexcept {
     if(!current){Log("HOOK roomui REFUSED: the %s screen's OnUpdate slot is empty",s.name);return false;}
     if(s.room && current==image+s.stock && CoopStillToLoad()) {
         Log("HOOK roomui REFUSED: the room: an older EDF6Coop.dll is beside us but not loaded yet (it would refuse a chained room slot); "
-            "the room menu is off this run, the HQ's is not");
+            "the room screen is the game's own this run, the HQ's is not");
         return false;
     }
     if(current!=image+s.stock)Log("HOOK roomui: the %s screen's OnUpdate chains onto %p (another plugin: EDF6Coop)",s.name,current);
@@ -794,30 +619,19 @@ bool RoomSlotCoopStillToLoad() noexcept { return CoopStillToLoad(); }
 
 bool InstallRoomUi() noexcept {
     constexpr const char* kUntouched="both screens stay as they are";
-    // RoomLoadout=0 at load: nothing is installed, nothing checked (config.h: both screens untouched; the room pre-sync never
-    // runs). Turning it on takes a restart. Enabled (the plugin's live switch) and RoomLoadout turned 0 later: the frames
-    // pass straight through (Off).
-    if(!Cfg().roomLoadout) {
-        Log("HOOK roomui off (RoomLoadout=0 at load): nothing installed, both screens untouched, no room pre-sync");
-        return false;
-    }
-    if(!AllMatch(kDrawSigs,std::size(kDrawSigs),"the layout calls",kUntouched) ||
+    if(!AllMatch(kCallSigs,std::size(kCallSigs),"the layout calls",kUntouched) ||
        !AllMatch(kScreenSigs,std::size(kScreenSigs),"the screens' updates",kUntouched))
         return false;
-    pressOk=AllMatch(kAutoMissionSigs,std::size(kAutoMissionSigs),"the screens' mission select button press",
-                     "整备 cannot press the screens' buttons: it opens over the stock menu, not instead of it");
-    nativeEntryOk=AllMatch(kNativeMenuSigs,std::size(kNativeMenuSigs),"the native menu button contracts","hotkey menu still available");
-    if(nativeEntryOk) {
-        const auto* const table=reinterpret_cast<const void* const*>(image+kHqActionTable);
-        nativeEntryOk=table[0]==image+kHqActionDestroy && table[1]==image+kHqActionInvoke;
-    }
-    padOk=AllMatch(kPadSigs,std::size(kPadSigs),"the pad table","the menu: keyboard only");
+    // Without the press 整备 has no way to the mission select nor back to the title: both screens stay stock then, whole
+    // (their own loadout page too), and the room's pre-sync runs all the same.
+    const bool press=AllMatch(kAutoMissionSigs,std::size(kAutoMissionSigs),"the screens' button press","no 整备: both screens stay the game's");
+    padOk=AllMatch(kPadSigs,std::size(kPadSigs),"the pad table","整备's system menu: keyboard only");
     previewOk=roompreview::InstallPreviewHooks();
     Log("HOOK roomui preview=%d (0: 整备's viewport stays an opaque box)",previewOk);
     Log("HOOK roomui native dialogs=%d (the room share's)",nativedialog::InstallNativeDialog());
     roomshare::InstallRoomShare();
     roomnative::InstallRoomNative();
-    if(!armoryui::Install())Log("HOOK roomui 整备 not installed (its draw contract did not check out): the loadout screen is not opened");
+    if(!press || !armoryui::Install())Log("HOOK roomui 整备 not installed (its contracts did not check out): both screens stay the game's");
     const bool room=Chain(screens[0],reinterpret_cast<void*>(&RoomHook),reinterpret_cast<void*>(&RoomGoneHook));
     const bool hq=Chain(screens[1],reinterpret_cast<void*>(&HqHook),reinterpret_cast<void*>(&HqGoneHook));
     if(armoryui::Installed()) {
@@ -826,7 +640,8 @@ bool InstallRoomUi() noexcept {
         const bool equip=room && RedirectEquip(kRoomEquipLea,kRoomEquip,&RoomEquip,"room");
         Log("HOOK roomui the stock equipment page's handlers to 整备: lobby=%d room=%d",lobby,equip);
     }
-    Log("HOOK roomui room=%d hq=%d (the support loadout menu in the online room and the offline HQ)",room,hq);
+    PublishHome();   // before the first frame: a screen drawn ahead of its first update shows nothing stock either
+    Log("HOOK roomui room=%d hq=%d (整备 is the picture of the online room and of the offline HQ)",room,hq);
     return room || hq;
 }
 
