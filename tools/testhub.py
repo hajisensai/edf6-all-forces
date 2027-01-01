@@ -458,7 +458,57 @@ class Run(NamedTuple):
     end: float | None
 
 
-def logged_runs(game: str, tails: dict[str, int] | None = None) -> dict[int, list[Run]]:
+def _crew_slice(path: str, limit: int) -> tuple[bytes, float]:
+    """Keep the launch and PID of the run crossing the cut, not the discarded log.
+
+    Read from one open file, including its timestamp. The installer may rotate
+    the pathname while the feedback preview is being assembled.
+    """
+    with open(path, 'rb') as f:
+        stat = os.fstat(f.fileno())
+        cut = max(0, stat.st_size - limit)
+        if not cut:
+            return f.read(stat.st_size), stat.st_mtime
+        f.seek(cut - 1)
+        if f.read(1) != b'\n':
+            f.readline(min(limit, 4096))
+        start = f.tell()
+        tail = f.read(stat.st_size - start)
+        notice = f'(前面 {start >> 20} MB 省略，只留最后 {limit >> 20} MB)\r\n'.encode()
+        if not tail or _LOADING.match(tail):
+            return notice + tail, stat.st_mtime
+        # Find the last complete launch preceding the first retained line.
+        # Carry a bounded fragment across blocks. Never copy arbitrary lines
+        # or a user profile path out of the omitted region.
+        pos, carry, pid = start, b'', b''
+        while pos:
+            n = min(pos, 128 << 10)
+            pos -= n
+            f.seek(pos)
+            lines = (f.read(n) + carry).split(b'\n')
+            carry = lines.pop(0)[:4096] if pos else b''
+            for line in reversed(lines):
+                if b' loading' in line and _LOADING.fullmatch(line):
+                    header = re.match(rb'(\[\d\d:\d\d:\d\d(?:\.\d{3})?\] EDF6VehicleCrew [0-9A-Za-z.+_-]{1,64} loading)'
+                                      rb'(?: \(build ([0-9a-fA-F]{7,40}(?:\+dirty)?),)?', line)
+                    if not header:
+                        return notice + tail, stat.st_mtime
+                    if pid:
+                        notice += b'(session header)\r\n' + header[1]
+                        if header[2]:
+                            notice += b' (build ' + header[2] + b', session header)'
+                        notice += b'\r\n'
+                        notice += b'CRASHDUMP installed: EDF6.exe.' + pid + b'.plugin.dmp (session header)\r\n'
+                    return notice + tail, stat.st_mtime
+                if not pid and b'CRASHDUMP installed:' in line:
+                    marker = _INSTALLED.search(line)
+                    if marker and len(marker[1]) <= 10:
+                        pid = marker[1]
+        return notice + tail, stat.st_mtime
+
+
+def logged_runs(game: str, tails: dict[str, int] | None = None, *,
+                captured: dict[str, tuple[bytes, float]] | None = None) -> dict[int, list[Run]]:
     """The runs the sent logs hold (the same tails collect() sends), by process id: pid -> its runs. A tester sends the
     logs after starting the game again, so the run that crashed is seldom the one the logs end with (reports #29 / #30,
     2026-10-28..29: the plugin's dump of the crashed run, 22:18:37, was left out as 「早于本次游戏」 while its run's lines
@@ -468,12 +518,17 @@ def logged_runs(game: str, tails: dict[str, int] | None = None) -> dict[int, lis
     order: list[tuple[str, float | None, list[int]]] = []
     for name in CREW_LOGS:
         path = os.path.join(_plugins_dir(game), name)
-        if not os.path.isfile(path):
-            continue
-        data = _tail(path, (tails or {}).get(name, LOG_TAIL))
+        if captured is not None:
+            if name not in captured:
+                continue
+            data, written = captured[name]
+        else:
+            if not os.path.isfile(path):
+                continue
+            data, written = _crew_slice(path, (tails or {}).get(name, LOG_TAIL))
         found = list(re.finditer(_LOADING.pattern + rb'|' + _INSTALLED.pattern, data, re.M))
         at: dict[int, float] = {}
-        limit = os.path.getmtime(path)
+        limit = written
         for m in reversed(found):
             if m.group(1) is not None:
                 limit = at[m.start()] = _at_or_before(m.group(1, 2, 3), limit)
@@ -883,17 +938,18 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
 
         # Keep the local rotation independent of the upload limit. Prefer recent
         # bytes, while reserving space for dump metadata and a crash dump.
-        tails: dict[str, int] = {}
+        captured: dict[str, tuple[bytes, float]] = {}
         for path in sorted(path for ext in ROTATIONS for path in glob.glob(os.path.join(glob.escape(plugins), '*' + ext))):
             name = os.path.basename(path)
             limit = LOG_TAIL
-            data = _tail(path, limit)
+            data, written = _crew_slice(path, limit) if name in CREW_LOGS else (_tail(path, limit), 0.)
             if name in SESSION_LOGS and upload_max < UPLOAD_MAX:
                 share = upload_max // (8 if name.endswith('.log') else 16)
                 while len(data) > share and len(zlib.compress(data)) > share and limit > 1 << 16:
                     limit //= 2
-                    data = _tail(path, limit)
-                tails[name] = limit
+                    data, written = _crew_slice(path, limit) if name in CREW_LOGS else (_tail(path, limit), 0.)
+            if name in CREW_LOGS:
+                captured[name] = data, written
             add(path, 'Plugins/' + name, data)
         for path in sorted(glob.glob(os.path.join(glob.escape(plugins), '*.ini'))):
             add(path, 'Plugins/' + os.path.basename(path))
@@ -921,7 +977,7 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
         if start is not None:
             verdicts.append(f'本次游戏：插件日志 loading {time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start))}')
 
-        runs = logged_runs(game, tails)
+        runs = logged_runs(game, captured=captured)
 
         def matches(path: str) -> bool:
             """Whether the dump goes with the sent logs; its line in dumps.txt either way, with the crash it records

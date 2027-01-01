@@ -457,6 +457,28 @@ def crash_dump_cases(root: str, game: str, dumps: str, exe: str, crew: str, run:
                      f'{tod(run)} EDF6VehicleCrew 0.9.0 loading (build eba4372d44, 1 bytes, written x)',
                      f'{tod(run)} CRASHDUMP installed: {folder}\\EDF6.exe.7500.plugin.dmp (dbghelp 1, ...)'],
               now - 5)
+    # A long mission can evict the launch line while keeping the actual
+    # incident. Do not expose unrelated discarded lines or match a new file.
+    current_file = os.path.join(game, 'Mods', 'Plugins', 'EDF6VehicleCrew.log')
+    with open(current_file, 'rb') as stream:
+        original = stream.read()
+    saved_stamp = os.path.getmtime(current_file)
+    try:
+        with open(current_file, 'ab') as stream:
+            stream.write(b'unrelated private detail\nasset loading here\n' + b'mission row\n' * 24000)
+        os.utime(current_file, (saved_stamp, saved_stamp))
+        clipped = testhub._crew_slice(current_file, 4096)
+        expect(b'7500.plugin.dmp' in clipped[0] and b'7400.plugin.dmp' not in clipped[0] and
+               b'unrelated private detail' not in clipped[0] and b'CrashDumps' not in clipped[0],
+               'only the active launch and its process number survive the log cut')
+        write_log(game, [f'{tod(now)} EDF6VehicleCrew 0.9.0 loading'], now)
+        snapshot = testhub.logged_runs(game, captured={'EDF6VehicleCrew.log': clipped})
+        expect(list(snapshot) == [7500] and abs(snapshot[7500][0].start-int(run)) <= 1,
+               'a rotation after collection cannot reassign an archived run')
+    finally:
+        with open(current_file, 'wb') as stream:
+            stream.write(original)
+        os.utime(current_file, (saved_stamp, saved_stamp))
     runs = testhub.logged_runs(game)
     expect({pid: [r.loading for r in rs] for pid, rs in runs.items()} == {7400: [tod(before)[1:9]], 7500: [tod(run)[1:9]]},
            'each run of the sent logs by its process id, with its loading time')
