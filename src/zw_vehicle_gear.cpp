@@ -323,7 +323,17 @@ void ZwVehicleGearTick() noexcept {
     ZwRingGunTick();
 }
 
+// Withdrawal may stop the HUD ticks before the running -> ended edge. Group 2
+// release and the next preload (retry) are terminal boundaries for the old token.
+void FinishCampaignBattle() noexcept {
+    if(!campaign::CurrentOrders().token)return;
+    const int result=MissionEnded();
+    Log("CAMPAIGN lifecycle end result=%d",result);
+    campaign::EndBattle(result==kResultClear);
+    wasRunning=false;
+}
 void ResetZwVehicleGear() noexcept {
+    FinishCampaignBattle();
     for(auto& h:heats)h=HeatRec{};
     for(auto& w:watches)w=Watch{};
     for(auto& z:zones){ZoneEnd(z);z=ZoneRec{};}

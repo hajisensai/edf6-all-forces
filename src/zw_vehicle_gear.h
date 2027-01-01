@@ -22,6 +22,7 @@
 namespace crew {
 bool InstallZwVehicleGear() noexcept;
 void ZwVehicleGearTick() noexcept;    // every frame, the game thread, after the support dispatch's (its hulls activated)
+void FinishCampaignBattle() noexcept;
 void ResetZwVehicleGear() noexcept;   // a new mission: heat, zones and capture notes forgotten
 // Own the vehicles the EDF6 story's progress unlocks in `gs` (the game status; nullptr: the live one). Returns how many
 // records it owned now (0 none new, -1 not the story / no table / no save to read). Logs what it granted.

@@ -7,6 +7,7 @@
 // loadout only wraps the call when it is on (LoadoutPreload). Layout: docs/re/loadout-re.md.
 #include "crash_dump.h"
 #include "campaign.h"
+#include "zw_vehicle_gear.h"
 #include "worldmap.h"
 #include "d3d_calls/record.h"
 #include "edf_layout.h"
@@ -137,6 +138,7 @@ bool sceneEndHooked=false;
 std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t group) {
     const bool scene=static_cast<std::uint32_t>(group)==kSceneGroup;
     if(scene) {
+        FinishCampaignBattle();
         disc::Stop();
         SceneOver();
         d3dcalls::EndMission();
