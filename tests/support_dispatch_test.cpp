@@ -500,7 +500,8 @@ bool NpcSquadSetOrder(const void*,const mapcmd::Command& c,bool) noexcept {++squ
 int squadGoals=0;npcgoal::Base lastSquadGoal{};
 bool NpcSquadSetGoal(const void*,const npcgoal::Base& b,const ObjRef&,const char**) noexcept {++squadGoals;lastSquadGoal=b;return true;}
 bool SquadCommand(const void*,const Command&) noexcept {++orders;return true;}
-bool NpcPrepareSquadRoute(unsigned char*,const float*,float) noexcept {++routeOrders;return true;}
+bool routeAvailable=true;
+bool NpcPrepareSquadRoute(unsigned char*,const float*,float) noexcept {++routeOrders;return routeAvailable;}
 bool NpcFinishSquadRoute(unsigned char*,const float*) noexcept {return true;}
 int heliCommands=0,heliReleases=0,jetReleases=0;bool commandTakes=true;
 bool HeliCommand(const void*,const Command& c,const ObjRef&) noexcept {
@@ -778,6 +779,18 @@ int RunSupportDispatch() {
     check(!made && offlinePending,"infantry waits for full ground route before creation");
     routeResult=npc::navigation::Result::moving;++fixtureMs;SupportDispatchTick();
     check(made==4 && followed==3 && routeOrders>0 && orders==0,"verified infantry entry creates real squad with three native followers and a short-route order");
+    {
+        auto& d=deployments[0];
+        const int before=routeOrders;
+        static_cast<unsigned char*>(const_cast<void*>(d.objects[3].obj))[kDead]=1;
+        fixtureMs+=16;SupportDispatchTick();
+        check(d.lost && !d.delivered && routeOrders>before,"a lost follower does not mark an incoming squad delivered");
+        static_cast<unsigned char*>(const_cast<void*>(d.objects[0].obj))[kDead]=1;
+        routeAvailable=false;fixtureMs+=16;SupportDispatchTick();
+        check(!d.delivered && !d.infantry[0].done && !d.infantry[0].acting,"wait for the native squad registry after a casualty");
+        routeAvailable=true;fixtureMs+=16;SupportDispatchTick();
+        check(!d.delivered && d.infantry[0].acting==2,"a living successor keeps the entry route after leader loss");
+    }
     // 2026-10-10 "我摇的人还没到目的地成棍木了": a walk-in whose route stays blocked held the squad's quiet movement where it stood.
     // Past kStuckMs without way it is let go with the point as its own guard order (its AI walks / fights on).
     {

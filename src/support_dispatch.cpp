@@ -204,6 +204,8 @@ void Renew(T& row) noexcept {
 struct InfantryRoute {
     npc::navigation::RouteState navigation{};
     bool given=false,done=false,released=false;
+    ULONGLONG seekingSince=0;
+    unsigned acting=0; // index + 1 of the native successor, if any
 };
 struct Deployment {
     bool used=false,remote=false,started=false,delivered=false,networked=false,assigned=false;
@@ -2610,14 +2612,22 @@ void SupportDispatchTick() noexcept {
         // way does not end the delivery while its hull and driver live (the survivors still get off at the point; before,
         // they rode on in it for the rest of the mission, and it never went back).
         const bool carrier=drill || (ground && mode==SupportCrewMode::soldiers && kind!=SupportVehicleKind::tank);
-        if(!alive && deployed.started && carrier && Alive(deployed.objects[0]) && deployed.plan.count>1 && Alive(deployed.objects[1])) {
+        if(!alive && deployed.started && infantry) {
+            // An individual loss is not an arrival. Keep updating all
+            // surviving squads, including their blocked-waypoint watchdog.
+            if(!deployed.lost) {
+                deployed.lost=true;
+                Log("SUPPORT deployment %llu: walking casualties, continue surviving routes",static_cast<unsigned long long>(deployed.id));
+                Status(EDF_TR(L"支援途中遭受损失，存活单位继续执行任务"));
+            }
+        } else if(!alive && deployed.started && carrier && Alive(deployed.objects[0]) && deployed.plan.count>1 && Alive(deployed.objects[1])) {
             if(!deployed.lost) {
                 Log("SUPPORT deployment %llu: a passenger lost on the way: the vehicle carries the rest on",static_cast<unsigned long long>(deployed.id));
                 deployed.lost=true;Status(EDF_TR(L"支援途中遭受损失，存活单位继续执行任务"));
             }
         } else if(!alive && deployed.started) {
             // Once in the field, losses are gameplay. Never despawn the surviving deployed units.
-            if(ground || infantry) {
+            if(ground) {
                 Log("SUPPORT deployment %llu: a unit lost on the way: the survivors carry on (delivered)",static_cast<unsigned long long>(deployed.id));
                 deployed.delivered=true;Status(EDF_TR(L"支援途中遭受损失，存活单位继续执行任务"));continue;
             }
@@ -2741,8 +2751,38 @@ void SupportDispatchTick() noexcept {
             int leader=0;bool complete=true,released=false;
             for(unsigned i=0;i<deployed.plan.count;++i)if(IsSupportLeaderResource(deployed.plan.units[i].resourceId) && leader<3) {
                 auto& route=deployed.infantry[leader++];
+                unsigned top=i;
+                if(!route.done && !Alive(deployed.objects[i])) {
+                    // Never dereference a dead leader. Try only members of this
+                    // walk-in squad. npcai accepts a living autonomous leader,
+                    // never a player follower or a squad with a map order.
+                    if(route.acting && Alive(deployed.objects[route.acting-1]))top=route.acting-1;
+                    else {
+                        bool survivors=false;
+                        for(unsigned j=i+1;j<deployed.plan.count && j<i+4;++j) {
+                            if(IsSupportLeaderResource(deployed.plan.units[j].resourceId))break;
+                            if(!Alive(deployed.objects[j]))continue;
+                            survivors=true;
+                            auto* candidate=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[j].obj));
+                            if(NpcPrepareSquadRoute(candidate,reinterpret_cast<const float*>(candidate+kPosition),kInfantryRouteStop)) {
+                                top=j;break;
+                            }
+                        }
+                        if(top==i) {
+                            // The follower table and the squad registry need
+                            // not switch owners on the casualty's frame.
+                            const auto now=GameMs();
+                            if(!route.seekingSince)route.seekingSince=now;
+                            if(survivors && now-route.seekingSince<kStuckMs){complete=false;continue;}
+                            route.done=route.released=true;
+                        } else {
+                            route=InfantryRoute{};route.acting=top+1;route.given=true;
+                            deployed.infantryStuck[leader-1]=0;
+                        }
+                    }
+                }
                 if(!route.done) {
-                    auto* object=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[i].obj));
+                    auto* object=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[top].obj));
                     const auto* position=reinterpret_cast<const float*>(object+kPosition);float waypoint[3];
                     const auto path=GroundNavigate(route.navigation,position,deployed.plan.target,kInfantryArrival,GameMs(),waypoint,InfantryRouteProfile());
                     const int k=leader-1;
