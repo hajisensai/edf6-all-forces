@@ -8,6 +8,11 @@ routes = [
   { pattern = "edf6.fushi.moe", custom_domain = true },
 ]
 
+# Runs before every deploy, whoever types it: refused while the live database lacks a table or column of schema.sql (a
+# migration not applied yet). 2027-01-01: a Worker went out before 0016 and every tester's page and report answered 500.
+[build]
+command = "node check-schema.mjs"
+
 # Every request reaches the worker first: the page and its script are only served after the login check.
 [assets]
 directory = "public"
