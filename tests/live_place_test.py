@@ -1,5 +1,7 @@
 """A real-game test goes to a laptop when there is one (pylib/live_place.py), with the local files its command names
 (tools/remote_live.py localize). Offline: no laptop, no game."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -10,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import live_place
 import remote_live
+import remote_live_agent
 
 SCRIPT = os.path.join(live_place.ROOT, 'tests', 'autopilot', 'drive.py')
 
@@ -188,6 +191,25 @@ class WhichLaptop(unittest.TestCase):
                 ({'a': [0], 'b': [255]}, [no], (no, ['a']))):                 # its owner is there, the other is off
             with self.subTest(probes=probes, answers=answers):
                 self.assertEqual(self.go(probes, answers), want)
+
+
+class Installed(unittest.TestCase):
+    def test_check_finds_the_pack_mounted_or_not(self):
+        import gamedir
+        for mods, want in (('Mods-AllForces', 'OK'), ('Mods', 'OK'), (None, 'MISSING')):
+            with self.subTest(mods=mods), tempfile.TemporaryDirectory() as game:
+                os.makedirs(os.path.join(game, 'Mods', 'Plugins'))    # the owner's own Mods is there all the same
+                if mods:
+                    os.makedirs(os.path.join(game, mods), exist_ok=True)
+                    open(os.path.join(game, mods, '.edf6vc_files.json'), 'w').close()
+                out = io.StringIO()
+                with patch.object(gamedir, 'find', lambda: game), patch.object(gamedir, 'edf_stamp', lambda g: None), \
+                        patch.object(remote_live_agent.subprocess, 'run', Mock(return_value=Mock(stdout=''))), \
+                        patch.object(remote_live_agent, 'epic_services', lambda: True), \
+                        patch.object(remote_live_agent, 'on_battery', lambda: False), contextlib.redirect_stdout(out):
+                    remote_live_agent.check()
+                row = next(line for line in out.getvalue().splitlines() if 'EDF6VehicleCrew installed' in line)
+                self.assertEqual(row.split()[0], want)
 
 
 if __name__ == '__main__':

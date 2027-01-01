@@ -96,18 +96,20 @@ def in_use() -> str | None:
     return 'the laptop runs on battery' if on_battery() else None
 
 
+def pack_installed(game: str) -> bool:
+    """The pack is in Mods-AllForces, in Mods only while it is mounted (allforces_launch.py)."""
+    return any(os.path.isfile(os.path.join(game, mods, '.edf6vc_files.json')) for mods in ('Mods-AllForces', 'Mods'))
+
+
 def wrong_mods(keep: list[str]) -> str | None:
-    """Why the game folder is not as the tests need it. The pack is in Mods-AllForces, in Mods only while it is mounted
-    (allforces_launch.py). `keep`: folders the owner wants left alone; one that is gone may be his Mods of the moment."""
+    """Why the game folder is not as the tests need it. `keep`: folders the owner wants left alone; one that is gone may be his Mods of the moment."""
     sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import gamedir
     game = gamedir.find_or_dev()
     gone = [name for name in keep if not os.path.isdir(os.path.join(game, name))]
     if gone:
         return f'{", ".join(gone)} not in {game}: the owner plays with it now?'
-    if any(os.path.isfile(os.path.join(game, mods, '.edf6vc_files.json')) for mods in ('Mods-AllForces', 'Mods')):
-        return None
-    return f'the pack is not installed in {game}'
+    return None if pack_installed(game) else f'the pack is not installed in {game}'
 
 
 def steam_up() -> str | None:
@@ -359,7 +361,6 @@ def check() -> int:
     import gamedir
     game = gamedir.find()
     stamp = gamedir.edf_stamp(game) if game else None
-    plugins = os.path.join(game, 'Mods', 'Plugins') if game else ''
     gpu = subprocess.run(['powershell', '-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController).Name -join ", "'],
                          capture_output=True, text=True, errors='replace').stdout.strip()
     tasks = subprocess.run(['tasklist', '/fi', 'imagename eq steam.exe'], capture_output=True, text=True,
@@ -367,7 +368,7 @@ def check() -> int:
     rows = [(bool(game), f'game: {game}'),
             (stamp == gamedir.EDF_STAMP, f'EDF.dll stamp: {stamp:#x}' if stamp else 'EDF.dll stamp: none'),
             (os.path.isfile(os.path.join(game or '', 'winmm.dll')), 'EDFModLoader (winmm.dll)'),
-            (os.path.isfile(os.path.join(plugins, 'EDF6VehicleCrew.ini')), 'EDF6VehicleCrew installed'),
+            (bool(game) and pack_installed(game), 'EDF6VehicleCrew installed'),
             (epic_services(), 'Epic Online Services (start EDF6 once from Steam, up to its main menu)'),
             ('steam.exe' in tasks.lower(), 'Steam running'),
             (not on_battery(), 'on mains power'),
