@@ -44,6 +44,7 @@ a:hover { text-decoration: underline; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin: 14px 0; }
 section h2 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
 .muted { color: var(--muted); font-size: 13px; }
+.loadError { color: var(--bad); }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 32px; background: var(--primary); color: #ffffff;
   border: 1px solid #1f232826; border-radius: var(--radius); padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; line-height: 20px;
