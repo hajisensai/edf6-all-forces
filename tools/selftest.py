@@ -8410,7 +8410,26 @@ def edf5_campaign_build() -> None:
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
-    assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
+    import bvm41
+    import rmpa_legacy
+    import struct
+    script, route = (files[path] for path in e5c.BASE228_FILES)
+    functions = {f.name: f.code for f in bvm41.parse(script).funcs}
+    for name in ('Func_2', 'Func_20'):
+        calls = [x.v for x in functions[name] if x.op == 0x2c]
+        assert 9400 in calls and 9300 not in calls
+    assert any(x.op == 0x2c and x.v == 9050 for x in functions['Func_2'])
+    assert [name for name, seq in functions.items()
+            if any(x.op == 0x2c and x.v == 250 and seq[i-1].op == 0x15 and seq[i-1].v == 0
+                   for i, x in enumerate(seq))] == ['Func_62']
+    assert all(any(x.v == 'AE179_' + str(n).zfill(3) for seq in functions.values() for x in seq)
+               for n in (15, 16, 17, 18))
+    landing = rmpa_legacy.decode6(route)[0]['routes']['list'][0]['wps'][1]
+    assert abs(struct.unpack('>f', landing['pos'][1])[0] - 175.08) < .001
+    assert e5c.base228_files(script, route) == {}
+    changed = next(r for r in p['rows'] if r['key'] == 'EDF5_OLD_SCRIPT/M072_2')
+    assert changed['sha'] == {'MISSION.BVM': e5c.modfiles.sha256(script), 'MISSION.RMPA': e5c.modfiles.sha256(route)}
+    assert set(files) == {*e5c.FILES, *e5c.BASE228_FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
                           *e5c.combined_arms_mission.lab_files(),
                           *(rel for place, plan in big.plans().items() for rel in big.files(place, plan))}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
