@@ -6,6 +6,10 @@ int main() {
     using namespace crew::bigworld;
     int bad=0;
     const auto check=[&](bool ok,const char* what) { if(!ok){std::printf("FAIL %s\n",what);++bad;} };
+    check(KeepMissionBounds(Map::kStock,true),"4.1 without terrain beyond the boundary");
+    check(!KeepMissionBounds(Map::kStock,false),"ordinary BigWorld map keeps its extension");
+    check(!KeepMissionBounds(Map::kStream,true) && !KeepMissionBounds(Map::kPlace,true),
+          "streamed 4.1 and place maps have a real outer floor");
     const auto half=[](Map m,float ini) { return BoxFor(m,ini).half; };
     check(half(Map::kStream,0.0f)==65636.0f && BoxFor(Map::kStream,0.0f).top==32768.0f,"streamed ground: +-65636, 32 km up, the ini off");
     check(half(Map::kPlace,0.0f)==61540.0f && BoxFor(Map::kPlace,0.0f).top==32768.0f,"a real place: its data's +-61440 and the margin");
