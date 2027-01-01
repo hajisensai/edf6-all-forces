@@ -1234,7 +1234,8 @@
   "campaign_strategy_logic": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },

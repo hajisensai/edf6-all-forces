@@ -13,6 +13,7 @@
 //    checked against the round's class and owner. No tag (melee, a ram, a derived round, a script's blast, an enemy's
 //    attack): the attacker itself names the source (an enemy's kind is its weapon).
 // 0x54A586 itself is left alone: subcarrier.cpp checks that its call still reaches 0x547C30 (DamageCallReaches).
+#include "campaign_field.h"
 #include "edf_layout.h"
 #include "bench_view.h"
 #include "close_combat.h"
@@ -421,7 +422,8 @@ void NoteKill(unsigned char* obj,const HitInfo& a,const Tag* tag) noexcept {
     __try {
         unsigned char* shooter=a.attacker;
         if(!shooter && tag && objref::Exists({tag->owner,tag->ownerCtrl}))shooter=tag->owner;
-        VehiclerKill(obj,shooter,tag ? tag->weapon : nullptr,EnemyTeam(a.objTeam),WeakPartObject(obj));
+        campaign::FieldHit(obj,shooter,EnemyTeam(a.objTeam) && !WeakPartObject(obj));
+        if(VehiclerLogisticsWanted())VehiclerKill(obj,shooter,tag ? tag->weapon : nullptr,EnemyTeam(a.objTeam),WeakPartObject(obj));
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -505,6 +507,22 @@ bool KeyTarget(const void* o) noexcept {
     return false;
 }
 namespace {
+std::uintptr_t CampaignDamage(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
+    constexpr std::size_t amount=0x50; // GameDamageInfo damage, as in ammo_ballistics.cpp
+    if(!campaign::FieldActive() || !Readable(gdi,amount+4,true))return damageNext(obj,gdi,r8,r9);
+    const auto* owner=At<const void*>(gdi,kGdiAttacker);
+    const auto* ctrl=At<const void*>(gdi,kGdiAttackerCtrl);
+    const float prior=At<float>(gdi,amount);
+    if(!owner || !ctrl || !(prior>0) || !objref::Exists({owner,ctrl}))return damageNext(obj,gdi,r8,r9);
+    const float factor=campaign::Firepower(owner);
+    if(factor==1.f)return damageNext(obj,gdi,r8,r9);
+    std::uintptr_t result=0;
+    __try {
+        Put<float>(gdi,amount,prior*factor);
+        result=damageNext(obj,gdi,r8,r9);
+    } __finally {Put<float>(gdi,amount,prior);}
+    return result;
+}
 std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
     if(BenchViewHolds(obj))return 0;
     const auto& cfg=Cfg();
@@ -534,7 +552,7 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
     // Without the experiment, keep the book's tag and name lookups off the blocked-hit path.
     auto attack=observe && stats ? resolve() : unitstats::Attack{};
     const LONGLONG pre=timed ? perfprobe::work::Now()-begin : 0;
-    const std::uintptr_t r=damageNext(obj,gdi,r8,r9);
+    const std::uintptr_t r=CampaignDamage(obj,gdi,r8,r9);
     // Exclude the native handler, including any nested damage and the number hook.
     const LONGLONG post=timed ? perfprobe::work::Now() : 0;
     const HealthSnapshot after=observe ? Read(obj) : HealthSnapshot{};
@@ -545,7 +563,7 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
         if(stats && std::isfinite(change) && change>0.0f)
             unitstats::Hit(obj,target,attack,change,a.hp,a.dead);
         const bool bookHit=on && std::isfinite(change) && change!=0.0f;
-        const bool credit=!b.dead && a.dead && VehiclerLogisticsWanted();
+        const bool credit=!b.dead && a.dead && (VehiclerLogisticsWanted() || campaign::FieldActive());
         if(!stats && (bookHit || credit))attack=resolve();
         if(bookHit)Record(obj,gdi,b,a,change,source,attack.side);
         if(credit)NoteKill(obj,a,source);

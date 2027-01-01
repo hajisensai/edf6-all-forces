@@ -116,6 +116,7 @@ src/camcorder.cpp	Cam	pose	moved	自由 / 定点机位的眼点跨帧保留，ca
 src/camcorder.cpp	View	eye,look	moved	给相机线程的机位，camcorder.cpp 的钩子在 viewLock 下移
 src/camcorder_logic.h	Pose	eye	moved	持有者是 camcorder.cpp 的 cam.pose，由那里的钩子移
 src/camcorder_logic.h	Follow	offset	local	眼点相对玩家的偏移
+src/campaign_field.cpp	-	forward,home	moved	support_dispatch.cpp 的 dispatchShift 调用 campaign::ShiftField 平移集结点 home，forward 只表示方向
 src/carrier_drone_net.h	Request	anchor	moved	carrier_drone_net.cpp 的钩子把留着重发的那条请求的 anchor 平移后重编码；召回请求的 anchor 恒为 0 不动；在途消息由通道换算
 src/carrierlaser.cpp	Ship	aim	moved	carrierlaser.cpp 的钩子平移在路上或蓄力中的船的瞄准点
 src/chase_cam.h	Spring	pos,vel	moved	pos 由 turretcam.cpp 的钩子移（camSide.chase 与各 Follower 的 anchor）；vel 是速度

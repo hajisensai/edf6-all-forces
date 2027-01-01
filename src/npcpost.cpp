@@ -29,6 +29,7 @@
 // newest goal is taken up.
 // What the plugin wrote last is remembered: a stick still holding it is the plugin's, not the stock AI driving (a
 // frame without the AI pass clears nothing), and it is taken back when the drive ends.
+#include "campaign_field.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -486,7 +487,11 @@ void ArmGoal(unsigned char* v,Post& p) noexcept {
 // pressure from npcai.cpp), under the player's order too (the goal kept up to date, driving nothing); with none on it
 // (`drive`), the goal taken up when it changes or it starts driving.
 void PostGoal(unsigned char* v,Post& p,ULONGLONG ms,bool drive) noexcept {
-    if(!p.goalSet){npcgoal::SetBase(p.goal,npcgoal::HoldBase(p.home));p.goalSet=true;}
+    if(!p.goalSet){
+        auto base=npcgoal::HoldBase(p.home);
+        campaign::DefaultGoal(v,p.home,base);
+        npcgoal::SetBase(p.goal,base);p.goalSet=true;
+    }
     bool changed=false;
     if(npcgoal::Due(p.goal,ms)) {
         const bool firstThink=p.goal.thought==0;

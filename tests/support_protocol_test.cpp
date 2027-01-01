@@ -450,6 +450,14 @@ Plan TroopPlan() {
     return p;
 }
 void PreparedTroops() {
+    {Room r(3);Plan p=TroopPlan();
+     r.With(2);Check(!r.nodes[2]->session->SubmitPrepared(p,r.now,PreparedKind::campaign),"only host deploys campaign elements");
+     r.With(0);Check(r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::campaign)!=0,"host accepts campaign plan");
+     Check(!r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::campaign),"serialize campaign deployment");
+     r.Settle();
+     for(const auto& n:r.nodes)Check(n->spawns==1 && n->last.count==4 && n->last.units[3].netId[12]!=0,"one activated campaign plan per peer");
+     r.With(0);p.catalogId=kMissionCrewCatalog;
+     Check(!r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::campaign),"campaign cannot impersonate an existing hull");}
     {Room r(3);const Plan p=TroopPlan();
      Check(ValidPreparedTroopPlan(p),"a foot squad is a troop plan");
      r.With(1);Check(!r.nodes[1]->session->SubmitPrepared(p,r.now,PreparedKind::troops),"a guest cannot submit troops");

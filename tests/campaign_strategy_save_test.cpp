@@ -54,7 +54,7 @@ int wmain(int n,wchar_t** args){
     CHECK(fs::create_directory(slot) && fs::create_directory(second));
     const auto a=slot/L"MAIN.GST",b=second/L"MAIN.GST",file=slot/L"EDF6AF.campaign.json";
     CHECK(crew::ReplaceFileAtomic(a.c_str(),"unchanged"));
-    LoadSlot(a.c_str());auto x=Read();
+    LoadSlot(a.c_str());CHECK(!fs::exists(file));auto x=Read();
     CHECK(x.available && Upgrade(x.state,Intel) && Deploy(x.state,3));
     x.state.units[3].defaultGoal=1;
     CHECK(Store(x));

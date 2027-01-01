@@ -136,5 +136,6 @@ void NoteSupportMissionPlayerCreated(int missionIndex,const ObjRef& object) noex
 void SupportMissionReturnedToLobby() noexcept;
 // Host-internal mission vehicle migration. Existing-vehicle units carry their
 // canonical registered ID and are resolved, never created or destroyed.
+std::uint64_t SubmitCampaignPlan(const SupportPlan& plan) noexcept;
 std::uint64_t SubmitPreparedSupportPlan(const SupportPlan& plan) noexcept;
 } // namespace crew

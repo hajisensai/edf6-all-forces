@@ -16,16 +16,24 @@
 
 ## 存档与联机
 
-随 MAIN.GST 的实际路径读写同目录 EDF6AF.campaign.json。坏档拒绝加载并锁定写入，查 EDF6VehicleCrew.log 中的 CAMPAIGN。删除槽时联动删除。房间协议 68 使用 AF_ROOM v8。房主公布战区、设施、编制状态和部署，客人只读，双方各自领取常规奖励。首次推进补给只归维护战略进度的存档。
+随 MAIN.GST 的实际路径读写同目录 EDF6AF.campaign.json。坏档拒绝加载并锁定写入，查 EDF6VehicleCrew.log 中的 CAMPAIGN。删除槽时联动删除。房间协议 69 使用 AF_ROOM v8。房主公布战区、设施、编制状态和部署，客人只读，双方各自领取常规奖励。首次推进补给只归维护战略进度的存档。
 
 ## 接口边界
 
 局内模块在战斗开始后读取 campaign::CurrentOrders()。有效 token 对应一次出战，地点键必须匹配。用 campaign::ReportLoss(token, id, loss) 上报出战单位的存活槽位掩码、撤退标志和歼敌数，最后一份有效报告参与结算。掩码为零才判定全灭。缺报告时记录出击次数并保留编制状态。地面 4000 至 5000 米、空中 7000 至 8000 米，台场无人机和航空冷却百分比通过同一接口提供。
 
-本阶段没有给任务脚本追加部署、射控、伤亡采集或实际增益效果。品川使用现有地点关卡的胜负，未新增撤离玩法。基地槽位是战略单位，不能把原有脚本的任意同类 NPC 当成它。
+### 局内部署和战损
+
+从基地确认部署，进入匹配的地点任务。步兵连、装甲排、重装连、防空连、炮兵连、航空中队各有 6、4、5、4、4、5 个战术槽。槽位按小组代表或单车、单机结算，不把关卡自带 NPC 计入。地面部队在玩家前方分列，装甲车、泰坦和炮兵由任务乘员驾驶。航空队通过航空支援航线入场。场景里没有安装的载具或生成失败的槽位会记日志，不扣战损。联机只由房主提交生成事务，沿用支援同步和原生网络对象。
+
+损失由游戏的击毁消息和存活标记确认，卸载、清场或离场本身不扣战损。地面编制的撤退指令向全编制下达集结命令，幸存者全部回到初始集结点 30 米范围内才计为安全撤退。航空编制以实际离场为准。医疗三级只对安全撤退的非全灭编制减半损失。
+
+装备效果以出战时的状态为准。每级老兵增加 5% 火力。选中增益时，二级 / 三级情报增加 5% / 10% 火力，特研增加 15% / 25% 火力，装甲使地面载具耐久增加 20% / 35%，医疗使编制耐久增加 10% / 20%，航空使航空编制火力增加 20% / 30%，并缩短 25% 空中救援冷却。火力和耐久分别按加法叠加。本牧清除后，台场 E507 无人机按每组数量减半并向上取整，空中救援冷却减半。普通航空支援没有全局冷却，不新增等待限制。
+
+品川使用现有地点任务的胜负。出战和伤亡接口不改动原有任务脚本。
 
 ## 验证
 
 运行 campaign_strategy_logic、campaign_strategy_save、armory_walk、armory_nav、coop_attr 和 room_sync。出图使用 armory_shots，环境变量 EDF6_SHOT_SET 取 0、1、2，场景名 base、base-roster、worldmap-strategy、worldmap-sos。
 
-实机命令为 `python tests/autopilot/drive.py run range 0 75 build/campaign-live.log --hq --cmd "probe campaign" --shots build/campaign-shots --every 6 --key enter@26:160 --key enter@30:160`。仅在测试笔记本使用。自动驾驶跳过存档选择，使用任务临时目录里的测试存档和构造战损。在战略出战已确认且游戏进入战斗后，测试插件执行撤退。脚本核对结算，再启动一次游戏，检查出击次数、剩余搜救时间和资源。
+实机命令为 `python tests/autopilot/drive.py run range 0 75 build/campaign-live.log --hq --cmd "probe campaign" --shots build/campaign-shots --every 6 --key enter@26:160 --key enter@30:160`。仅在测试笔记本使用。自动驾驶跳过存档选择，使用任务临时目录里的测试存档和初始失联记录。把 probe campaign 换为 probe campaignair 检查防空、炮兵和航空，换为 probe campaignloss 对刚部署的六名步兵 NPC 发送游戏伤害消息并验证新 SOS，换为 probe campaignbay 且把 75 秒调到 98 秒，验证台场无人机反哺。在战略出战已确认且游戏进入战斗后，测试插件执行撤退。脚本核对结算，再启动一次游戏，检查出击次数、剩余搜救时间和资源。

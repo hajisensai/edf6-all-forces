@@ -98,6 +98,7 @@ inline constexpr Entry kEntries[]={
     {Category::soldier,How::soldier,"xm_infantry",N_(L"X-Morph 步兵"),nullptr,14,0.2f},
     {Category::soldier,How::soldier,"zw_vehicler",N_(L"载具手（自带车）"),nullptr,15,0.2f},
     {Category::soldier,How::soldier,"zw_runeblade",N_(L"刻印剑士"),nullptr,16,0.2f},
+    {Category::soldier,How::soldier,"air_raider",N_(L"空袭兵"),nullptr,17,0.2f},
 };
 constexpr int kEntryCount=static_cast<int>(sizeof(kEntries)/sizeof(kEntries[0]));
 // Every Mods row lists its files and nothing else does; a list is not empty.

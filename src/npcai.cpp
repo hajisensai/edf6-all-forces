@@ -21,6 +21,7 @@
 // Online: only the soldiers this machine runs (online_authority.h IsOnlineAuthority: its own registered ones, the host for
 // one with no identity), as the stock AI writes only theirs; the block goes to the other machines the way the stock AI's
 // does (§2.1).
+#include "campaign_field.h"
 #include "boarding_motion.h"
 #include "host_settings.h"
 #include "commander.h"
@@ -1959,7 +1960,9 @@ void GoalFrame(Squad& q,const unsigned char* top,ULONGLONG ms) noexcept {
     const npc::Lead lead=npc::LeadOf(q.control);
     if(!q.goalLeadSet || lead!=q.goalLead) {
         q.goalLeadSet=true;q.goalLead=lead;
-        npcgoal::SetBase(q.goal,lead==npc::Lead::player ? npcgoal::FollowBase() : npcgoal::Base{});
+        auto base=lead==npc::Lead::player ? npcgoal::FollowBase() : npcgoal::Base{};
+        if(top && lead!=npc::Lead::player)campaign::DefaultGoal(top,reinterpret_cast<const float*>(top+kPosition),base);
+        npcgoal::SetBase(q.goal,base);
         npcmark::Assign(q.goalEscort,{});q.goalCmd=Command{Order::none,{0.0f,0.0f,0.0f}};
     }
     // Driven by nothing of its own: off, a script's, on a support route, another machine's (its authority's goal).

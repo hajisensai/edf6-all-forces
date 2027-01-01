@@ -316,7 +316,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/soldier_classes.cpp)
 # docs/plans/plan-2026-11-28-new-classes-impl.md §2 B).
 target_sources(EDF6VehicleCrew PRIVATE src/soldier_factory.cpp src/soldier_type_patches.cpp src/aircraft_class.cpp)
 # The new classes' save: a stock stand-in in MAIN.GST, the real class back after a load (src/soldier_save_logic.h).
-target_sources(EDF6VehicleCrew PRIVATE src/soldier_save.cpp src/base_view.cpp src/campaign_strategy_save.cpp src/campaign_strategy_net.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/soldier_save.cpp src/base_view.cpp src/campaign_field.cpp src/campaign_strategy_save.cpp src/campaign_strategy_net.cpp)
 # The Vehicler on foot: no dash, the Gyrojet's damage growing with its flight (src/vehicler_foot_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/vehicler_foot.cpp)
 # The Vehicler's start seat: its start vehicle asked for, the owner seated in the driver seat (src/vehicler_start_logic.h).

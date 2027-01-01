@@ -1,4 +1,5 @@
 // The Vehicler's V4..V9 at run time (zw_vehicle_gear.h; docs/re/newclass/vehicler-v4v9-plan.md).
+#include "campaign_field.h"
 #include "zw_vehicle_gear.h"
 #include "zw_heat_logic.h"
 #include "zw_hover.h"
@@ -299,7 +300,8 @@ int GrantZwProgress(unsigned char* gs,int alsoCleared) noexcept {
 
 void ZwVehicleGearTick() noexcept {
     const int ended=MissionEnded();
-    if(ended>0)campaign::EndBattle(ended==kResultClear);
+    if(ended>0){campaign::CloseField();campaign::EndBattle(ended==kResultClear);}
+    else if(wasRunning)campaign::FieldTick();
     if(!ok || !soldier::FactoriesReady())return;
     unsigned char* humans[kLocalMost]{};
     int n=0;
@@ -329,6 +331,7 @@ void FinishCampaignBattle() noexcept {
     if(!campaign::CurrentOrders().token)return;
     const int result=MissionEnded();
     Log("CAMPAIGN lifecycle end result=%d",result);
+    campaign::CloseField();
     campaign::EndBattle(result==kResultClear);
     wasRunning=false;
 }
