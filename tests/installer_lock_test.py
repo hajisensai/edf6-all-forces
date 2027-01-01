@@ -155,33 +155,29 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-lock-') as temp:
     check(support.index('wait_generate_lock') < support.index('modfiles.atomic_write(path'), 'menu 7 / 8 write under the lock')
     check("remove_generator(game, lock=False)" in src, 'uninstall does not delete the lock file it holds')
 
-# ---------------------------------------------------------------- the room layouts: a failure never stops the install
-import room_layout  # noqa: E402
+# ---------------------------------------------------------------- an older version's room / HQ layouts are taken back
+import ledger  # noqa: E402
 with tempfile.TemporaryDirectory(prefix='edf6vc-layout-') as temp:
     game = make_game(temp)
-    real_build, real_install = room_layout.build, room_layout.install
-    try:
-        for error in (TypeError('bad value'), NotImplementedError('compression'), RuntimeError('x'), MemoryError()):
-            def boom(*_a, error=error):
-                raise error
-            room_layout.build = boom
-            with quiet() as out:
-                got = installer.build_room_layouts(game)
-            check(got is None and type(error).__name__ in out.getvalue() and '按钮布局没有生成' in out.getvalue(),
-                  f'building the layouts raising {type(error).__name__}: said, None, the install goes on')
-            room_layout.install = boom
-            with quiet() as out:
-                ok = installer.write_room_layouts(game, {'UI/LYT_HUIHQMAIN.SGO': b'x'})
-            check(not ok and '按钮布局没有写入' in out.getvalue(),
-                  f'writing them raising {type(error).__name__}: said, False, the install goes on')
-    finally:
-        room_layout.build, room_layout.install = real_build, real_install
+    led = ledger.Ledger(game)
+    for rel in ('UI/LYT_HUIHQMAIN.SGO', 'UI/LYT_HUIONLINEROOM.SGO', 'UI/EDF6VC_WHITE.DDS'):
+        led.put('roomui', rel, b'ours ' + rel.encode())
+    changed = led.disk('UI/LYT_HUIONLINEROOM.SGO')
+    with open(changed, 'wb') as f:
+        f.write(b"another mod's")
+    with quiet() as out:
+        installer.release_room_layouts(game)
+    check(not os.path.exists(led.disk('UI/LYT_HUIHQMAIN.SGO')) and not os.path.exists(led.disk('UI/EDF6VC_WHITE.DDS')),
+          'what we wrote is deleted')
+    with open(changed, 'rb') as f:
+        check(f.read() == b"another mod's" and changed in out.getvalue(), 'one changed since stays, and is said')
+    check(not ledger.Ledger(game).owned_by('roomui'), 'nothing of it left in the ledger')
+    with quiet() as out:
+        installer.release_room_layouts(game)
+    check(not out.getvalue(), 'a second time: nothing to do')
     src = open(os.path.join(ROOT, 'tools', 'installer.py'), encoding='utf-8').read()
-    inst = src.split('\ndef install(', 1)[1].split('\ndef ', 1)[0]
-    check('write_room_layouts(game, room)' in inst and 'room_layout.install(' not in inst,
-          'install writes the layouts through the guarded writer')
-    check('except Exception as e' in src.split('def build_room_layouts(', 1)[1].split('\ndef ', 1)[0],
-          'every failure building them is caught')
+    for flow in ('install', 'uninstall'):
+        check('release_room_layouts(game)' in src.split(f'\ndef {flow}(', 1)[1].split('\ndef ', 1)[0], f'{flow} takes them back')
 
 # ---------------------------------------------------------------- stale generated variant files
 with tempfile.TemporaryDirectory(prefix='edf6vc-stale-') as temp:

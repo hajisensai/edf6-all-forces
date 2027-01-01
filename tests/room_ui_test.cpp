@@ -1,7 +1,5 @@
-// The room / HQ screen frame's pure side (src/room_ui_logic.h) offline: the layout marker's name, the native 整备
-// button's click lifecycle, the keyboard / pad mapping (the toggle combination's buttons do nothing else while held,
-// nothing while the game is behind), the input gate (taken while open, and after closing until every menu key is up),
-// the covered-screen plan, the font colour, the button's texts in each language, the catalog's units (squads, vehicles,
+// The room / HQ screen frame's pure side (src/room_ui_logic.h) offline: 整备's system menu key / pad combination
+// (nothing while the game is behind), when 整备 opens on a screen, the screens followed, the switches' plan, the catalog's units (squads, vehicles,
 // crews, the default and the mission crews), a crew's kind and the colours it wears in the preview, a vehicle's preview
 // and the save's (field, unit, value) pairing including a vehicle and its crew written for one unit. Exit code 1 when one
 // fails.
@@ -15,7 +13,6 @@
 namespace {
 using namespace crew;
 using namespace crew::roomui;
-using roommenu::Keys;
 int failures=0,checks=0;
 void Expect(bool ok,const char* what) {
     ++checks;
@@ -24,82 +21,16 @@ void Expect(bool ok,const char* what) {
 bool Same(const wchar_t* a,const wchar_t* b) { return a && b && !std::wcscmp(a,b); }
 bool Has(const wchar_t* s,const wchar_t* part) { return s && part && std::wcsstr(s,part)!=nullptr; }
 
-void Names() {
-    Expect(Same(kRootName,L"vcRoot") && std::wcslen(kRootName)<=7,"the marker: tools/room_layout.py ROOT, fits the in-place wstring");
+void Toggle() {
+    Expect(!ToggleDown(true,false,0,0x00C0),"nothing held");
+    Expect(ToggleDown(true,true,0,0x00C0) && ToggleDown(true,true,0,0),"the key");
+    Expect(ToggleDown(true,false,0x00C0,0x00C0) && ToggleDown(true,false,static_cast<std::uint16_t>(0x00C0|kPadUp),0x00C0),
+           "the whole combination, another button or not");
+    Expect(!ToggleDown(true,false,0x0040,0x00C0),"half of it");
+    Expect(!ToggleDown(true,false,0xFFFF,0),"combination 0: never by the pad");
+    Expect(!ToggleDown(false,true,0xFFFF,0x00C0),"the game behind: nothing");
 }
 
-void NativeButton() {
-    NativeEntry e;
-    NativeEntryInput(e,true);
-    Expect(!e.enabled && !NativeEntryClick(e,true),"an uncreated native button cannot open the menu");
-    e.ready=true;
-    NativeEntryInput(e,true);
-    Expect(!NativeEntryClick(e,false) && !TakeNativeEntry(e,true),"another screen cannot request this screen's menu");
-    Expect(NativeEntryClick(e,true) && !NativeEntryClick(e,true),"native Click queues at most one open during dispatch");
-    Expect(TakeNativeEntry(e,true) && !TakeNativeEntry(e,true),"the UI consumes the native action exactly once after dispatch");
-    Expect(NativeEntryClick(e,true),"next independent Click can queue");
-    NativeEntryInput(e,false);
-    Expect(!e.requested && !TakeNativeEntry(e,true) && !NativeEntryClick(e,true),"covered, disabled or closing input drops a pending action");
-    NativeEntryInput(e,true);
-    Expect(NativeEntryClick(e,true) && !TakeNativeEntry(e,false) && !TakeNativeEntry(e,true),"screen destruction/replacement discards an already queued action");
-    e=NativeEntry{};
-    Expect(!e.ready && !e.enabled && !e.attempted,"a new screen at a reused address has no inherited button state");
-    roommenu::Menu m;
-    Keys click;click.toggle=true;
-    Expect(roommenu::Step(m,click)==roommenu::Act::opened && m.open && m.level==roommenu::Level::units,
-           "native activation opens the same unit page as the hotkey");
-    Keys heldConfirm;heldConfirm.confirm=true;
-    const auto press=roommenu::Presses(heldConfirm,heldConfirm);
-    Expect(roommenu::Step(m,press)==roommenu::Act::none && m.level==roommenu::Level::units,
-           "the native activation's held confirm does not enter a loadout row");
-}
-
-void Input() {
-    Raw r;r.foreground=true;
-    Keys k=KeysDown(r,0x00C0);
-    Expect(!AnyDown(k),"nothing held");
-    r.up=true;r.enter=true;
-    k=KeysDown(r,0x00C0);
-    Expect(k.up && k.confirm && !k.down && !k.toggle,"arrow up + enter");
-    r=Raw{};r.foreground=true;r.padOk=true;r.pad=kPadDown|kPadA|kPadX;
-    k=KeysDown(r,0x00C0);
-    Expect(k.down && k.confirm && k.add && !k.remove,"pad down / A / X");
-    r.pad=kPadB|kPadY|kPadBack|kPadLeft|kPadRight;
-    k=KeysDown(r,0x00C0);
-    Expect(k.cancel && k.remove && k.reset && k.left && k.right,"pad B / Y / Back / left / right");
-    // The combination: all of it held toggles, its buttons nothing else.
-    r.pad=static_cast<std::uint16_t>(kPadBack|kPadY);
-    k=KeysDown(r,static_cast<std::uint16_t>(kPadBack|kPadY));
-    Expect(k.toggle && !k.reset && !k.remove,"combo toggles, its buttons nothing else");
-    r.pad=kPadBack;
-    k=KeysDown(r,static_cast<std::uint16_t>(kPadBack|kPadY));
-    Expect(!k.toggle && k.reset,"half the combo: the button's own key");
-    r.pad=static_cast<std::uint16_t>(0x00C0|kPadUp);
-    k=KeysDown(r,0x00C0);
-    Expect(k.toggle && k.up,"combo plus another button: both");
-    r.padOk=false;
-    k=KeysDown(r,0x00C0);
-    Expect(!AnyDown(k),"no pad: its stale bits ignored");
-    r=Raw{};r.toggleKey=true;r.escape=true;r.padOk=true;r.pad=0xFFFF;
-    k=KeysDown(r,0x00C0);
-    Expect(!AnyDown(k),"the game behind: nothing held");
-    r.foreground=true;
-    k=KeysDown(r,0);
-    Expect(k.toggle && k.cancel,"toggle key; combo 0 never toggles by pad");
-    r=Raw{};r.foreground=true;r.padOk=true;r.pad=0x00C0;
-    Expect(!KeysDown(r,0).toggle,"combo 0: the pad never toggles");
-    wchar_t name[32];
-    PadComboName(0x00C0,name,32);Expect(Same(name,L"L3+R3"),"combo name L3+R3");
-    PadComboName(static_cast<std::uint16_t>(kPadBack|kPadY),name,32);Expect(Same(name,L"Back+Y"),"combo name Back+Y");
-    PadComboName(0,name,32);Expect(!name[0],"no combo: no name");
-    Expect(PadToggleAvailable(true,0x00C0) && PadToggleAvailable(true,0x0180),"default and custom pad bindings available");
-    Expect(!PadToggleAvailable(false,0x00C0) && !PadToggleAvailable(true,0) && !PadToggleAvailable(true,0x0400) &&
-           !PadToggleAvailable(true,0x04C0),"missing pad, disabled and unreadable bits never advertised as usable");
-    wchar_t allButtons[96];
-    PadComboName(kPadKnownBits,allButtons,96);
-    Expect(Has(allButtons,L"LB+RB+L3+R3+Back+Start+A+B+X+Y+Up+Down+Left+Right"),"even the full supported custom chord is named without truncation");
-    PadComboName(0xFFFF,name,8);Expect(std::wcslen(name)<8,"a long combination cut to the buffer");
-}
 
 // The game's pad table as room_ui.cpp reads it: two slots, a channel object per button, +0x4C held, +0x4D suppressed.
 void PadTable() {
@@ -123,46 +54,12 @@ void PadTable() {
     Expect(offsets.size()==14 && all==0xF3FF,"14 channels: the d-pad, A B X Y, Back Start, LB RB, L3 R3");
 }
 
-void Colours() {
-    float f[4];
-    RgbaFloat(0xFF8000FFu,f);
-    Expect(f[0]==1.0f && f[1]>0.50f && f[1]<0.51f && f[2]==0.0f && f[3]==1.0f,"font colour RGBA 0..1");
-    RgbaFloat(kWhite,f);
-    Expect(f[0]==1.0f && f[1]==1.0f && f[2]==1.0f && f[3]==1.0f,"the default white");
-}
-
-void GateAndPlan() {
-    Gate g;
-    Expect(!TakeInput(g,false,false),"shut, nothing held: the room reads");
-    Expect(!TakeInput(g,false,true),"shut, a key held (never opened): the room reads it");
-    Expect(TakeInput(g,true,true),"open: taken");
-    Expect(TakeInput(g,true,false),"open, nothing held: taken");
-    Expect(TakeInput(g,false,true),"closed this frame, the closing key still down: taken");
-    Expect(TakeInput(g,false,true),"...still down: taken");
-    Expect(!TakeInput(g,false,false),"released: the room reads again");
-    Expect(!TakeInput(g,false,true),"a later press after release: the room's");
-    // A whole close sequence through the menu: Esc on the unit list closes, the room gets nothing while Esc is held.
-    roommenu::Menu m;Gate gate;Keys held{};
-    Raw r;r.foreground=true;r.toggleKey=true;
-    Keys down=KeysDown(r,0);
-    roommenu::Act a=roommenu::Step(m,roommenu::Presses(held,down));
-    Expect(a==roommenu::Act::opened && TakeInput(gate,m.open,AnyDown(down)),"the toggle opens: taken the same frame");
-    r=Raw{};r.foreground=true;r.escape=true;down=KeysDown(r,0);
-    a=roommenu::Step(m,roommenu::Presses(held,down));
-    Expect(a==roommenu::Act::closed && !m.open && TakeInput(gate,m.open,AnyDown(down)),"Esc closes: the room does not see it");
-    a=roommenu::Step(m,roommenu::Presses(held,down));
-    Expect(a==roommenu::Act::none && TakeInput(gate,m.open,AnyDown(down)),"Esc held: still not the room's");
-    r.escape=false;down=KeysDown(r,0);
-    roommenu::Step(m,roommenu::Presses(held,down));
-    Expect(!TakeInput(gate,m.open,AnyDown(down)),"Esc up: the room reads again");
-}
-
 // The switches: off passes the screen through and never ticks the pre-sync; the pre-sync stops (withdrawn once) when a
 // switch turns off, on the HQ, or when the screen goes.
 void SwitchesPlan() {
     Switches s;
     SwitchPlan p=PlanSwitches(s,false,true,true);
-    Expect(p.pass && !p.tick && !p.leave,"RoomLoadout / Enabled off from the start: passed through, no pre-sync, nothing to withdraw");
+    Expect(p.pass && !p.tick && !p.leave,"Enabled off from the start: passed through, no pre-sync, nothing to withdraw");
     p=PlanSwitches(s,true,true,false);
     Expect(!p.pass && !p.tick && !p.leave,"the HQ: the menu, never the pre-sync");
     p=PlanSwitches(s,true,false,true);
@@ -172,7 +69,7 @@ void SwitchesPlan() {
     p=PlanSwitches(s,true,true,true);
     Expect(p.tick && !p.leave,"...every frame");
     p=PlanSwitches(s,false,true,true);
-    Expect(p.pass && !p.tick && p.leave,"RoomLoadout / Enabled turned off: passed through, the pre-sync withdrawn");
+    Expect(p.pass && !p.tick && p.leave,"Enabled turned off: passed through, the pre-sync withdrawn");
     p=PlanSwitches(s,false,true,true);
     Expect(p.pass && !p.tick && !p.leave,"...once");
     PlanSwitches(s,true,true,true);
@@ -191,19 +88,13 @@ void Texts() {
     wchar_t out[kLineMost];
     for(hudtext::Lang lang:{hudtext::Lang::en,hudtext::Lang::zhCN,hudtext::Lang::zhTW,hudtext::Lang::ja}) {
         hudtext::Use(lang);
-        EntryLine(L"F7 / LB+R3",out,kLineMost);
-        Expect(Has(out,L"F7 / LB+R3"),"the native button's description uses the configured keys");
-        EntryLine(L"",out,kLineMost);
-        Expect(Has(out,L"-"),"no key configured: a dash");
         GenerateStatus s;s.state=GenerateState::failed;wcscpy_s(s.message,L"boom");
         Expect(GenerateLine(s,out,kLineMost) && Has(out,L"boom"),"generator failure with its message");
         s.state=GenerateState::idle;Expect(!GenerateLine(s,out,kLineMost) && !out[0],"idle: no line");
         s.state=GenerateState::ok;wcscpy_s(s.message,L"none needed");
         Expect(!GenerateLine(s,out,kLineMost) && !out[0],"done: no 「文件就绪」 line (2026-11-29)");
-        Expect(Same(Title(true),hudtext::Tr(Tx::roomTitleUnsaved)) && Same(Title(false),hudtext::Tr(Tx::roomTitle)),"title");
     }
     hudtext::Use(hudtext::Lang::zhCN);
-    Expect(Same(Title(false),L"整备"),"the native button reads 整备");
     Expect(Same(UnitLabel(L"tank_crewed",L"x"),L"坦克·有人"),"unit label zh, any case");
     Expect(Same(UnitLabel(L"NEW_KEY",L"新单位"),L"新单位"),"unknown key: the catalog's name");
     hudtext::Use(hudtext::Lang::ja);
@@ -416,13 +307,13 @@ void AutoOpen() {
 }
 
 // room_ui.cpp Follow over the HQ's pack switch, as the 2026-11-27 run logged it: after each switch the old HQ and the new
-// one both ran OnUpdate for ~0.27 s; every frame alternated "replaced by" and built the native 整备 button anew. Several
+// one both ran OnUpdate for ~0.27 s; every frame alternated "replaced by" and forgot the menu anew. Several
 // switches in a row, ESC pressed on the HQ in between (no screen object changes: Same frames), each old HQ ending later.
 struct Follower {
     ScreenTrack t;
     const void* current=nullptr;
     bool gone=false;   // followedGone
-    int replaced=0,firsts=0,stale=0,menus=0;   // menus: Forget + a native button built (First / Replaced)
+    int replaced=0,firsts=0,stale=0,menus=0;   // menus: Forget (First / Replaced)
     bool Frame(const void* self) {
         if(gone && current){current=nullptr;ClearRetired(t);}
         gone=false;
@@ -481,13 +372,9 @@ void ScreensFollowed() {
 }
 
 int main() {
-    Names();
     ScreensFollowed();
-    NativeButton();
-    Input();
+    Toggle();
     PadTable();
-    Colours();
-    GateAndPlan();
     SwitchesPlan();
     AutoOpen();
     Texts();

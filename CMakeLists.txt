@@ -1896,10 +1896,6 @@ add_test(NAME edf41_install_safety COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOUR
 set_tests_properties(edf41_install_safety PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME optics_model_reference COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_optics_model_reference.py")
 set_tests_properties(optics_model_reference PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
-# The room / HQ layout patch (tools/room_layout.py): stock members unchanged, vcRoot / vcLoad as src/room_ui*.{h,cpp} name them,
-# the old dialog menu's files released at install.
-add_test(NAME room_layout COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_layout_test.py")
-set_tests_properties(room_layout PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The native dialogs' code checks (src/room_dialog.cpp, tools/room_dialog_sigs.py) against EDF.dll (skipped without the game).
 add_test(NAME room_dialog_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_dialog_native_audit.py")
 set_tests_properties(room_dialog_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
@@ -2002,7 +1998,7 @@ add_test(NAME ledger_journal COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 add_test(NAME ledger_provenance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ledger_provenance_test.py")
 set_tests_properties(ledger_provenance PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME modelpack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/modelpack_test.py")
-# The menu screen's switches (RoomLoadout / RoomPreSync) and screen identity, from its source (no game needed).
+# The screens' switches (Enabled / RoomPreSync) and screen identity, from its source (no game needed).
 add_test(NAME room_ui_wiring COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_ui_wiring_guard.py")
 # The stock UI skin: tools/ui_skin.py against src/ui_skin_logic.h (the texture list, sizes, file format) and its wiring.
 add_test(NAME ui_skin_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ui_skin_guard.py")
@@ -4471,8 +4467,6 @@ target_include_directories(enemy_ui_logic_test PRIVATE src common third_party/ED
 target_compile_options(enemy_ui_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks enemy_ui_logic_test)
 add_test(NAME enemy_ui_logic COMMAND enemy_ui_logic_test)
-add_test(NAME room_native_menu_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_native_menu_contract_test.py" "${EDF6_NATIVE_DLL}")
-set_tests_properties(room_native_menu_contract PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME outfit41_palette_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/outfit41_palette_native_test.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(outfit41_palette_native PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -4532,13 +4526,13 @@ add_test(NAME edf41_npc_climb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 add_test(NAME edf41_npc_gesture COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_gesture_test.py")
 add_test(NAME npc_climb_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_climb_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(npc_climb_native PROPERTIES SKIP_RETURN_CODE 77)
-add_executable(room_native_entry_runtime_test EXCLUDE_FROM_ALL tests/room_native_entry_runtime_test.cpp)
-target_include_directories(room_native_entry_runtime_test PRIVATE src common third_party/EDFModLoader)
-target_link_libraries(room_native_entry_runtime_test PRIVATE edf6common user32)
-target_compile_options(room_native_entry_runtime_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
-target_link_options(room_native_entry_runtime_test PRIVATE /OPT:REF)
-add_dependencies(offline_checks room_native_entry_runtime_test)
-add_test(NAME room_native_entry_runtime COMMAND room_native_entry_runtime_test)
+add_executable(room_home_runtime_test EXCLUDE_FROM_ALL tests/room_home_runtime_test.cpp)
+target_include_directories(room_home_runtime_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(room_home_runtime_test PRIVATE edf6common user32)
+target_compile_options(room_home_runtime_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
+target_link_options(room_home_runtime_test PRIVATE /OPT:REF)
+add_dependencies(offline_checks room_home_runtime_test)
+add_test(NAME room_home_runtime COMMAND room_home_runtime_test)
 
 add_executable(room_pack_runtime_test EXCLUDE_FROM_ALL tests/room_pack_runtime_test.cpp)
 target_include_directories(room_pack_runtime_test PRIVATE src common third_party/EDFModLoader)

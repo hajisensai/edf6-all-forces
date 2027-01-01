@@ -224,7 +224,7 @@ bool RemoteWire(int index,Wire& out) noexcept {
 }
 // This machine's value told when it changed, the others' watched (EDF6Coop watches a key from its first read on: a preload
 // reads them at once). At most every 0.5 s (coop_attr.h Beat): from the room's frame and from the 3D view's messages
-// (the HQ and the room, also with RoomLoadout=0, where room_ui installs nothing), so a save loaded or an outfit unlocked
+// (the HQ and the room, also where room_ui refused to install), so a save loaded or an outfit unlocked
 // reaches the room before the next mission; and right before the member record is packed (Outfit41MissionSync).
 coopattr::Beat beat;
 void Tick() noexcept {
@@ -310,7 +310,7 @@ std::uintptr_t __fastcall MessageHook(unsigned char* view,std::uintptr_t id,std:
     viewPlayer=who;
     const auto result=nextMessage(view,id,payload);
     viewPlayer=was;
-    preloads.MissionOver();   // the HQ / room 3D view: out of any mission (also with RoomLoadout=0: no screen frame then)
+    preloads.MissionOver();   // the HQ / room 3D view: out of any mission (also where room_ui refused to install: no screen frame then)
     Tick();
     HostSettingsRoomTick();   // so is this machine's word to the room (host_settings.h; beat-limited)
     return result;

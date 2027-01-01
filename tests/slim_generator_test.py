@@ -23,7 +23,6 @@ import tempfile
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import loadout_generator as lg  # noqa: E402
 import menu_preview  # noqa: E402
-import room_layout  # noqa: E402
 import support_loadout  # noqa: E402
 import installer  # noqa: E402
 import build_release  # noqa: E402
@@ -53,7 +52,7 @@ def imports_of(path: str) -> set[str]:
 
 # What the generator may import (stdlib, and the repository's own SGO / CPK readers the real builder was measured to use).
 ALLOWED = {'__future__', 'contextlib', 'os', 'sys', 'time', 'traceback', 'typing', 'msvcrt', 'gamedir', 'modfiles', 'i18n', 'support_loadout',
-           'menu_preview', 'rootcpk', 'room_layout',   # the preview's menu SGOs (stage 7), the screen's layouts (stage 4)
+           'menu_preview', 'rootcpk',   # the preview's menu SGOs (stage 7)
            'vanilla_launch', 'save_backup'}   # 原版启动.cmd's `vanilla-launch <game>`, the plugin's `backup-saves`
 got = imports_of(os.path.join(ROOT, 'tools', 'loadout_generator.py'))
 check(got <= ALLOWED, f'loadout_generator imports only {sorted(ALLOWED)}: {sorted(got - ALLOWED)}')
@@ -107,9 +106,6 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-slim-') as root:
     for name in support_loadout.wanted_files('[VehicleCrew]\r\nEnabled=1\r\n'):   # the unset bodies' default loads already there
         for rel in ['OBJECT/' + name, *support_loadout.menu_files(name)]:
             open(os.path.join(root, 'Mods', *rel.split('/')), 'wb').close()
-    os.makedirs(os.path.join(root, 'Mods', 'UI'))
-    for name in room_layout.LAYOUTS:   # the room / HQ layouts already there (the empty Root.cpk cannot make them)
-        open(os.path.join(root, 'Mods', 'UI', name), 'wb').close()
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         check(lg.run(['loadout-generate', root]) == 0, 'nothing to make: exit 0')

@@ -1286,8 +1286,6 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if include_fleet and campaign is None:
         raise make_edf5_campaign.Refused('Land Battleship Support and Steel Tide require a writable test range')
     clock.lap(tr('生成任务包', 'Mission packs'))
-    room = build_room_layouts(game)
-    clock.lap(tr('房间界面布局', 'Room layouts'))
     print(tr('\n全部生成完毕，开始写入。', '\nEverything generated; writing.'))
     if campaign is None and not make_edf5_campaign.wanted(game) and make_edf5_campaign.enabled(game):
         # An opt-out (finished by the packs rebuilt without the campaign) that cannot be: refused before writing.
@@ -1508,8 +1506,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                                  '(the in-game loadout menu runs it in the background to make new files)'))
     if os.path.isfile(os.path.join(game, 'Mods', 'Plugins', GENERATOR)):   # the launcher runs the generator
         write_launcher(game)
-    if room is not None:   # the in-game menu's screen: HUiRoom's and HUiHQMain's layouts (never LYT_MAINFRAME: EDF6Coop's)
-        write_room_layouts(game, room)
+    release_room_layouts(game)
     if campaign is not None:   # after the plugin's ini: it sets EDF5CampaignContent and TestRangeContent there
         for path in make_edf5_campaign.install(game, campaign):
             print(tr('写入', 'Writing'), path)
@@ -1627,44 +1624,14 @@ def finish_ledger(game: str) -> None:
                             'them there) and run the install again:\n{lines}').format(len_refused=len(refused), lines=lines))
 
 
-def build_room_layouts(game: str) -> dict[str, bytes] | None:
-    """The room's and the HQ's stock layouts with the 整备 button's marker and definition (tools/room_layout.py), from
-    Root.cpk (only read). None (said why) when they cannot be made, whatever the reason (a malformed layout raises
-    TypeError in the SGO reader, a compression the CPK reader does not do NotImplementedError...): the plugin then finds
-    no marker and leaves both screens as they are, and the install goes on."""
-    try:
-        import room_layout
-        return room_layout.build(game)
-    except Exception as e:   # never stops the install: said, as write_menu_preview
-        print(tr('！ 房间 / HQ 画面的「整备」按钮布局没有生成（这两个画面里没有整备按钮，其它不受影响）：',
-                 '! The room / HQ screen layout for the Armory button was not generated (those screens will have no '
-                 'Armory button; nothing else is affected): ') + f'{type(e).__name__}: {e}')
-        return None
-
-
-def write_room_layouts(game: str, room: dict[str, bytes]) -> bool:
-    """build_room_layouts' files written (room_layout.install: ours replaced, another mod's left, the old dialog menu's
-    retired files released). False (said why) when the write fails: those screens have no 整备 button, the install goes
-    on (each layout is written atomically: a failure leaves the old file or none)."""
-    try:
-        import room_layout
-        written, skipped, deleted, kept = room_layout.install(game, room)
-    except Exception as e:   # never stops the install: said, as write_menu_preview
-        print(tr('！ 房间 / HQ 画面的「整备」按钮布局没有写入（这两个画面里没有整备按钮，其它不受影响）：',
-                 '! The room / HQ screen layout for the Armory button was not written (those screens will have no '
-                 'Armory button; nothing else is affected): ') + f'{type(e).__name__}: {e}')
-        return False
-    for path in written:
-        print(tr('写入', 'Writing'), path, tr('（房间 / HQ 画面的整备按钮）', '(the room / HQ screen\'s Armory button)'))
-    for path in skipped:
-        print(tr('跳过（别的 mod 的布局，保持原样；这个画面里没有整备按钮）',
-                 'Skipped (another mod\'s layout, left as it is; this screen will have no Armory button)'), path)
+def release_room_layouts(game: str) -> None:
+    """The room's and the HQ's layouts an older version installed taken back (tools/room_layout.py): nothing reads them."""
+    import room_layout
+    deleted, kept = room_layout.remove(game)
     for path in deleted:
-        print(tr('删除（旧版战前配置菜单的文件，已不再使用）', 'Removing (the old loadout menu\'s file, no longer used)'), path)
+        print(tr('删除（旧版本部 / 房间画面的布局，已不再使用）', "Deleting (the HQ / room screens' old layouts, no longer used)"), path)
     for path in kept:
-        print(tr('保留（旧版战前配置菜单的文件，已被别人改过）',
-                 'Kept (the old loadout menu\'s file, changed by someone else since)'), path)
-    return True
+        print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
 
 
 def uninstall_stock_stores(game: str) -> None:
@@ -1858,12 +1825,7 @@ def uninstall(game: str) -> None:
         print(tr('删除', 'Deleting'), cache)
     remove_generator(game, lock=False)   # the lock: held by this flow, removed after it (write_game)
     remove_launcher(game)   # it runs the generator just removed
-    import room_layout   # with 1 and 2: the 整备 button's layouts are the plugin's alone
-    deleted, kept = room_layout.remove(game)
-    for path in deleted:
-        print(tr('删除', 'Deleting'), path)
-    for path in kept:
-        print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
+    release_room_layouts(game)
     remove_plugin(game)
     remove_wt_sounds(game)
     remove_empty(os.path.join(game, 'Mods'), folders)

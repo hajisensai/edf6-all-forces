@@ -121,6 +121,18 @@ void OnlineRoomAndPvpAndChat() {
     Check(!v.AskStands(V::kKickId+1),"gone: the question goes too");
     Check(Use(v,V::kKickId+1).kind==rw::ActionKind::none,"gone: nobody else is put out");
     panel.row[2]=panel.row[1];panel.row[1]=him;
+    // the game's own menu of a member: everyone's but one's own, the guest's too; nothing asked first
+    Check(!There(v,V::kMenuId+1),"no menu where the game's cannot be opened");
+    d.menuReady=true;
+    Check(!There(v,V::kMenuId) && There(v,V::kMenuId+1),"not his own");
+    rw::Action menu=Use(v,V::kMenuId+1);
+    Check(menu.kind==rw::ActionKind::memberMenu && !std::strcmp(menu.memberId,"id1"),"更多 names him");
+    v.Ask(V::kMenuId+1,text,kTextMost,&verb);
+    Check(!text[0],"no question: the game's menu asks its own");
+    Check(rw::geo::Menu(0,true).x1<=rw::geo::Kick(0).x0 && rw::geo::Menu(0,false).x1==rw::geo::Kick(0).x1,"beside 移出, or in its place");
+    d.host=false;
+    Check(There(v,V::kMenuId+1) && !There(v,V::kKickId+1),"a guest: the menu, no 移出");
+    d.host=true;d.menuReady=false;
     // the price, on the page itself
     v.Arrow(V::kPriceId,1,0);
     rw::Action price{};

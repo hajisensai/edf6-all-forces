@@ -1,8 +1,8 @@
-"""src/room_ui.cpp's switches and screen identity, from its source (no game needed; docs/plans/feature-2026-10-12-room-loadout-menu.md
-阶段 R): RoomLoadout=0 at load installs nothing; a frame with the menu off passes the screen straight through before any
-key, input or pre-sync call; the room pre-sync is ticked only when room_ui_logic.h PlanSwitches says so and withdrawn
-only on its leave / the screen being forgotten; the screen's identity ends with its destructor (both destructor slots
-chained, a followed screen forgotten once its destructor ran even when the next one has its address)."""
+"""src/room_ui.cpp's switches and screen identity, from its source (no game needed; its frames themselves:
+tests/room_home_runtime_test.cpp): no ini key gives the stock HQ / room menus back; an off frame (Enabled=0) passes the screen
+straight through before any key, input or pre-sync call; the room pre-sync is ticked only when room_ui_logic.h PlanSwitches
+says so and withdrawn only on its leave / the screen being forgotten; the screen's identity ends with its destructor (both
+destructor slots chained, a followed screen forgotten once its destructor ran even when the next one has its address)."""
 from __future__ import annotations
 
 import os
@@ -39,12 +39,15 @@ def body(text: str, head: str) -> str:
 
 
 install = body(src, 'bool InstallRoomUi() noexcept')
-off_at = install.find('if(!Cfg().roomLoadout) {')
-check(off_at >= 0 and off_at < install.find('AllMatch(') and off_at < install.find('InstallPreviewHooks') and
-      off_at < install.find('Chain('),
-      'RoomLoadout=0 at load: InstallRoomUi returns before checking or patching anything')
-check('return false;' in install[off_at:install.find('}', off_at) + 1], '...returning false')
-# 2026-11-29 「默认打开房间应该是在出击准备这里，而不是地图」: the HQ and the room open 出击准备 by themselves (AutoSortiePrep),
+# 2027-01-01 「而且我又回到原版的房间页面了，不是删了那个页面了吗」: an ini left with AutoSortiePrep=0 had the stock menus back. Both
+# keys are retired: read nowhere, in no ini, said in the log when an old ini has them.
+import config_keys  # noqa: E402
+retired = {k for k, _ in config_keys.RETIRED}
+for key in ('AutoSortiePrep', 'RoomLoadout', 'HqAutoMissionSelect'):
+    field = key[0].lower() + key[1:]
+    check(key in retired and re.search(rf'^{key}=', ini, re.M) is None and not re.search(rf'\b{field}\b', crew + src), f'{key} is retired')
+check('NativeEntry' not in src + logic and 'vcLoad' not in src and 'vcRoot' not in src + logic, 'no button of ours in the stock menus')
+# 2026-11-29 「默认打开房间应该是在出击准备这里，而不是地图」: the HQ and the room open 出击准备 by themselves ,
 # nothing presses the mission select by itself any more (HqAutoMissionSelect retired).
 check('HqAutoHook' not in src and 'AutoOpenMission' not in src and 'hqAutoMissionSelect' not in src,
       "the HQ's own mission select is never opened by itself")
@@ -57,41 +60,38 @@ for hook in ('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)'
 keep = body(src, 'void KeepArmory(unsigned char* self,bool hasInput) noexcept')
 check(0 <= keep.find('HomeOpenDue(hasInput,autoTried.load()==self,PackSwitchAsked())') < keep.find('autoTried.store(self);') <
       keep.find('OpenArmory(self'), 'open from the first frame of a screen, again whenever it has its input')
-home = re.search(r'bool HomeOn\(\) noexcept \{ return ([^;]*);', src)
-check(home is not None and all(w in home.group(1) for w in ('Cfg().enabled', 'Cfg().roomLoadout', 'Cfg().autoSortiePrep', 'armoryui::Installed()')),
-      'with both switches, and only when it can be drawn')
+check("bool HomeOn(const Screen& screen) noexcept { return Cfg().enabled && armoryui::Installed() && screen.ok; }" in src and
+      'armoryui::SetHome(HomeOn(screens[1]),HomeOn(screens[0]));' in src,
+      'each screen where it can be drawn and its frames are ours, whatever the ini says')
+check(install.rfind('PublishHome();') > install.rfind('Chain('), 'from the load on: no draw ahead of the first frame shows the stock layout')
 for site in ('kRoomEquip', 'kLobbyEquip'):
     check(f'image+{site}' in src, f"the stock equipment page's other way in is redirected ({site})")
-check('bool autoSortiePrep=true;' in crew and 'n.autoSortiePrep=ReadBool(L"AutoSortiePrep",n.autoSortiePrep);' in plugin,
-      'AutoSortiePrep read, default 1')
-check(re.search(r'^AutoSortiePrep=1\r?$', ini, re.M) is not None and re.search(r'^HqAutoMissionSelect=', ini, re.M) is None,
-      'the shipped ini has AutoSortiePrep=1, not the retired key')
 
 frame = body(src, 'std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept')
 pass_at = frame.find('if(sw.pass)return Off(screen,self,ctx);')
 check(pass_at >= 0, 'an off frame goes to Off')
-for call in ('ReadRaw(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'TakeInput', 'OpenArmory('):
+for call in ('ToggleHeld(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'OpenArmory('):
     at = frame.find(call)
     check(at > pass_at, f'{call} only after the off frame has returned')
-check(frame.find('PlanSwitches(st.switches,on,Cfg().roomPreSync,screen.room)') < pass_at, 'the switches planned first')
+check(frame.find('PlanSwitches(st.switches,Cfg().enabled,Cfg().roomPreSync,screen.room)') < pass_at, 'the switches planned first')
 check(src.count('roomsync::TickRoomSync()') == 1 and 'if(sw.tick)roomsync::TickRoomSync();' in frame,
       'the pre-sync ticks only where PlanSwitches says (never on a bare screen.room)')
 check(src.count('roomsync::LeaveRoomSync()') == 2 and re.search(r'if\(sw\.leave\) \{[^}]*roomsync::LeaveRoomSync\(\);\s*roomsync::ForgetRoomList\(\);', frame) is not None and
       'if(LeaveOnForget(st.switches))roomsync::LeaveRoomSync();' in src, 'withdrawn only on the plan\'s leave or a forgotten syncing screen')
 off = body(src, 'std::uint64_t Off(Screen& screen,unsigned char* self,void* ctx) noexcept')
-for call in ('ReadRaw(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'OpenArmory(', 'TakeInput', 'ShowPreview', 'memset'):
+for call in ('ToggleHeld(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'OpenArmory(', 'ShowPreview', 'memset'):
     check(call not in off, f'an off frame does not call {call}')
 check('screen.next(self,ctx)' in off and 'armoryui::Forget();' in off,
       'an off frame chains with the real ctx and closes 整备 (nothing committed)')
-# 整备 (armory.h): its input claim joins the gate's, its screen identity follows the destructors and the forgetting.
-check(frame.find('st.armoryTake=armoryui::Frame(self,hasInput,down.toggle);') < frame.find('const bool take=') and
-      'TakeInput(st.gate,false,AnyDown(down)) || st.armoryTake || mapAsked ||' in frame and 'armoryui::Home() && !(PackSwitchAsked()' in frame,
+# 整备 (armory.h): its screen identity follows the destructors and the forgetting.
+check(frame.find('st.armoryTake=armoryui::Frame(self,hasInput,ToggleHeld());') < frame.find('const bool take=') and
+      'const bool take=st.armoryTake || mapAsked || (home && !pack);' in frame and 'const bool pack=home && PackSwitchAsked()' in frame,
       "整备's frame before the input decision; its claim, the select's press and home take the screen's input")
 check(frame.find('const bool take=') < frame.find('screen.next(self,copy)'), 'the input decided before the screen updates')
 for hook in ('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)', 'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags)'):
     check('armoryui::ScreenGone(self);' in body(src, hook), f'{hook}: 整备 never draws on a destroyed screen')
 check('armoryui::Forget();' in body(src, 'void ForgetMenu() noexcept'), 'a forgotten screen closes 整备')
-check(install.find('armoryui::Install()') > install.find('if(!Cfg().roomLoadout) {'), '整备 installed only with RoomLoadout=1')
+check('if(!press || !armoryui::Install())' in install, '整备 only with the button press its ways out need: both screens whole stock else')
 check('roomdialog::Build(' not in src and 'roomdialog::Apply(' not in src and 'OpenMenu' not in src and 'DrawMenu' not in src,
       'the loadout dialog chain and the layout overlay are gone (整备 replaces them)')
 
@@ -100,15 +100,15 @@ check(0 <= follow.find('followedGone.exchange(false)') < follow.find('TrackScree
       'a followed screen whose destructor ran is forgotten before the pointer is compared')
 check('followed.store(self);' in follow, 'the followed screen published for the destructor hooks')
 # 2026-11-27 (the HQ's pack switch): the old HQ and the new one update together for a while; the replaced object's frames
-# pass straight through (room_ui_logic.h ScreenTrack) instead of alternating "replaced by" and building a button each time.
+# pass straight through (room_ui_logic.h ScreenTrack) instead of alternating "replaced by".
 check(re.search(r'case Track::Stale:[^}]*?return false;', follow) is not None and 'ClearRetired(track);' in follow,
       'a retired screen is not followed again (until the followed one ends)')
 follow_at = frame.find('if(!Follow(self,screen.room))return screen.next(self,ctx);')
-check(follow_at >= 0 and all(follow_at < frame.find(c) for c in ('PvpRoomTick();', 'PlanSwitches(', 'EnsureNativeEntry(self);')),
+check(follow_at >= 0 and all(follow_at < frame.find(c) for c in ('PvpRoomTick();', 'PlanSwitches(', 'PublishHome();')),
       "a retired screen's frame chains straight to its own update before anything of the menu")
 auto_at = frame.find('KeepArmory(self,hasInput);')
 check(0 <= follow_at < frame.find('armoryui::TakeOpenAsk()') < auto_at < frame.find('st.armoryTake=armoryui::Frame('),
-      "a retired screen never opens 出击准备 by itself; it opens after the toggle / the map's ask, before 整备's frame")
+      "a retired screen never opens 出击准备 by itself; it opens after the map's ask, before 整备's frame")
 gone = body(src, 'void NoteGone(unsigned char* self) noexcept')
 check(gone.find('Unretire(track,self)') < gone.find('followed.load()!=self)return;'),
       'the destructor forgets a retired screen (a new object at its address is a new screen)')
@@ -116,8 +116,6 @@ check('followed.load()!=self)return;' in gone and 'followedGone.store(true);' in
       'the destructor hook marks the followed screen gone')
 check('HidePreview' not in gone and 'Forget(' not in gone and 'LeaveRoomSync' not in gone,
       'the destructor touches nothing else of the menu')
-check('uiThread.store(GetCurrentThreadId());' in body(src, 'std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept'),
-      'the UI thread is the screens\' frames\' thread')
 chain = body(src, 'bool Chain(Screen& s,void* hook,void* goneHook) noexcept')
 check(chain.find('ChainGone(s,goneHook)') < chain.find('PatchVtableSlot'), 'the destructor chained before the OnUpdate')
 check('&RoomGoneHook' in install and '&HqGoneHook' in install, 'both destructors chained')

@@ -11290,22 +11290,9 @@
   },
   "room_layout": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
-    "misc",
-    "native-codec",
-    "plugin-net",
-    "pylib-model",
-    "test-data",
-    "testrange",
-    "tools-misc",
-    "worldmap"
+    "test-data"
    ],
-   "scripts": [
-    "tests/room_layout_test.py"
-   ]
+   "scripts": []
   },
   "room_menu": {
    "labels": [
@@ -11327,6 +11314,8 @@
   },
   "room_native_entry_runtime": {
    "labels": [
+    "misc",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -11334,19 +11323,19 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support"
+    "plugin-sound",
+    "plugin-support",
+    "sim",
+    "test-data",
+    "tools-misc"
    ],
    "scripts": []
   },
   "room_native_menu_contract": {
    "labels": [
-    "plugin-net",
-    "pylib-model",
     "test-data"
    ],
-   "scripts": [
-    "tests/room_native_menu_contract_test.py"
-   ]
+   "scripts": []
   },
   "room_pack": {
    "labels": [

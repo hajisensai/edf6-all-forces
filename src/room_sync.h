@@ -52,7 +52,7 @@ struct RoomMember {
 // The room's members by ordinal, this machine included (none outside a room / without EDF6Coop); *go: the host's start
 // would go now (room_sync_logic.h HoldOf).
 int RoomMembers(RoomMember* out,int capacity,bool* go) noexcept;
-// The pre-sync turned off (RoomPreSync / RoomLoadout / Enabled): the room's set and the members' loadouts kept for the
+// The pre-sync turned off (RoomPreSync / Enabled): the room's set and the members' loadouts kept for the
 // next mission dropped too.
 void ForgetRoomList() noexcept;
 // Any thread (a mission's start): each file of the room's set the last room completed (every member's loadout's, this
