@@ -1440,16 +1440,16 @@ class FeedbackProfileTests(unittest.TestCase):
         self.api._launch_state = 'running'
         previous = self.api.feedback_prepare()
         self.assertIn('preview', previous)
-        old_tail = testhub._tail
+        old_slice = testhub._crew_slice    # what reads EDF6VehicleCrew.log
         moved = []
 
         def switch(path, length):
-            b = old_tail(path, length)
+            b = old_slice(path, length)
             if not moved and Path(path).name == 'EDF6VehicleCrew.log':
                 moved.append(self.af.unmount(self.game))
             return b
 
-        with patch.object(testhub, '_tail', side_effect=switch):
+        with patch.object(testhub, '_crew_slice', side_effect=switch):
             broken = self.api.feedback_prepare()
         self.assertEqual(moved, [True])
         self.assertIn('error', broken)
