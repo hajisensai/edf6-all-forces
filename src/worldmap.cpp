@@ -431,11 +431,12 @@ HWND subclassed=nullptr;
 WNDPROC prevProc=nullptr;
 bool unicodeProc=true;
 LRESULT CALLBACK WheelProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
-    const bool keysToMap=GetTickCount64()<keysToMapUntil.load(std::memory_order_relaxed);
+    const bool held=edf::InputHeld();   // the feedback box over it (feedback.cpp)
+    const bool keysToMap=!held && GetTickCount64()<keysToMapUntil.load(std::memory_order_relaxed);
     if(!keysToMap && textInput.Opened())textInput.Open(w,false);   // the select's frames stopped with its box open
     LRESULT answer=0;
     if(textInput.Message(w,msg,wp,lp,&answer))return answer;
-    if(msg==WM_MOUSEWHEEL && WheelToMap()) {
+    if(msg==WM_MOUSEWHEEL && !held && WheelToMap()) {
         wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);
         return 0;   // the map's zoom, not the hidden list's scroll
     }

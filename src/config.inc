@@ -197,6 +197,8 @@
     bool tempestTv=true;            // the player's Tempest cruise missile flown from its nose once it is out (tvguide.cpp)
     float tempestTvMouseSpeed=1.0f; // ...how fast the mouse steers it
     float tempestTvBoost=3.0f;      // ...fire boosts it to this many times its top speed (once, for good)// a stock lock-on weapon the player holds locks the target nearest the screen's centre first (lockon.cpp)
+    bool feedback=true;             // the in-game feedback box (feedback.cpp)
+    int feedbackKey=0x79;           // ...its key (F10)
     bool camera=true;               // the camcorder (camcorder.cpp): a free / fixed / follow camera, its picture-in-picture, photos and recordings
     int cameraKey=0x2D;             // ...on / free / fixed (Insert; a Windows virtual-key code, 0: none)
     int cameraFollowKey=0x23;       // ...follow mode (End; again: fixed where it is)
@@ -935,6 +937,8 @@
     n.tempestTv=ReadBool(L"TempestTv",n.tempestTv);
     n.tempestTvMouseSpeed=ReadFloat(L"TempestTvMouseSpeed",n.tempestTvMouseSpeed);
     n.tempestTvBoost=ReadFloat(L"TempestTvBoost",n.tempestTvBoost);
+    n.feedback=ReadBool(L"Feedback",n.feedback);
+    n.feedbackKey=ReadInt(L"FeedbackKey",static_cast<DWORD>(n.feedbackKey));
     n.camera=ReadBool(L"Camera",n.camera);
     n.cameraKey=ReadInt(L"CameraKey",static_cast<DWORD>(n.cameraKey));
     n.cameraFollowKey=ReadInt(L"CameraFollowKey",static_cast<DWORD>(n.cameraFollowKey));
@@ -1512,6 +1516,7 @@
     n.playerJetFlares=static_cast<int>(FixInt("PlayerJetFlares",n.playerJetFlares,0,99));
     Reset("TempestTvMouseSpeed",n.tempestTvMouseSpeed,0.1f,5.0f,1.0f);
     Reset("TempestTvBoost",n.tempestTvBoost,1.0f,10.0f,3.0f);
+    n.feedbackKey=static_cast<int>(FixInt("FeedbackKey",n.feedbackKey,0,254));
     n.cameraKey=static_cast<int>(FixInt("CameraKey",n.cameraKey,0,254));
     n.cameraFollowKey=static_cast<int>(FixInt("CameraFollowKey",n.cameraFollowKey,0,254));
     n.cameraOffKey=static_cast<int>(FixInt("CameraOffKey",n.cameraOffKey,0,254));

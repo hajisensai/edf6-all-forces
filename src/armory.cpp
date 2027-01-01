@@ -9,6 +9,7 @@
 //    3D preview, and the stock HQ / room menu drawn under it showed through (2026-11-29). A frame it paints nothing in
 //    (no view, no device) draws stock.
 #include "armory.h"
+#include "feedback.h"
 #include "armory_draw.h"
 #include "armory_edit.h"
 #include "armory_look.h"
@@ -142,7 +143,7 @@ bool unicodeProc=true;
 LRESULT CALLBACK WindowProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     LRESULT answer=0;
     if(textInput.Message(w,msg,wp,lp,&answer))return answer;
-    if(wantText.load(std::memory_order_relaxed)) {
+    if(wantText.load(std::memory_order_relaxed) && !edf::InputHeld()) {
         if(msg==WM_MOUSEWHEEL){wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);return 0;}
         if(msg==WM_CHAR && wp>=0x20 && wp!=0x7F) {
             textInput.Put(static_cast<wchar_t>(wp));
@@ -453,6 +454,7 @@ unsigned char* openOn=nullptr;
 bool latched=false;           // closed with one of its keys still held: the screen's input stays taken until they are up
 rm::IniRead iniRead=nullptr;  // room_ui's ini reader (a preset switch reloads the support pages through it)
 void* iniContext=nullptr;
+std::atomic<unsigned long long> screenSeen{0};   // ScreenSeen
 bool openRoomNow=false;       // the screen it is open on is the room (the status strip's room lines)
 // The status strip under the hint bar (ar::StatusLines; the old room menu's status lines, room_ui_logic.h
 // ComposeStatus): the last save's result while open, the generator, the PvP start held, the host's settings and the
@@ -820,22 +822,24 @@ void FillRoom() noexcept {
 
 // The system menu (armory_nav.h Hub::system): what the screen's own menu has beside 出击 and the loadout, each a stock
 // button pressed (room_ui.cpp PressNamedButton): the sub-screen or dialog it opens is the game's.
+// No button: this plugin's own 反馈问题 (feedback.h).
 struct SystemRow { const wchar_t* text; const wchar_t* button; };
 const SystemRow kHqSystem[]={{N_(L"确认战历"),L"ButtonGotoShowHistory"},{N_(L"游戏设置、操作说明书"),L"ButtonGotoGameSetting"},
-                             {N_(L"系统设置"),L"ButtonGotoSystemSetting"},{N_(L"返回标题"),L"ButtonGotoTitle"}};
+                             {N_(L"系统设置"),L"ButtonGotoSystemSetting"},{N_(L"反馈问题"),nullptr},{N_(L"返回标题"),L"ButtonGotoTitle"}};
 const SystemRow kRoomSystem[]={{N_(L"确认战历"),L"Button_History"},{N_(L"选项"),L"Button_Option"},
-                               {N_(L"房间设置"),L"Button_Setting"},{N_(L"离开房间"),L"Button_Exit"}};
+                               {N_(L"房间设置"),L"Button_Setting"},{N_(L"反馈问题"),nullptr},{N_(L"离开房间"),L"Button_Exit"}};
 static_assert(std::size(kHqSystem)<=ar::nav::kSystemMost && std::size(kRoomSystem)<=ar::nav::kSystemMost);
 const SystemRow* systemRow[ar::nav::kSystemMost]{};
 void FillSystem() noexcept {
     hubDef.systems=0;
     if(hubDef.lobby)return;
     const auto add=[](const SystemRow& r) noexcept {
+        if(!r.button && !feedback::Available())return;
         systemRow[hubDef.systems]=&r;
         hubDef.system[hubDef.systems++]=i18n::Tr(r.text);
     };
     if(!openRoomNow){for(const SystemRow& r:kHqSystem)add(r);return;}
-    for(const SystemRow& r:kRoomSystem)if(roomWsData.host || std::wcscmp(r.button,L"Button_Setting")!=0)add(r);
+    for(const SystemRow& r:kRoomSystem)if(roomWsData.host || !r.button || std::wcscmp(r.button,L"Button_Setting")!=0)add(r);
 }
 
 // The top bar's mission block (armory_nav.h Hub::mission): what 出击 / the room starts, as the mission select opens on
@@ -1067,6 +1071,11 @@ bool Install() noexcept {
 }
 bool Installed() noexcept { return installed && !gpuBroken.load(); }
 void SetHome(bool on) noexcept { homeOn.store(on); }
+unsigned long long ScreenSeen(bool* room) noexcept {
+    const unsigned long long v=screenSeen.load();
+    *room=(v&1u)!=0;
+    return v>>1;
+}
 bool Home() noexcept { return homeOn.load(); }
 
 namespace {
@@ -1109,6 +1118,7 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
     if(!installed || !self)return;
     wheelRemainder=0;moveStick={};
     openRoomNow=room;
+    screenSeen.store((GetTickCount64()<<1)|(room ? 1u : 0u));
     editingPlayer=0;
     hubDef.localPlayer=where==Where::hq && wequip::SplitScreen() ? 0 : -1;
     roompreview::SelectPlayer(0);
@@ -1312,7 +1322,10 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     if(he.sortie)mapAsked=true;
     // 准备 / 取消准备: the room's own handshake (HUiRoom Request_ReadyWait), the host's start among them
     if(he.ready){readyWanted=!hubDef.ready;AskButton(L"Button_Mission","ready");}
-    if(he.system>=0 && he.system<hubDef.systems)AskButton(systemRow[he.system]->button,"system menu");
+    if(he.system>=0 && he.system<hubDef.systems) {
+        if(systemRow[he.system]->button)AskButton(systemRow[he.system]->button,"system menu");
+        else feedback::Ask();
+    }
     if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(editingPlayer));
     bool unready=false;   // something to take was changed: not what the room was told is ready
     // what this frame wrote (an equip, the class, a drawer's batch committed before the operation below): one step

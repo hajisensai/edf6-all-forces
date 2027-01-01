@@ -46,6 +46,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <utility>
 #pragma warning(push)
 #pragma warning(disable:4201)
@@ -864,6 +865,20 @@ void BenchViewStep() noexcept {
     Log("PROBE benchview handed over accepted=%d (%s)",run(benchviewArgs) ? 1 : 0,benchviewArgs);
 }
 
+// "probe feedback <command>" (src/feedback.cpp EDF6VehicleCrew_FeedbackV1; anywhere, the title too): url http://127.0.0.1:PORT,
+// open, text TEXT (ASCII; backslash n and backslash uXXXX taken), clear, shot 0|1, kind N, send, cancel, state. In order, kept until the plugin
+// takes them. Loop's thread only. With this plugin loaded EDF6VehicleCrew never sends to the real site.
+std::vector<std::string> feedbackCommands;
+void FeedbackStep() noexcept {
+    if(feedbackCommands.empty())return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    const auto run=m ? reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_FeedbackV1")) : nullptr;
+    if(!run)return;
+    std::size_t taken=0;
+    while(taken<feedbackCommands.size() && run(feedbackCommands[taken].c_str()))++taken;
+    feedbackCommands.erase(feedbackCommands.begin(),feedbackCommands.begin()+static_cast<std::ptrdiff_t>(taken));
+}
+
 volatile LONG plainRequested=0,platoonRequested=0;
 void PlainSampleStep() noexcept {
     if((!plainRequested && !platoonRequested) || cyclePhase!=kCycleStaying)return;
@@ -968,6 +983,7 @@ void __fastcall WorldStep(void* app) {
     RunningStep();
     MushroomStep();
     BenchViewStep();
+    FeedbackStep();
     CruiseSampleStep();
     PlainSampleStep();
     CycleStep();
@@ -1372,6 +1388,10 @@ void RunCommand(const char* text) noexcept {
         else if(named && !std::strcmp(what,"benchview")) {   // "probe benchview on eye=x,y,z look=x,y,z stand=x,z" | "off"
             if(benchviewRequest)Log("PROBE benchview refused: the last one is still waiting");
             else if(QueueProbeArgs(text,"benchview",benchviewArgs,sizeof(benchviewArgs)))InterlockedExchange(&benchviewRequest,1);
+        }
+        else if(named && !std::strcmp(what,"feedback")) {
+            char args[480]{};
+            if(QueueProbeArgs(text,"feedback",args,sizeof(args)) && feedbackCommands.size()<32)feedbackCommands.emplace_back(args);
         }
         else if(named && !std::strcmp(what,"voxel"))   // "probe voxel start out=DIR [items=P1,...]" | "probe voxel ack NAME"
             Log("PROBE voxel taken=%d",autopilot::VoxelProbeCommand(image,&Log,&HoldKey,std::strstr(text,"voxel")+5));

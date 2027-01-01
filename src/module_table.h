@@ -134,6 +134,7 @@
 #include "outfit41.h"
 #include "weapon_records.h"
 #include "camcorder.h"
+#include "feedback.h"
 #include "combined_arms.h"
 #include "soldier_save.h"
 #include "soldier_classes.h"
@@ -449,6 +450,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kLockSound,"lock sound","jetsound.cpp's: the jet sound's reset (ResetJetSound) drops it") \
     M(kTwinBarrel,"twin barrel","payload.cpp's: the payload's reset (ResetPayload) drops it") \
     M(kCamcorder,"camcorder",nullptr) \
+    M(kFeedback,"feedback","keeps the player's draft across missions on purpose (feedback.cpp)") \
     M(kCombinedArms,"combined arms",nullptr) \
     M(kRenderCoverage,"render coverage","only site ownership persists after the graphics reset revokes offline capture")
 
@@ -617,6 +619,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kWorldMap,&Install<&InstallWorldMap>},      // the mission select's list as the world map (worldmap.cpp: the select's update, draw, destructor)
     {IP::kFeatures,Id::kUiChrome,&Install<&uichrome::InstallUiChrome>},   // the stock frame (HUiMainFrame) not drawn under 整备 / the map (ui_chrome.cpp: its Draw slot)
     {IP::kFeatures,Id::kKeyConfig,&Install<&InstallKeyConfig>},    // the plugins' keys as pages of the game's own key config (keyconfig.cpp)
+    {IP::kFeatures,Id::kFeedback,&Install<&feedback::Install>},   // the feedback box at the Present; its input hold shares keyconfig's site: after it
     {IP::kFeatures,Id::kOutfit41,[](const LoadContext&) noexcept {Log("OUTFIT41 installed=%d",InstallOutfit41());}},   // the EDF4.1 outfit: the HQ popup's sixth item, the model paths
     {IP::kFeatures,Id::kGlyphLock,&Install<&InstallGlyphLock>},    // the game's own text, wrong or missing characters (glyphs.cpp)
     {IP::kFeatures,Id::kEdf5Campaign,&Install<&InstallEdf5Campaign>},   // the EDF5 campaign's mission packs owned (edf5campaign.cpp)

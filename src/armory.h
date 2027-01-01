@@ -35,6 +35,8 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
 // open under the game's dialogs and sub-screens, Esc / B opens its system menu instead of closing it.
 void SetHome(bool on) noexcept;
 bool Home() noexcept;
+// When (GetTickCount64) the HQ's or the room's screen last ran, and which; 0: not yet. Any thread (feedback.cpp).
+unsigned long long ScreenSeen(bool* room) noexcept;
 bool IsOpen() noexcept;
 // One frame. `hasInput`: the screen would read input this frame (nothing of the game's over it); `toggleDown`: the
 // open / close key or pad combination is held (room_ui's KeysDown). Closed when the screen lost its input (a game

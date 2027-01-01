@@ -231,6 +231,7 @@ std::atomic<bool> scopeHolds{false};
 std::atomic<stepfresh::Step> scopeHeldAt{0};
 std::atomic<int> scopeWheel{0};
 LRESULT CALLBACK WheelProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
+    if(edf::InputHeld())return unicodeProc ? CallWindowProcW(prevProc,w,msg,wp,lp) : CallWindowProcA(prevProc,w,msg,wp,lp);
     if(msg==WM_MOUSEWHEEL && holds.load(std::memory_order_relaxed)) {
         wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);
         return 0;   // the map's: not the game's weapon change
@@ -1245,4 +1246,4 @@ void MapSetCommanderMode(bool on) noexcept { commanderMode.store(on,std::memory_
 }  // namespace crew
 
 // EDF6AutoTurret asks whether the map holds the keys before it reads its own (common/edf/aimlink.h InputHeldV1).
-extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_InputHeldV1() { return crew::MapHoldsKeys(); }
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_InputHeldV1() { return edf::InputHeld() || crew::MapHoldsKeys(); }

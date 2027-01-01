@@ -112,7 +112,7 @@ void FollowInputDevice() noexcept {
 }
 
 bool __fastcall InputFocusHook() noexcept {
-    const bool focused=reinterpret_cast<FocusFn>(image+kInputFocus)();
+    const bool focused=!edf::InputHeld() && reinterpret_cast<FocusFn>(image+kInputFocus)();   // held: feedback.cpp
     if(!focused){lastInput.ready=false;nextPadProbe=0;return false;}
     __try { FollowInputDevice(); } __except(EXCEPTION_EXECUTE_HANDLER){lastInput.ready=false;}
     return true;
@@ -158,7 +158,7 @@ constexpr hudtext::Tx kSlotText[]={
     hudtext::Tx::kbVehiclerLogistics,
     hudtext::Tx::kbCamera,hudtext::Tx::kbCameraFollow,hudtext::Tx::kbCameraOff,hudtext::Tx::kbCameraPip,
     hudtext::Tx::kbCameraPhoto,hudtext::Tx::kbCameraRecord,hudtext::Tx::kbAmmoFuze,hudtext::Tx::kbWindCanopy,
-    hudtext::Tx::kbNixMelee,
+    hudtext::Tx::kbNixMelee,hudtext::Tx::kbFeedback,
 };
 static_assert(sizeof(kSlotText)/sizeof(kSlotText[0])==static_cast<std::size_t>(kb::kSlotCount),"a label for every slot");
 constexpr hudtext::Tx kPageText[kb::kPages]={hudtext::Tx::kbPageGeneral,hudtext::Tx::kbPageCamera,hudtext::Tx::kbPageAir,
@@ -202,6 +202,7 @@ constexpr KeyField kFields[]={
     {L"AmmoFuzeKey",&Config::ammoFuzeKey},
     {L"WindCanopyKey",&Config::windCanopyKey},
     {L"NixMeleeKey",&Config::nixMeleeKey},
+    {L"FeedbackKey",&Config::feedbackKey},
 };
 constexpr int kFieldCount=static_cast<int>(sizeof(kFields)/sizeof(kFields[0]));
 constexpr bool SameName(const wchar_t* a,const wchar_t* b) noexcept {
