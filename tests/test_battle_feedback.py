@@ -188,6 +188,26 @@ class TemporaryGame(unittest.TestCase):
         for name, data in self.original.items():
             self.assertEqual((self.mods/name).read_bytes(), data)
 
+    def test_ant_armour_refresh_only_after_live_exit(self):
+        def encounter(*args):
+            self.key(*args)
+            if self.entry == 0:
+                with self.log.open('ab') as f:
+                    f.write(b'MECHWORM spawned at (240, -32, -725)\nMECHWORM carry actor=player object=A5\n'
+                            b'MECHWORM swallow pulse=1 distance=0.8 amount=300.0\n'
+                            b'MECHWORM release actor=player same=1 alive=1 at=(0.0,2.0,-300) measured=1 floor=0.0\n')
+        with patch.object(drive, 'key', encounter):
+            self.assertEqual(self.go(), 0)
+        receipt = self.out / 'receipt.json'
+        record = json.loads(receipt.read_bytes())
+        self.assertEqual([s['rearmed'] for s in record['scenes']], [True, False])
+        record['scenes'][1]['rearmed'] = True
+        receipt.write_text(json.dumps(record))
+        self.assertFalse(check.replay(self.out)['verified'])
+        for tag in (b'alive=0', b'same=0', b'measured=0'):
+            raw = b'MECHWORM release actor=player same=1 alive=1 at=(0,2,0) measured=1 floor=0'
+            self.assertFalse(check.live_exit(raw.replace(tag[:-1]+b'1', tag)))
+
     def test_one_launch_real_placement_and_replay(self):
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.entry, 1)

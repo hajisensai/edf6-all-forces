@@ -38,22 +38,22 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
-def burrow_scene():
-    """Isolate six native ants and the deployment trigger, without vehicle or fleet combat."""
+def burrow_scene(*, rows=2):
+    """Isolate rows of native ants and the deployment trigger, without vehicle or fleet combat."""
     base = steel_tide
     name, rescue, _ = next(row for row in ca.FRIENDLY_VEHICLES if row[2])
     field = base.Field(lambda x, z: 0.)
     field.point('player', -60, -420, 14.)
     field.point(name, 120, -3260, 17.5)
     events = ['Wait(1.0f);']
-    for i, kind in enumerate((base.ANT, base.RED, 'giantant04') * 2):
+    for i, kind in enumerate((base.ANT, base.RED, 'giantant04') * rows):
         # Ground units fall onto the actual map; initial height deliberately clears the rolling field.
         point = field.point(f'probe{i}', -68 + 8*(i%3), -370+12*(i//3), 18., False)
         events.append(f'CreateEnemy("{point}", "{base.asset(kind)}", 1.0f, true);')
         events.append('Wait(0.45f);')
     events.append('Wait(300.0f);')
     # The fleet routines reference generated battle groups even when never
-    # called. Compile only the common deployment and these six spawn events.
+    # called. Compile only the common deployment and the requested spawn events.
     source = (base.HEADER + base.DEPLOYMENT_SCRIPT).replace('@map', base.PLAIN)
     source = source.replace('@vehicles', f'Object rescue = CreateFriend("{name}", "{rescue}", 1.0f, false).SetTeamID(TEAM_ID_NEUTRAL);')
     source = source.replace('@events', '\n    '.join(events))
