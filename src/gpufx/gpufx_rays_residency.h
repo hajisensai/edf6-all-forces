@@ -94,6 +94,13 @@ inline unsigned DemandPages(const ExtraSnapshot& layer,unsigned spare) noexcept 
 // A small initial block can finish loading before the rest of a city.
 // Permit an earlier review only after a successful, fully funded request
 // followed by a material increase. Budget denial keeps the full backoff.
+// A funded growth should also cover the small fluctuations which the
+// review threshold deliberately ignores. This is only a request, still
+// limited by local pressure, bank count and the shared residency account.
+constexpr unsigned GrowthTarget(unsigned demand) noexcept {
+    if(!demand || demand>=kExtraPageLimit)return (std::min)(demand,kExtraPageLimit);
+    return (std::min)(kExtraPageLimit,demand+(std::max)(kPageWrites,demand/8)-1);
+}
 struct ResidencyReview {
     std::uint64_t periodic=0,earliest=0;
     unsigned lastRequest=0;
@@ -149,7 +156,8 @@ struct ResidencyLease {
 struct PageQuota {
     static constexpr unsigned faces=kPageWrites*kPageFaces;
     static constexpr unsigned minimum=kPageFaces/4;
-    static constexpr unsigned maxWrites=faces/minimum;
+    static constexpr unsigned maxWrites=kPageWriteSlots;
+    static_assert(maxWrites==faces/minimum);
     unsigned remaining=0,charge=kPageFaces;
     static constexpr unsigned Aligned(unsigned n) noexcept {return (n+3u)&~3u;}
     static constexpr PageQuota Legacy(unsigned writes) noexcept {
@@ -160,6 +168,15 @@ struct PageQuota {
         const auto amount=(std::max)(charge,Aligned(n));
         if(amount>remaining)return false;
         remaining-=amount;return true;
+    }
+    // Mapped storage and BLAS scratch are slot-private. Use the existing
+    // sixteen-build ceiling for full pages too, with backpressure when the
+    // GPU is behind. Core work is always charged first.
+    static constexpr unsigned burstFaces=maxWrites*kPageFaces;
+    static PageQuota Streaming(const PageCache& core,std::uint64_t behind) noexcept {
+        if(behind>=2 || core.info.active!=core.info.planned)return After(core,!behind);
+        const auto limit=behind ? maxWrites/2 : maxWrites;
+        return {(limit-core.info.built)*kPageFaces,kPageFaces};
     }
     static PageQuota After(const PageCache& core,bool idle) noexcept {
         if(!idle)return Legacy(core.info.active==core.info.planned ? kPageWrites-core.info.built : 0);
@@ -176,7 +193,7 @@ struct PageStaging {
     std::array<unsigned,PageQuota::maxWrites> extra{};
     unsigned used=0;
     bool Add(unsigned count,unsigned& offset) noexcept {
-        if(!count || count>kPageFaces || PageQuota::Aligned(count)>PageQuota::faces-used)return false;
+        if(!count || count>kPageFaces || PageQuota::Aligned(count)>PageQuota::burstFaces-used)return false;
         offset=static_cast<unsigned>(used*sizeof(LocalFace));used+=PageQuota::Aligned(count);return true;
     }
     std::size_t Size() const noexcept {return used*sizeof(LocalFace);}
@@ -242,17 +259,24 @@ struct ExtraCache {
                     ++active;instances+=static_cast<unsigned>(source.poses.size());break;
                 }
             }
-            // A slot can retain reusable GPU memory, not stale CPU pose
-            // arrays from arbitrarily many previous views.
-            if(!layer || !layer->residentOnly)
-                for(auto& e:entries)if(e.used!=serial)e.page.reset();
+            // A turn can remove a page from the TLAS for just one view.
+            // Keep the byte identity of small unowned pages in real slots
+            // until LRU replacement. No mapping is published for them.
+            // Never retain an owner or a large roster for an inactive page.
+            if(!layer || !layer->residentOnly)for(unsigned j=0;j<entries.size();++j) {
+                auto& e=entries[j];
+                if(e.used!=serial && e.page &&
+                   (!layer || j>=capacity || e.page->poses.capacity()>16 ||
+                    !e.page->owners.empty() || e.page->contributors.any()))e.page.reset();
+            }
         }
         // A partial handoff is read-only. Preserve unrelated old page
         // addresses for the completed survey, but never bind them here.
         if(layer && layer->residentOnly)return;
         for(unsigned i=0;i<planned && built<writes.size();++i) {
             if(mapping[i]!=missing)continue;
-            if(!quota.Consume(static_cast<unsigned>(layer->pages[i]->faces.size())))break;
+            if(quota.remaining<quota.charge)break;
+            if(!quota.Consume(static_cast<unsigned>(layer->pages[i]->faces.size())))continue;
             unsigned oldest=0;
             for(unsigned j=1;j<capacity && j<kExtraPageLimit;++j)
                 if(entries[j].used<entries[oldest].used)oldest=j;

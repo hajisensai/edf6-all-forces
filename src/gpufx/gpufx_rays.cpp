@@ -33,7 +33,7 @@ constexpr UINT kOldExtra=512+kBaseInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DES
 constexpr UINT kExtraOffset=kOldExtra+kPageInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
 constexpr UINT64 kPageOffset=kExtraOffset+sizeof(Triangle)*kMaxExtra;
 constexpr UINT64 kPageBytes=kPageFaces*sizeof(LocalFace);
-constexpr UINT64 kUpload=kPageOffset+kPageWrites*kPageBytes;
+constexpr UINT64 kUpload=kPageOffset+PageQuota::maxWrites*kPageBytes;
 static_assert(kInstanceOffset%16==0 && kInstanceOffset>=sizeof(Camera));
 static_assert(kDescriptorBytes==sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
 static_assert(kInstanceOffset==kActorOffset && kExtraOffset==kTerrainOffset && kUpload==kSlotBytes);
@@ -55,6 +55,16 @@ struct Slot {
     UINT64 boundGeneration=UINT64_MAX;
     Camera camera{};
     PageReceipt receipt;
+#ifdef EDF6VehicleCrew_EXPORTS
+    // Diagnostic receipt belongs to this submission, even if its scene
+    // expired or was superseded before the fence. Never keep a scene alive.
+    UINT64 auditFence=0,auditTime=0;
+    void ObserveFence(UINT64 done) noexcept {
+        if(!auditFence || done<auditFence || done==UINT64_MAX)return;
+        Log("DXRTRACE done fence=%llu latency_ms=%llu",auditFence,GetTickCount64()-auditTime);
+        auditFence=0;
+    }
+#endif
     // Even a replaced or retired pool stays alive for every submitted
     // command list that references it, until that slot's GPU fence.
     std::shared_ptr<ResidentSet> extended;
@@ -62,7 +72,7 @@ struct Slot {
     ObservationGuardRef observations;
     OwnerMask observed;
     ActorReceipt actors;
-    unsigned reserved=0,delivered=0;
+    unsigned reserved=0,delivered=0,withdrawnFaces=0;
     ComPtr<ID3D12Resource> actorSource;
     unsigned char* actorMapped=nullptr;
     void FreeExtra() noexcept {
@@ -136,6 +146,10 @@ struct Bridge::Impl {
     ComPtr<ID3D12DescriptorHeap> descriptors;
     std::shared_ptr<Pipelines> programs;
     Slot slots[kFrames];
+#ifdef EDF6VehicleCrew_EXPORTS
+    std::weak_ptr<const Scene> auditScene;
+    UINT64 auditRevision=0;
+#endif
     Slot* shown=nullptr;
     ComPtr<ID3D12Resource> vertices,blas,worldBlas,tlas,workspace;
     ComPtr<ID3D12Resource> hullVertices,hullBlas;
@@ -147,7 +161,8 @@ struct Bridge::Impl {
     bool validExtra=false;
     ActorCoverage coverage;
     SceneLifetime lifetime;
-    bool pendingRelease=false,queueIdle=false;
+    bool pendingRelease=false;
+    UINT64 queuedFrames=0;
     Snapshot world;
     UINT64 revision=0;
     bool rebuilt=false;
@@ -607,7 +622,7 @@ struct Bridge::Impl {
         const auto activeLimit=pool.upper ? (std::max)(pool.upper->capacity,coverage.capacity) : coverage.capacity;
         const bool settled=pages.info.active==pages.info.planned;
         auto* extended=s.extended ? &s.extended->cache : nullptr;
-        if(extended)extended->Select(extra,s.extended->slots,PageQuota::After(pages,queueIdle));
+        if(extended)extended->Select(extra,s.extended->slots,PageQuota::Streaming(pages,queuedFrames));
         BindBanks(s);
         pages.info.addedPages=extended ? extended->active : 0u;
         pages.info.addedBuilds=extended ? extended->built : 0u;
@@ -711,6 +726,7 @@ struct Bridge::Impl {
         // Append after the complete original prefix. Existing pages can
         // take extra placements even with no new local-memory allocation.
         unsigned additional=layout.count-actorCount,withdrawn=0;
+        s.withdrawnFaces=0;
         const auto append=[&](unsigned id,UINT64 address,const Actor& pose,unsigned faces) {
             desc.InstanceID=id;desc.AccelerationStructure=address;
             InstanceTransform(pose,camera.view,desc.Transform);
@@ -730,7 +746,7 @@ struct Bridge::Impl {
             const auto& location=s.extended->layout.locations[slot];
             const auto& bank=*s.extended->banks[location.bank];
             for(std::size_t j=0;j<page.poses.size() && additional;++j) {
-                if(!page.Admit(j,live,s.observed)){++withdrawn;continue;}
+                if(!page.Admit(j,live,s.observed)){++withdrawn;s.withdrawnFaces+=static_cast<unsigned>(page.faces.size());continue;}
                 append(location.Instance(),bank.blas->GetGPUVirtualAddress()+location.local*pageStride,
                        page.poses[j],static_cast<unsigned>(page.faces.size()));
             }
@@ -913,6 +929,26 @@ struct Bridge::Impl {
         s.unsignalled=false;
         s.complete=serial;
         s.receipt.Submit(snapshot,pages.info.triangles,s.complete,pages.info.addedTriangles);
+#ifdef EDF6VehicleCrew_EXPORTS
+        static const bool trace=[] {
+            wchar_t value[2]{};
+            return GetModuleHandleW(L"EDF6Autopilot.dll") &&
+                GetEnvironmentVariableW(L"EDF6_DXR_TRACE",value,2)==1 && value[0]==L'1';
+        }();
+        if(trace && snapshot && snapshot->layer) {
+            const auto& audited=snapshot->layer;
+            if(auditScene.owner_before(snapshot) || snapshot.owner_before(auditScene)) {
+                auditScene=snapshot;++auditRevision;
+            }
+            s.auditTime=GetTickCount64();s.auditFence=s.complete;
+            Log("DXRTRACE submit fence=%llu scene=%llu time_ms=%llu pages=%u primary=%u plan=%u sent=%u invalid=%u "
+                "built=%u resident=%u slots=%u actors=%u provisional=%u",
+                s.complete,auditRevision,s.auditTime,audited->triangles,pages.info.triangles,
+                audited->extra ? audited->extra->triangles : 0u,pages.info.addedTriangles,s.withdrawnFaces,
+                pages.info.addedBuilds,pages.info.addedPages,s.extended ? s.extended->slots : 0u,
+                s.delivered,audited->extra && audited->extra->residentOnly ? 1u : 0u);
+        }
+#endif
         if(snapshot && snapshot->layer && snapshot->layer->extra) {
             snapshot->placedExtra.count.store(pages.info.addedInstances,std::memory_order_relaxed);
             snapshot->pageWrites.count.fetch_add(pages.info.addedBuilds,std::memory_order_relaxed);
@@ -1111,9 +1147,12 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
     s.reason=S_OK;
     const UINT64 done=s.fence->GetCompletedValue();
     if(done==UINT64_MAX){s.Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");return nullptr;}
-    s.queueIdle=done>=s.serial;
+    s.queuedFrames=done>=s.serial ? 0 : s.serial-done;
     s.CollectRetired(done);
     for(auto& slot:s.slots) {
+#ifdef EDF6VehicleCrew_EXPORTS
+        slot.ObserveFence(done);
+#endif
         slot.receipt.Retire(done);slot.actors.Retire(done,s.coverage);
         if(!slot.unsignalled && slot.complete<=done) {slot.extended.reset();slot.upper.reset();}
     }

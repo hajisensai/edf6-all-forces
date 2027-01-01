@@ -94,6 +94,7 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            "CYCLE done"; SECONDS is then the deadline for all of it (failed when it passes first,
                            or on "CYCLE failed" / "CYCLE refused")
           --cycle-stay S   seconds in each mission before it is left (default 20)
+          --cycle-retry    use the native pause menu retry path on every cycle
           --cycle-reboot   back in through the script's ReBoot (SystemReset) instead of straight into the mission
           --tour M1,M2,...  after the first mission, enter the next of these (round and round) --tour-count times in
                            this one launch (the plugin's `next`: the mission left as it runs, the next one loaded),
@@ -1207,7 +1208,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
         calls: int | None = None, calls_out: str | None = None, calls_upload: bool | None = None,
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
-        quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
+        quit_wait: int = 90, cycle: tuple[int, float, bool] | tuple[int, float, bool, bool] | None = None, gate: Gate | None = None,
         probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
     """`during`: called on a thread of its own once the mission has started (tools/perfrun.py samples the game there);
     the run quits as soon as it returns, SECONDS then only the longest stay. `gate`: what `during` writes into the game
@@ -1265,7 +1266,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
 def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str | None, put_back: list[bool],
              silent: list[bool], *, extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
              place: tuple[str, ...], ini: tuple[str, ...], hq: bool, every: float,
-             during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | None,
+             during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | tuple[int, float, bool, bool] | None,
              gate: Gate, probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
     """run's launch and stay; put_back[0] set once everything placed is put back, silent[0] when the run was silent (or
     asked to be audible), both in its finally."""
@@ -1431,9 +1432,9 @@ def tour_during(game: str, missions: list[str], difficulty: int, count: int, sta
     return go
 
 
-def cycle_command(count: int, stay: float, reboot: bool) -> str:
+def cycle_command(count: int, stay: float, reboot: bool, retry: bool = False) -> str:
     """The plugin's `cycle` command (tests/autopilot/autopilot.cpp AskCycle)."""
-    return f'cycle {count} {stay:g}' + (' reboot' if reboot else '')
+    return f'cycle {count} {stay:g}' + (' reboot' if reboot else ' retry' if retry else '')
 
 
 def next_command(mission: str, difficulty: int, reboot: bool = False) -> str:
@@ -1551,7 +1552,8 @@ def cycle_outcome(log: list[str]) -> str | None:
 
 def cycle_report(log: list[str], count: int, outcome: str | None) -> str:
     """One line on the cycle: how many times the mission was left and entered, and how it ended."""
-    left = sum(1 for r in log if re.search(r' CYCLE \d+/\d+ left', r))
+    # Native RETRY jumps straight to a new mission and has no "left" callback.
+    left = len({m[1] for r in log if (m := re.search(r' CYCLE (\d+)/\d+ (?:left|MissionMgr::End\(RETRY\))', r))})
     entered = sum(1 for r in log if re.search(r' CYCLE \d+/\d+ entered', r))
     how = {'done': 'done', 'failed': 'FAILED (see the CYCLE rows)'}.get(outcome or '', 'NOT finished in time')
     return f'cycle {how}: left {left} of {count}, entered {entered} (the first mission included)'
@@ -1606,11 +1608,16 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     options: dict = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0,
                      'audible': False}
     cycle_count, cycle_stay, cycle_reboot = 0, 20.0, False
+    cycle_retry = False
     tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
         if argv[i] == '--no-calls-upload':
             options['calls_upload'] = False
+            i += 1
+            continue
+        if argv[i] == '--cycle-retry':
+            cycle_retry = True
             i += 1
             continue
         if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot', '--installed'):
@@ -1690,12 +1697,14 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     if options['hq'] and not any(s.partition('=')[0].strip().lower() == 'autosortieprep' for s in ini):
         ini.append('AutoSortiePrep=0')   # the HQ menu itself, not the 出击准备 the plugin opens over it
     options['ini'] = tuple(ini)
+    if cycle_retry and (cycle_reboot or not cycle_count):
+        raise SystemExit('--cycle-retry requires --cycle N without --cycle-reboot')
     if (cycle_stay != 20.0 or cycle_reboot) and not cycle_count:
         raise SystemExit('--cycle-stay / --cycle-reboot go with --cycle N')
     if cycle_count and options['hq']:
         raise SystemExit('--cycle leaves a mission: not with --hq')
     if cycle_count:
-        options['cycle'] = (cycle_count, cycle_stay, cycle_reboot)
+        options['cycle'] = (cycle_count, cycle_stay, cycle_reboot) + ((True,) if cycle_retry else ())
     if (tour['loadouts'] or tour['count'] != 20 or tour['stay'] != 20.0) and not tour['missions']:
         raise SystemExit('--tour-count / --tour-stay / --tour-loadouts go with --tour M1,M2,...')
     if tour['missions']:

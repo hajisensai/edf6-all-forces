@@ -91,7 +91,7 @@ struct PagePoolJob {
         if(cancelled.load(std::memory_order_acquire))return;
         DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
         if(FAILED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&memory)))return;
-        const auto needed=requested>current ? requested-prefix : 0u;
+        const auto needed=requested>current ? GrowthTarget(requested)-prefix : 0u;
         if(topDemand)AllocateTop(AvailableLocal(memory.Budget,memory.CurrentUsage));
         const auto room=PageAllowance((std::max)(1u,needed),memory.Budget,memory.CurrentUsage,stride,top ? top->bytes : 0);
         if(room.pressure || (!current && !room.slots)){status=PoolStatus::pressure;return;}
@@ -99,7 +99,8 @@ struct PagePoolJob {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type=D3D12_HEAP_TYPE_DEFAULT;heap.CreationNodeMask=heap.VisibleNodeMask=1;
         status=PoolStatus::allocationFailed;
-        for(unsigned n=room.slots;n>current-prefix;n/=2) {
+        const auto exact=requested-prefix;
+        for(unsigned n=room.slots;n>current-prefix;n=n>exact ? exact : n/2) {
             if(cancelled.load(std::memory_order_acquire))return;
             const auto v=Describe(UINT64(n)*kPageFaces*sizeof(LocalFace),false);
             const auto b=Describe(UINT64(n)*stride,true);

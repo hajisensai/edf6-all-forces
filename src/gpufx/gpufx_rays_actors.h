@@ -17,7 +17,7 @@ constexpr unsigned kActorExtras=kPageInstances+2;
 constexpr std::size_t kActorOffset=320;
 constexpr std::size_t kTerrainOffset=512+(kBaseInstances+kPageInstances)*kDescriptorBytes;
 constexpr std::size_t kTerrainEnd=kTerrainOffset+kMaxExtra*sizeof(Triangle);
-constexpr std::size_t kSlotBytes=kTerrainEnd+kPageWrites*kPageFaces*sizeof(LocalFace);
+constexpr std::size_t kSlotBytes=kTerrainEnd+kPageWriteSlots*kPageFaces*sizeof(LocalFace);
 template<class Grow>
 ActorLayout PlaceActors(unsigned request,unsigned limit,unsigned others,std::size_t worldBytes,
                         unsigned& reserved,Grow grow) noexcept {

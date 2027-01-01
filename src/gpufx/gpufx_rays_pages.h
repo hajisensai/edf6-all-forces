@@ -8,7 +8,7 @@
 #include <cstring>
 
 namespace crew::gpufx::rays {
-constexpr unsigned kPageCount=32,kPageFaces=1024,kPageWrites=4,kPageInstances=512;
+constexpr unsigned kPageCount=32,kPageFaces=1024,kPageWrites=4,kPageWriteSlots=4*kPageWrites,kPageInstances=512;
 constexpr unsigned kPageTag=16;
 constexpr unsigned kScreenMask=1,kWorldMask=2,kBoneMask=4,kPageMask=8;
 static_assert(kPageTag+kPageCount*kPageFaces<(1u<<24));

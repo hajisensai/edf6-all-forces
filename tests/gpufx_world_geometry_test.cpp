@@ -1400,6 +1400,8 @@ void ElasticResidency() {
 void ResidencyReviewAndIdentity() {
     namespace rt=crew::gpufx::rays;
     namespace ff=crew::gpufx::worldgeo::fixture;
+    CHECK(rt::GrowthTarget(0)==0 && rt::GrowthTarget(97)>=108);
+    CHECK(rt::GrowthTarget(rt::kExtraPageLimit)==rt::kExtraPageLimit);
     rt::ResidencyReview review;
     CHECK(review.Due(0,63,0));
     review.Arm(100,63,true);
@@ -1577,6 +1579,17 @@ void BoundedPageUploads() {
     for(unsigned i=0;i<12;++i)full->Add(page(1024,i));
     added.Select(full,12,rt::PageQuota::After(core,true));
     CHECK(added.built==4 && added.active==4);
+    for(unsigned lag:{0u,1u,2u,3u}) {
+        auto quota=rt::PageQuota::Streaming(core,lag);
+        rt::PageStaging staged;
+        unsigned count=0,at=0;
+        while(quota.Consume(rt::kPageFaces)) {
+            CHECK(staged.Add(rt::kPageFaces,at));
+            ++count;
+        }
+        CHECK(count==(lag==0 ? 16u : lag==1 ? 8u : 4u));
+        if(!lag)CHECK(!staged.Add(1,at));
+    }
     for(unsigned n=1;n<=1024;++n) {
         rt::PageStaging upload;
         auto budget=rt::PageQuota::After(core,true);
@@ -1751,6 +1764,10 @@ void ExtendedCachePressure() {
     }
     CHECK(old.expired() && cache.instances==768);
     auto tight=make(12,100);
+    cache.Select(tight,64,4);
+    CHECK(cache.active==12 && !cache.built && cache.instances==144);
+    cache.Select(after,64,0);
+    CHECK(cache.active==64 && cache.instances==768 && !cache.built);
     cache.Select(tight,12,4);
     CHECK(cache.active==12 && cache.instances==144 && !cache.built);
     for(unsigned i=12;i<64;++i)CHECK(!cache.entries[i].page);

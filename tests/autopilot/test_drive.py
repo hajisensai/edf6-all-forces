@@ -54,6 +54,29 @@ class QuietWatch:
         return 'desktop: quiet'
 
 
+class ResidencyReceiptTest(unittest.TestCase):
+    def test_coverage_is_per_publication_and_fence(self):
+        from dxr_residency_audit import audit
+        rows = [
+            'GPUFX world map A: preset A',
+            'DXRTRACE submit fence=1 scene=1 time_ms=1 pages=5 primary=5 plan=12 sent=8 invalid=0 provisional=0',
+            'DXRTRACE done fence=1 latency_ms=1',
+            'DXRTRACE submit fence=2 scene=1 time_ms=4 pages=5 primary=5 plan=12 sent=10 invalid=2 provisional=0',
+            'DXRTRACE submit fence=3 scene=2 time_ms=6 pages=5 primary=5 plan=12 sent=12 invalid=0 provisional=0',
+            'GPUFX world map B: preset B',
+            'DXRTRACE done fence=2 latency_ms=7',
+            'DXRTRACE submit fence=4 scene=3 time_ms=8 pages=3 primary=2 plan=2 sent=2 invalid=0 provisional=1',
+            'DXRTRACE done fence=4 latency_ms=1',
+        ]
+        first, second = audit('\n'.join(rows))
+        self.assertEqual((first['completed'], first['pending'], first['covered']), (2, 1, 1))
+        self.assertEqual((first['max_recovery_ms'], first['invalidated_frames']), (10, 1))
+        self.assertEqual(second['incomplete'][0]['min_missing'], 1)
+        for extra in (rows[-1], rows[1], 'DXRTRACE done fence=7 latency_ms=0'):
+            with self.assertRaises(ValueError):
+                audit('\n'.join(rows+[extra]))
+
+
 class MixedFlightTest(unittest.TestCase):
     flight = 'JET v=B fighter patrol y=41 clear=36 ceil=300 spd=89/210 real=77 vy=5'
     log = '\n'.join(('registered EDF6VC_FixedWing: class -> OK',
@@ -768,6 +791,18 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(drive.run_options(['--hq', '--ini', 'A=1'])[1]['ini'], ('A=1', 'AutoSortiePrep=0'))
         self.assertEqual(drive.run_options(['--hq', '--ini', 'AutoSortiePrep=1'])[1]['ini'], ('AutoSortiePrep=1',))
         self.assertEqual(drive.run_options(['--ini', 'A=1'])[1]['ini'], ('A=1',))
+
+    def test_cycle_retry_count(self):
+        rows = [' CYCLE 0/1 entered', ' CYCLE 1/1 MissionMgr::End(RETRY)', ' CYCLE 1/1 entered']
+        self.assertIn('left 1 of 1, entered 2', drive.cycle_report(rows, 1, 'done'))
+        self.assertIn('left 1 of 1, entered 2', drive.cycle_report(rows + [' CYCLE 1/1 left'], 1, 'done'))
+
+    def test_cycle_retry(self):
+        _, options = drive.run_options(['--cycle','6','--cycle-retry'])
+        self.assertEqual(drive.cycle_command(*options['cycle']), 'cycle 6 20 retry')
+        for args in (['--cycle-retry'], ['--cycle','6','--cycle-retry','--cycle-reboot']):
+            with self.assertRaises(SystemExit):
+                drive.run_options(args)
 
     def test_cycle_command_text(self):
         self.assertEqual(drive.cycle_command(20, 20.0, False), 'cycle 20 20')
