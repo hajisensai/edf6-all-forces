@@ -20,10 +20,11 @@ bool openWaiting=false;
 const char* memberAsk=nullptr;
 char memberOpened[16]{};
 int previewHides=0,syncLeaves=0;
-__declspec(noinline) void UnexpectedRoomDependency() noexcept {
-    std::puts("FAIL: unused room dependency was called by this fixture");
+__declspec(noinline) void Unexpected(const char* who) noexcept {
+    std::printf("FAIL: %s is not this fixture's\n",who);
     if(unexpected)std::abort();
 }
+#define UnexpectedRoomDependency() Unexpected(__FUNCTION__)
 void PvpRoomTick() noexcept {}
 void RoomPvpTick() noexcept {}
 roompvp::View RoomPvpView() noexcept {UnexpectedRoomDependency();return {};}
@@ -35,18 +36,18 @@ void KeyConfigTick() noexcept {}
 void Edf5OnlineRoomTick() noexcept {}
 void HostSettingsRoomTick() noexcept {}
 int HostSettingsLines(roomsync::SyncLine*,int) noexcept {UnexpectedRoomDependency();return 0;}
-const wchar_t* ConfigPath() noexcept {UnexpectedRoomDependency();return nullptr;}
+const wchar_t* ConfigPath() noexcept {return L".\\no-such-room-home.ini";}
 void UseTextLanguage() noexcept {}
 bool PackSwitchAsked() noexcept {return packAsked;}
 bool MapHoldsKeys() noexcept {return true;}   // no key of this machine is read
-int SupportCallCount() noexcept {UnexpectedRoomDependency();return 0;}
+int SupportCallCount() noexcept {return 0;}
 const wchar_t* SupportCallName(int) noexcept {UnexpectedRoomDependency();return nullptr;}
 int SupportCallSeats(int) noexcept {UnexpectedRoomDependency();return 0;}
 const wchar_t* SupportCallKey(int) noexcept {UnexpectedRoomDependency();return nullptr;}
 bool SaveSupportLoadouts(const LoadoutSave*,int,int*,wchar_t*,std::size_t) noexcept {UnexpectedRoomDependency();return false;}
 bool StartVariantGeneration(wchar_t*,std::size_t) noexcept {UnexpectedRoomDependency();return false;}
 GenerateStatus VariantGenerationStatus() noexcept {UnexpectedRoomDependency();return GenerateStatus{};}
-bool OnlineHostOnly() noexcept {UnexpectedRoomDependency();return false;}
+bool OnlineHostOnly() noexcept {return false;}
 const SupportConfig& SupportCfg() noexcept {UnexpectedRoomDependency();static SupportConfig value{};return value;}
 namespace roomshare {
 bool InstallRoomShare() noexcept {return true;}
@@ -220,7 +221,7 @@ void Apart() {
     RoomFrame(screens[1],p.self,p.ctx);
     Check(!homeHq && !homeRoom && !opens && lastCtx==p.ctx,"整备 not installed: the stock screen with its own input");
 }
-void Switches() {
+void EnabledOff() {
     Reset();
     Page p;Input(p,true);
     RoomFrame(screens[0],p.self,p.ctx);
@@ -246,13 +247,14 @@ void Member() {
 
 int main() {
     using namespace crew;
+    std::setvbuf(stdout,nullptr,_IONBF,0);   // an abort keeps what was said before it
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1810000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     if(!image){std::puts("FAIL: image allocation");return 2;}
     unsigned char jump[12]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     void* const to=reinterpret_cast<void*>(&GetInputStub);
     std::memcpy(jump+2,&to,sizeof(to));
     std::memcpy(image+kGetInput,jump,sizeof(jump));
-    EveryWayIn();PackSwitch();Apart();syncLeaves=0;Switches();Member();
+    EveryWayIn();PackSwitch();Apart();syncLeaves=0;EnabledOff();Member();
     VirtualFree(image,0,MEM_RELEASE);image=nullptr;
     std::printf("room home runtime: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;

@@ -127,6 +127,7 @@ void OnlineRoomAndPvpAndChat() {
     Check(!There(v,V::kMenuId) && There(v,V::kMenuId+1),"not his own");
     rw::Action menu=Use(v,V::kMenuId+1);
     Check(menu.kind==rw::ActionKind::memberMenu && !std::strcmp(menu.memberId,"id1"),"更多 names him");
+    text[0]=0;
     v.Ask(V::kMenuId+1,text,kTextMost,&verb);
     Check(!text[0],"no question: the game's menu asks its own");
     Check(rw::geo::Menu(0,true).x1<=rw::geo::Kick(0).x0 && rw::geo::Menu(0,false).x1==rw::geo::Kick(0).x1,"beside 移出, or in its place");
