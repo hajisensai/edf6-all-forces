@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 if(POLICY CMP0141)
   cmake_policy(SET CMP0141 NEW)
 endif()
-project(EDF6VehicleCrew VERSION 0.9.0 LANGUAGES CXX)
+project(EDF6VehicleCrew VERSION 0.10.0 LANGUAGES CXX)
 
 # The compile cache shared by the worktrees, debug information only where it is used (cmake/compiler_cache.cmake).
 include("${CMAKE_SOURCE_DIR}/cmake/compiler_cache.cmake")
