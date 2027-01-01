@@ -11430,6 +11430,16 @@
    ],
    "scripts": []
   },
+  "room_share_runtime": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "room_sync": {
    "labels": [
     "plugin-air",

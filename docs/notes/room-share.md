@@ -43,13 +43,14 @@
 - `steam_Invitation` 单例 `*(EDF+0x20B3758)`：
   - 构造函数 0x7C5640 注册 GameLobbyJoinRequested_t（回调 333），处理函数是 0x7C5DD0（来自 0x7C56B9 的 `lea rax,[rip+0x710]`）。
   - 0x7C5DD0 只用 rdx 指向的 `{lobby, friend}`，两个 ID 的格式都必须有效。
-  - 已有邀请在处理时（`+8` 非 0），第二个会被丢掉。
+  - 已有邀请在处理时（`+8` 非 0），第二个会被丢掉。查到后 0x7C5F10 写 `+8=0`、`+9=1`、`+0x28=16`；脚本用 0x7C5D80 看到后关掉当前画面，0x7C5AA0 取走（`+0x28=0`），失败时 0x7C5B40 取消。
   - 之后由 Invitation::Search（0x709420）按这个 lobby 搜 EOS 房间并加入。
 - EDF.dll 里没有 `connect_lobby` 字符串，原版不处理 Steam 的这个启动参数。
 
 ## 加入怎么走
 
 - 插件把 `{lobby, 本机 SteamID}` 交给 0x7C5DD0，和 Steam 在游戏内交来的邀请一样。
+- 没有确认框：按下就加入，提示是「正在加入房间 X…」。上一个邀请还在查（`+8`），或查到了脚本还没取走（`+9` 且 `+0x28` 非 0）时，不再发起，提示「正在处理上一个房间邀请，请稍候」；取走或取消后可以再粘贴。
 - 之后的 EOS 搜索和加入都是原版的。`mod_room.cpp` JoinRoom 仍会检查房间协议、任务包和 EDF6Coop，旧版本或没装插件的成员照样进不来。
 - 本机 SteamID 通过 steam_api64 的 flat API（`SteamUser023`）读取，和 EDF6Coop 的 identity.cpp 相同。
 

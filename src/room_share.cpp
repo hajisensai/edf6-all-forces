@@ -29,6 +29,8 @@ constexpr unsigned kSessionLobby=0x1580;         // its current Steam lobby (CSt
 constexpr unsigned kInvitationGlobal=0x20B3758;  // steam_Invitation (singleton; null before its ctor)
 constexpr unsigned kJoinRequested=0x7C5DD0;      // its GameLobbyJoinRequested_t handler (CCallback::Run)
 constexpr unsigned kInvitationPending=0x8;       // byte: an invitation is being looked up (a second one is dropped)
+constexpr unsigned kInvitationFound=0x9;         // byte: looked up (0x7C5F10 writes pending 0, found 1) ...
+constexpr unsigned kInvitationSize=0x28;         // ... qword: and not taken by the script yet (0x7C5AA0 takes, 0x7C5B40 cancels)
 
 // 0x784D60: the session's lobby getter, `mov rax,[rcx+0x1580]; mov [rdx],rax; mov rax,rdx; ret`.
 constexpr unsigned char kLobbyGetter[]={0x48,0x8B,0x81,0x80,0x15,0x00,0x00,0x48,0x89,0x02,0x48,0x8B,0xC2,0xC3};
@@ -38,6 +40,10 @@ constexpr unsigned char kLobbyRead[]={0x48,0x8B,0x0D,0x9D,0xFD,0x96,0x01,0xE8,0x
 constexpr unsigned char kHandlerHead[]={0x4C,0x8B,0x15,0x81,0xD9,0x8E,0x01,0x4C,0x8B,0xCA,0x4D,0x85,0xD2,0x0F,0x84,0x20,0x01,0x00,0x00};
 // 0x7C56B9 in steam_Invitation's ctor: the callback's handler is 0x7C5DD0 (`lea rax,[rip+0x710]`).
 constexpr unsigned char kHandlerTaken[]={0x48,0x8D,0x05,0x10,0x07,0x00,0x00};
+// 0x7C5D97 in the script's "an invitation has come" (0x7C5D80): `cmp byte [rbx+9],0; je; cmp qword [rbx+28h],0`.
+constexpr unsigned char kFoundRead[]={0x80,0x7B,0x09,0x00,0x74,0x1C,0x48,0x83,0x7B,0x28,0x00};
+// 0x7C61AD in the handler's 0x7C6190: `cmp byte [rbx+8],0` (a pending one: the new one dropped).
+constexpr unsigned char kPendingRead[]={0x80,0x7B,0x08,0x00};
 
 struct Sig { unsigned rva; const unsigned char* bytes; std::size_t size; };
 constexpr Sig kSigs[]={
@@ -45,6 +51,8 @@ constexpr Sig kSigs[]={
     {0x742D24,kLobbyRead,sizeof(kLobbyRead)},
     {kJoinRequested,kHandlerHead,sizeof(kHandlerHead)},
     {0x7C56B9,kHandlerTaken,sizeof(kHandlerTaken)},
+    {0x7C5D97,kFoundRead,sizeof(kFoundRead)},
+    {0x7C61AD,kPendingRead,sizeof(kPendingRead)},
 };
 
 // GameLobbyJoinRequested_t as Steam hands it to the handler.
@@ -79,9 +87,11 @@ constexpr Text kCopiedDirect{{L"Room invite copied (%ls, direct link %hs). Send 
     L"房间邀请已复制（%ls，直连 %hs）。发给朋友，对方按 Ctrl+Shift+V 加入。",
     L"房間邀請已複製（%ls，直連 %hs）。發給朋友，對方按 Ctrl+Shift+V 加入。",
     L"ルーム招待をコピーしました（%ls、直結 %hs）。相手は Ctrl+Shift+V で参加。"}};
-constexpr Text kAskJoin{{L"Join room %ls?",L"加入房间 %ls？",L"加入房間 %ls？",L"ルーム %ls に参加しますか？"}};
-constexpr Text kAskJoinDirect{{L"Join room %ls (direct link to %hs first)?",L"加入房间 %ls（先直连 %hs）？",
-    L"加入房間 %ls（先直連 %hs）？",L"ルーム %ls に参加しますか（まず %hs に直結）？"}};
+constexpr Text kJoining{{L"Joining room %ls…",L"正在加入房间 %ls…",L"正在加入房間 %ls…",L"ルーム %ls に参加しています…"}};
+constexpr Text kJoiningDirect{{L"Joining room %ls (direct link to %hs first)…",L"正在加入房间 %ls（先直连 %hs）…",
+    L"正在加入房間 %ls（先直連 %hs）…",L"ルーム %ls に参加しています（まず %hs に直結）…"}};
+constexpr Text kBusy{{L"A room invite is already being joined: please wait.",L"正在处理上一个房间邀请，请稍候。",
+    L"正在處理上一個房間邀請，請稍候。",L"前のルーム招待を処理中です。お待ちください。"}};
 constexpr Text kAddressOnly{{L"Host addresses but no room code: a direct link joins through the room. Paste the whole invite (Ctrl+Shift+C in the host's room).",
     L"只有房主地址、没有房间码：直连也要先进房间。请粘贴完整的邀请（在房主的房间里按 Ctrl+Shift+C）。",
     L"只有房主位址、沒有房間碼：直連也要先進房間。請貼上完整的邀請（在房主的房間裡按 Ctrl+Shift+C）。",
@@ -197,24 +207,39 @@ void Show(const wchar_t* title) noexcept {
     }
 }
 
+// The game's invitation: one being looked up, or found and not taken by the script yet (then this screen closes for it).
+bool InvitationBusy() noexcept {
+    __try {
+        const unsigned char* const v=*reinterpret_cast<unsigned char* const*>(image+kInvitationGlobal);
+        std::uint64_t size=0;
+        if(v)std::memcpy(&size,v+kInvitationSize,sizeof(size));
+        return v && (v[kInvitationPending] || (v[kInvitationFound] && size));
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+enum class Joined : int { no, yes, busy };
+
 // The game's own GameLobbyJoinRequested_t handler, as Steam calls it for an invite accepted in its overlay / friends
 // list; once it took the lobby, the invite's host addresses `direct` ("" none) go to EDF6Coop's AutoJoin, dialled
 // first in the room the game enters next (EDF6Coop_DirectJoinAddresses; it checks who answers as for any address).
-bool Join(std::uint64_t lobby,const char* from,const char* direct="") noexcept {
-    const std::uint64_t me=MySteamId();
+// One already on its way is not asked again: the game drops a second while it looks one up, and a found one would be
+// looked up anew. `me`: this player's SteamID (0 unknown: not joined).
+Joined Join(std::uint64_t lobby,std::uint64_t me,const char* from,const char* direct="") noexcept {
+    if(InvitationBusy()) {
+        Log("ROOMSHARE join lobby %llu (%s): an invitation is being joined already, not asked again",
+            static_cast<unsigned long long>(lobby),from);
+        return Joined::busy;
+    }
     bool done=false;
-    int pending=-1;
     __try {
         const unsigned char* invitation=*reinterpret_cast<unsigned char* const*>(image+kInvitationGlobal);
         if(invitation && me) {
-            pending=invitation[kInvitationPending];
             JoinRequest request{lobby,me};
             reinterpret_cast<JoinHandlerFn>(image+kJoinRequested)(nullptr,&request);
             done=true;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){done=false;}
-    Log("ROOMSHARE join lobby %llu (%s): handed to the game's invitation=%d (steam id %s, an invitation already pending=%d)",
-        static_cast<unsigned long long>(lobby),from,done,me ? "read" : "unreadable",pending);
+    Log("ROOMSHARE join lobby %llu (%s): handed to the game's invitation=%d (steam id %s)",
+        static_cast<unsigned long long>(lobby),from,done,me ? "read" : "unreadable");
     if(done && direct && *direct) {
         const auto join=reinterpret_cast<JoinAddressesFn>(CoopExport("EDF6Coop_DirectJoinAddresses"));
         const std::uint32_t kept=join ? join(direct) : 0;
@@ -222,7 +247,22 @@ bool Join(std::uint64_t lobby,const char* from,const char* direct="") noexcept {
             !join ? "EDF6Coop has no EDF6Coop_DirectJoinAddresses (not loaded or older): joining over Epic only"
             : kept ? "handed to EDF6Coop, dialled first in the room" : "EDF6Coop did not keep them (its log says why)");
     }
-    return done;
+    return done ? Joined::yes : Joined::no;
+}
+
+// A pasted invitation that names a room: joined, and what to say of it.
+bool JoinPasted(const Parsed& p,std::uint64_t me,wchar_t* note,std::size_t cap) noexcept {
+    if(p.lobby==CurrentLobby()){wcsncpy_s(note,cap,Say(kSameRoom),_TRUNCATE);return false;}
+    const Joined joined=Join(p.lobby,me,"pasted",p.direct);
+    if(joined!=Joined::yes){wcsncpy_s(note,cap,Say(joined==Joined::busy ? kBusy : kNotReady),_TRUNCATE);return false;}
+    wchar_t name[32];
+    if(!FormatCode(static_cast<int>(kAllForcesRoomProtocol),p.lobby,name,std::size(name)))return true;
+    if(p.direct[0]) {
+        char first[80]{};
+        for(std::size_t i=0;i+1<sizeof(first) && p.direct[i] && p.direct[i]!=' ';++i)first[i]=p.direct[i];
+        _snwprintf_s(note,cap,_TRUNCATE,Say(kJoiningDirect),name,first);
+    } else _snwprintf_s(note,cap,_TRUNCATE,Say(kJoining),name);
+    return true;
 }
 
 void DriveDialog() noexcept {
@@ -249,7 +289,7 @@ void RoomShareTick(bool idle) noexcept {
     commandLineDone=true;
     if(const std::uint64_t lobby=ConnectLobby(GetCommandLineW())) {
         Log("ROOMSHARE +connect_lobby %llu on the command line (Steam started the game to join it)",static_cast<unsigned long long>(lobby));
-        if(lobby!=CurrentLobby() && !Join(lobby,"+connect_lobby"))Show(Say(kNotReady));
+        if(lobby!=CurrentLobby() && Join(lobby,MySteamId(),"+connect_lobby")==Joined::no)Show(Say(kNotReady));
     }
 }
 
@@ -292,7 +332,7 @@ bool PasteInviteDirect(wchar_t* noteOut,std::size_t noteCap) noexcept {
     const Parsed p=ParseInvite(text,ours);
     Log("ROOMSHARE paste (direct): found %d (lobby %llu, protocol %d, direct addresses: %s)",static_cast<int>(p.found),
         static_cast<unsigned long long>(p.lobby),p.protocol,p.direct[0] ? p.direct : "none");
-    wchar_t title[320];
+    wchar_t title[320]{};
     switch(p.found) {
     case Found::otherProtocol: std::swprintf(title,std::size(title),Say(kOtherProtocol),p.protocol,ours);say(title);return false;
     case Found::otherApp: say(Say(kOtherApp));return false;
@@ -301,18 +341,9 @@ bool PasteInviteDirect(wchar_t* noteOut,std::size_t noteCap) noexcept {
     case Found::none: say(Say(kNothing));return false;
     default: break;
     }
-    if(p.lobby==CurrentLobby()){say(Say(kSameRoom));return false;}
-    if(!Join(p.lobby,"pasted",p.direct)){say(Say(kNotReady));return false;}
-    wchar_t name[32];
-    if(FormatCode(ours,p.lobby,name,std::size(name))) {
-        if(p.direct[0]) {
-            char first[80]{};
-            for(std::size_t i=0;i+1<sizeof(first) && p.direct[i] && p.direct[i]!=' ';++i)first[i]=p.direct[i];
-            std::swprintf(title,std::size(title),Say(kAskJoinDirect),name,first);
-        } else std::swprintf(title,std::size(title),Say(kAskJoin),name);
-        say(title);
-    }
-    return true;
+    const bool joined=JoinPasted(p,MySteamId(),title,std::size(title));
+    say(title);
+    return joined;
 }
 
 }  // namespace crew::roomshare
