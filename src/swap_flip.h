@@ -31,6 +31,9 @@ PresentStats SwapFlipPresentStats() noexcept;
 // (FrameRateCap=0; the Present's flags stay the game's). False (logged): the Present is not where it should be.
 using SwapFlipPresentFn=void(*)(void* chain) noexcept;
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept;
+// The feedback box (feedback.cpp), called the same way after the camcorder (a recording never has the box in it) and before the
+// resolve: it draws on the game colour.
+bool SwapFlipOverlay(SwapFlipPresentFn fn) noexcept;
 // A development probe's (smokecap.cpp, SmokeProbeCapture): called the same way, after the camcorder and resolve.
 bool SwapFlipProbePresent(SwapFlipPresentFn fn) noexcept;
 bool SwapFlipCallsPresent(SwapFlipPresentFn fn) noexcept;

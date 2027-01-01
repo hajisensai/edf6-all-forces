@@ -103,5 +103,10 @@ void ShowMissionLook(int row) noexcept;
 enum class Se : int { move, confirm, cancel };
 void Sound(Se se) noexcept;
 
+// The ui::Input at ctx+8 (the merged masks and both pads' records) copied into `out` (kInputCopy bytes), the button bits in
+// `strip` taken out of their held / pressed / repeat masks: false when it is not readable.
+inline constexpr std::size_t kInputCopy=0x4530;
+bool CopyStripped(const unsigned char* ctx,unsigned char* out,unsigned strip) noexcept;
+
 }  // namespace worldmapui
 }  // namespace crew

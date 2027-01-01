@@ -5245,6 +5245,89 @@
    ],
    "scripts": []
   },
+  "feedback_box": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "feedback_core": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "feedback_installer": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "plugin-core",
+    "plugin-native",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_feedback_core.py"
+   ]
+  },
+  "feedback_run": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/battle_feedback_run.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/feedback_run.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
+    "tests/feedback_run_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "feedback_send": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "ferry_line": {
    "labels": [
     "plugin-core",
@@ -11288,24 +11371,18 @@
     "tests/room_dialog_native_audit.py"
    ]
   },
-  "room_layout": {
+  "room_home_runtime": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
-    "misc",
-    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
     "plugin-net",
-    "pylib-model",
-    "test-data",
-    "testrange",
-    "tools-misc",
-    "worldmap"
+    "plugin-ports",
+    "plugin-support"
    ],
-   "scripts": [
-    "tests/room_layout_test.py"
-   ]
+   "scripts": []
   },
   "room_menu": {
    "labels": [
@@ -11324,29 +11401,6 @@
     "plugin-net"
    ],
    "scripts": []
-  },
-  "room_native_entry_runtime": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "room_native_menu_contract": {
-   "labels": [
-    "plugin-net",
-    "pylib-model",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/room_native_menu_contract_test.py"
-   ]
   },
   "room_pack": {
    "labels": [
@@ -11456,6 +11510,16 @@
     "plugin-native",
     "plugin-net",
     "test-data"
+   ],
+   "scripts": []
+  },
+  "room_share_runtime": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
    ],
    "scripts": []
   },

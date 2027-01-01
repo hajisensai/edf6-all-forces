@@ -59,6 +59,7 @@ import glob
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 import platform
@@ -909,8 +910,151 @@ def feedback_source(game: str) -> FeedbackSource:
         raise feedback_conflict() from exc
 
 
+# What of the Plugins folder's ini and logs may leave the machine, and what in them is masked: the same rules as the
+# in-game feedback's (src/feedback_redact.h; tests/test_feedback_core.py runs both over one sample). Only our own
+# plugins' files; EDF6Coop's direct-link passphrase ([DirectNet] Key: every other section's Key is a hotkey) and the two
+# address keys say only whether they are set; an IP address and a host name become <addrN>, one number per address in the
+# whole zip. The names are learned from the whole zip first (learn): those two keys', a name:port's and a host '...''s, then
+# masked wherever they stand; what a host '...' quotes is masked whatever it is. Versions, times and file:line stay, and so do 127.*, 0.0.0.0, :: and ::1.
+# (One pattern, not a tuple: a bare CMake target's name would make tools/test_domains.py label every user of this file.)
+FAMILY = re.compile(r'edf6(?:vehiclecrew|autoturret|coop|multislot|directnet|clearloot|vehicleimpact|autopilot)', re.IGNORECASE)
+_V4 = rb'(?:25[0-5]|2[0-4]\d|1\d\d|0?\d?\d|00\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|0?\d?\d|00\d)){3}'
+# The runs of address characters worth a look: a name or number with a port, four numbers, two colons in a row, or eight groups.
+_RUN = re.compile(rb'(?<![0-9A-Za-z_.:-])(?=[0-9A-Za-z_.:-]*(?:\d\.\d+\.\d+\.\d|::|(?:[0-9A-Fa-f]{1,4}:){7}|\.[0-9A-Za-z-]+:\d\d))'
+                  rb'[0-9A-Za-z_.:-]+')
+_ADDRESS = re.compile(rb'(?<![0-9A-Za-z_.])(?<![A-Za-z]-)' + _V4 + rb'(?![0-9A-Za-z_])(?!\.[0-9A-Za-z_])(?!-[A-Za-z])')
+_HOST = re.compile(rb'(?:\A|(?<=:))([0-9A-Za-z][0-9A-Za-z.-]*\.([A-Za-z][0-9A-Za-z-]+)):\d{2,5}[.:-]*\Z')
+_QUOTED = re.compile(rb"(?<![0-9A-Za-z_])(host(?:address)? ')([^'\n]+)(?=')", re.IGNORECASE)
+_NOT_HOSTS = {b'cpp', b'hpp', b'inc', b'lua', b'py', b'mjs', b'js', b'ts', b'sgo', b'dll', b'exe', b'ini', b'log', b'txt',
+              b'json', b'mab', b'rab', b'cs', b'rs', b'asm'}
+_VERSION = re.compile(rb'(?:(?<![0-9A-Za-z_])(?:version|ver|v|build|driver|sdk|fileversion|productversion)|\xe7\x89\x88\xe6\x9c\xac)'
+                      rb'[^0-9A-Za-z_\n\x80-\xff]*\Z', re.IGNORECASE)
+
+
+def our_file(name: str) -> bool:
+    return bool(FAMILY.fullmatch(name.split('.', 1)[0]))
+
+
+def _is_v6(text: bytes) -> bool:
+    """A whole IPv6 address with a digit in it and two groups (one after a leading ::)."""
+    if b'::' not in text and text.count(b':') != 7 and not (b'.' in text and text.count(b':') == 6):
+        return False
+    try:
+        ipaddress.IPv6Address(text.decode('ascii'))
+    except ValueError:
+        return False
+    groups = [g for g in text.split(b':') if g]
+    return any(c in b'0123456789' for c in text) and len(groups) + (b'.' in text) >= (1 if text.startswith(b'::') else 2)
+
+
+class Redactor:
+    """One per zip: learn() from every ini and log, then ini() / log() each of them."""
+
+    def __init__(self) -> None:
+        self.names: dict[bytes, int] = {}
+        self.hosts: set[bytes] = set()
+        self._any: re.Pattern | None = None    # one pattern of them all, the longest first
+
+    def _name(self, address: bytes) -> bytes:
+        return b'<addr%d>' % self.names.setdefault(address.lower(), len(self.names) + 1)
+
+    def _learn(self, value: bytes) -> None:
+        if value.count(b':') > 1:
+            return    # IPv6
+        host = value.split(b':')[0].strip().lower()
+        if len(host) >= 4 and b'.' in host and not re.fullmatch(rb'[\d.]+', host) and host not in self.hosts:
+            self.hosts.add(host)
+            self._any = None
+
+    def learn(self, raw: bytes, ini: bool) -> None:
+        text = self._keys(raw) if ini else raw
+        for m in _QUOTED.finditer(text):
+            self._learn(m[2])
+        for m in _RUN.finditer(text):
+            if host := self._port(m[0]):
+                self._learn(host[1])
+
+    @staticmethod
+    def _port(run: bytes) -> re.Match | None:
+        """The name of a name:port the run ends with, when that is no file:line."""
+        host = _HOST.search(run)
+        return host if host and host[2].lower() not in _NOT_HOSTS else None
+
+    def ini(self, raw: bytes) -> bytes:
+        return self.log(self._keys(raw))
+
+    def _keys(self, raw: bytes) -> bytes:
+        """The three keys say only whether they are set; the address keys' host names are learned."""
+        if raw.startswith(b'\xff\xfe'):
+            raw = raw[2:len(raw) & ~1].decode('utf-16-le', 'replace').encode('utf-8')
+        out, section, noted = [], b'', b''    # noted: a commented-out header, for the keys below it up to a real one
+        for line in raw.splitlines(keepends=True) if b'\n' not in raw else re.findall(rb'[^\n]*\n|[^\n]+\Z', raw):
+            text = line.removeprefix(b'\xef\xbb\xbf').strip(b' \t\r\n')
+            live, text = text[:1] not in (b';', b'#'), text.lstrip(b';# \t')
+            if text.startswith(b'['):
+                noted = text[1:].split(b']')[0].strip(b' \t').lower()
+                if live:
+                    section = noted
+                out.append(line)
+                continue
+            key, equals, value = text.partition(b'=')
+            key, value = key.strip(b' \t').lower(), value.strip(b' \t')
+            address = key in (b'publicaddress', b'hostaddress')
+            if not equals or not (address or (key == b'key' and b'directnet' in (section, noted))):
+                out.append(line)
+                continue
+            if address:
+                self._learn(value)
+            out.append(line[:line.index(b'=') + 1] + (b'<set>' if value else b'<not set>') + line[len(line.rstrip(b'\r\n')):])
+        return b''.join(out)
+
+    def log(self, data: bytes) -> bytes:
+        data = _QUOTED.sub(lambda m: m[1] + (m[2] if m[2] == b'::1' or re.fullmatch(rb'0\.0\.0\.0|(?=127\.)' + _V4, m[2])
+                                             else self._name(m[2])), data)
+        if self.hosts and not self._any:
+            self._any = re.compile(rb'(?<![0-9A-Za-z_-])(?:' + b'|'.join(map(re.escape, sorted(self.hosts, key=len, reverse=True)))
+                                   + rb')(?![0-9A-Za-z_])', re.IGNORECASE)
+        if self._any:
+            data = self._any.sub(lambda m: self._name(m[0]), data)
+        return _RUN.sub(self._run, data)
+
+    def _run(self, m: re.Match) -> bytes:
+        run, at = m[0], 0
+        end = len(run)
+        while end and (run[end - 1:end] in b'.-' or (run[end - 1:end] == b':' and run[max(0, end - 2):end] != b'::')):
+            end -= 1
+        last = run.rfind(b':', 0, end)
+        while at < end:
+            for stop in (end, last):    # an IPv6 address has 45 characters at most: nothing longer is looked at
+                if at < stop <= at + 45 and _is_v6(run[at:stop]):
+                    a = run[at:stop]
+                    return self._rest(m, run[:at]) + (a if a == b'::1' else self._name(a)) + run[stop:]
+            colon = run.find(b':', at)
+            if colon < 0:
+                break
+            at = colon + 1
+            while run[at:at + 1] == b':':
+                at += 1
+        return self._rest(m, run)
+
+    def _rest(self, m: re.Match, run: bytes) -> bytes:
+        if host := self._port(run):
+            return self._numbers(m, run[:host.start(1)]) + self._name(host[1]) + run[host.end(1):]
+        return self._numbers(m, run)
+
+    def _numbers(self, m: re.Match, run: bytes) -> bytes:
+
+        def one(a: re.Match) -> bytes:
+            port = re.match(rb':\d', run[a.end():])
+            if a[0] == b'0.0.0.0' or a[0].startswith(b'127.') or (
+                    not port and not a.start() and _VERSION.search(m.string[max(0, m.start() - 40):m.start()])):
+                return a[0]
+            return self._name(a[0])
+        return _ADDRESS.sub(one, run)
+
+
 def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[bytes, list[str]]:
-    """The logs zipped: Mods/Plugins' logs (tails), ini files and DLL versions, the mod loader's log, the
+    """The logs zipped: our plugins' logs (tails) and ini files of Mods/Plugins (Redactor: no passphrase, no addresses), DLL versions, the mod loader's log, the
     install ledgers (Mods/.edf6*.json), and the newest EDF6 crash dumps of the last three days written by this install
     (dump_matches) in the run the logs end with (dump_in_session): the plugin's own (*.plugin.dmp, src/crash_dump.cpp)
     and Windows' (LocalDumps), one of each; a candidate Windows error report (Report.candidate.wer), whose process
@@ -923,6 +1067,13 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
     source = feedback_source(game)
     game, plugins = source.game, source.plugins
     expected = {path: digest for path, _, digest in source.settings}
+    mask = Redactor()
+    settings = [path for path in sorted(glob.glob(os.path.join(glob.escape(plugins), '*.ini'))) if our_file(os.path.basename(path))]
+    for path in expected:
+        if path.lower().startswith(plugins.lower() + os.sep) and path not in settings:
+            expected = {k: v for k, v in expected.items() if k != path}    # another author's: not sent, not watched
+    for path in settings + [p for p in expected if os.path.basename(p).lower() == 'modloader.ini']:
+        mask.learn(_tail(path, LOG_TAIL), ini=True)
     with zipfile.ZipFile(mem, 'w', zipfile.ZIP_DEFLATED) as z:
         def add(path: str, arc: str, data: bytes | None = None) -> None:
             source.check_route()
@@ -933,14 +1084,21 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
             # original configuration (including its time) between two checks.
             if path.lower().endswith('.ini') and expected.pop(path, None) != hashlib.sha256(data).hexdigest():
                 raise feedback_conflict()
+            if arc.lower().endswith('.ini'):
+                data = mask.ini(data)
+            elif arc.lower().endswith(ROTATIONS):
+                data = mask.log(data)
             z.writestr(arc, data)
             names.append(arc)
 
         # Keep the local rotation independent of the upload limit. Prefer recent
         # bytes, while reserving space for dump metadata and a crash dump.
         captured: dict[str, tuple[bytes, float]] = {}
+        logs: list[tuple[str, str, bytes | None]] = []    # all read before the first is masked: a name learned in one goes in all
         for path in sorted(path for ext in ROTATIONS for path in glob.glob(os.path.join(glob.escape(plugins), '*' + ext))):
             name = os.path.basename(path)
+            if not our_file(name):
+                continue
             limit = LOG_TAIL
             data, written = _crew_slice(path, limit) if name in CREW_LOGS else (_tail(path, limit), 0.)
             if name in SESSION_LOGS and upload_max < UPLOAD_MAX:
@@ -950,11 +1108,16 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
                     data, written = _crew_slice(path, limit) if name in CREW_LOGS else (_tail(path, limit), 0.)
             if name in CREW_LOGS:
                 captured[name] = data, written
-            add(path, 'Plugins/' + name, data)
-        for path in sorted(glob.glob(os.path.join(glob.escape(plugins), '*.ini'))):
-            add(path, 'Plugins/' + os.path.basename(path))
-        for path in sorted(glob.glob(os.path.join(glob.escape(game), '*.log')) + glob.glob(os.path.join(glob.escape(game), 'ModLoader.ini'))):
-            add(path, 'game/' + os.path.basename(path))
+            logs.append((path, 'Plugins/' + name, data))
+        logs += [(path, 'Plugins/' + os.path.basename(path), None) for path in settings]
+        logs += [(path, 'game/' + os.path.basename(path), _tail(path, LOG_TAIL) if path.lower().endswith('.log') else None)
+                 for path in sorted(glob.glob(os.path.join(glob.escape(game), '*.log')) + glob.glob(os.path.join(glob.escape(game), 'ModLoader.ini')))]
+        source.check_route()
+        for _, _, data in logs:
+            if data is not None:
+                mask.learn(data, ini=False)
+        for path, arc, data in logs:
+            add(path, arc, data)
         for path in sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(plugins)), '.edf6*.json'))):
             if os.path.getsize(path) < (4 << 20):
                 add(path, 'Mods/' + os.path.basename(path))

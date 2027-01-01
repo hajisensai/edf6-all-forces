@@ -5,6 +5,7 @@
 // 例：armory_shots "D:/.../Mods-AllForces/Plugins" tmp/ui-1222/after 1920 1080
 #include "../src/armory_draw.h"
 #include "../src/config.h"
+#include "../src/feedback_box.h"
 #include "../src/ui_chrome.h"
 #include "../tests/armory_scenes.h"
 #include <d3d11.h>
@@ -115,6 +116,38 @@ int wmain(int argc,wchar_t** argv) {
         t.Save(out+L"/"+std::wstring(s.name,s.name+std::strlen(s.name))+L".bmp");
         std::printf("%s quads %d (dropped %d) texts %d (dropped %d)\n",s.name,base.quads.n,base.quads.dropped,base.nt,base.droppedTexts);
         if(base.quads.dropped || base.droppedTexts || page.view.layer[1].droppedTexts)return 1;
+    }
+    // 游戏内反馈的框（src/feedback_box.h）：刚打开、写了一半、没发出去、发出去了。
+    const char* const boxes[]={"feedback-new","feedback-typed","feedback-failed","feedback-sent"};
+    for(int k=0;k<4;++k) {
+        bool want=argc<=5;
+        for(int i=5;i<argc;++i)want=want || ck::Utf8(argv[i])==boxes[k];
+        if(!want)continue;
+        namespace fb=crew::feedback;
+        fb::box::Box b;fb::Ready ready;
+        ready.packing=k==0;ready.ok=ready.shot=k!=0;ready.shotSize=3417000;ready.zipSize=912000;ready.machine="0123456789abcdef";
+        for(const char* n:{"Mods/Plugins/EDF6VehicleCrew.log","Mods/Plugins/EDF6AutoTurret.log","Mods/Plugins/EDF6Coop.log","game/ModLoader.log","Mods/Plugins/EDF6VehicleCrew.ini","Plugins/EDF6VehicleCrew.outfit41.ini","game/ModLoader.ini","Mods/.edf6_install.json","versions.txt"})if(k)ready.items.push_back({n,123456});
+        b.Files(static_cast<int>(ready.items.size()));b.draft.packing=k==0;b.draft.packed=k!=0;
+        if(k==2){b.focus.id=fb::box::kList;b.listFirst=2;}
+        b.hasShot=true;
+        if(k) {
+            b.kind=1;
+            b.editor.Insert(L"坦克开到桥上卡住了，倒车也出不来。\nThe tank got stuck on the bridge and could not reverse out of it no matter what I tried.\n二回目の出撃でも同じ場所で止まりました。");
+        }
+        if(k==2){b.draft.phase=fb::Phase::failed;b.draft.last=fb::Reply(429,"");}
+        if(k==3){b.draft.phase=fb::Phase::sent;b.draft.last=fb::Reply(201,"{\"id\":4711}");}
+        page.view.Clear();page.view.open=true;
+        fb::box::Draw(b,ready,fb::box::About{L"任务中 \x00B7 任务编号 13 \x00B7 联机",L"1.2.3 (abcdef0)",L"Windows 10.0.26200",40,true},&page.view.layer[0]);
+        const float clear[4]{0.06f,0.09f,0.11f,1};
+        ID3D11RenderTargetView* const rt=t.rtv.Get();
+        t.context->ClearRenderTargetView(rt,clear);
+        t.context->OMSetRenderTargets(1,&rt,nullptr);
+        if(r.Begin(t.context.Get(),vp)!=crew::uigpu::Renderer::Begun::ok)Die(r.Why());
+        ar::Paint(r,labels,page.view,hudtext::InUse(),++frame);
+        r.End();
+        t.Save(out+L"/"+std::wstring(boxes[k],boxes[k]+std::strlen(boxes[k]))+L".bmp");
+        std::printf("%s dropped %d %d\n",boxes[k],page.view.layer[0].quads.dropped,page.view.layer[0].droppedTexts);
+        if(page.view.layer[0].quads.dropped || page.view.layer[0].droppedTexts)return 1;
     }
     return 0;
 }

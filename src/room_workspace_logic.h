@@ -1,6 +1,6 @@
 #pragma once
 // 整备 › 房间, pure: no game memory, no Windows, no D3D (docs/plans/design-2026-12-22-armory-ui.md).
-//   left   the room, its invite code, the members (the host may put one out), leaving;
+//   left   the room, its invite code, the members (each one's own menu of the game's: friend, voice, host; the host may put one out), leaving;
 //   middle the mission, the versus settings (its table only for the custom relations);
 //   right  what the start waits for, the room's chat.
 // The host's rules and a preset passed between members are in the middle, or, the versus settings open, on the right.
@@ -47,16 +47,17 @@ struct Data {
     ChatMsg chat[kChatRows]{};
     bool chatReady=false;
     bool kickReady=false;
+    bool menuReady=false;
 };
 
 // Actions emitted by RoomWorkspaceView for armory.cpp / room_ui.cpp to execute natively.
 enum class ActionKind : std::uint8_t {
     none, copyInvite, pasteInvite, gotoMap, openSettings, openPack, leaveRoom,
-    kickMember, sendChat, pvpChange, acceptPreset, sharePreset, priceScale
+    kickMember, memberMenu, sendChat, pvpChange, acceptPreset, sharePreset, priceScale
 };
 struct Action {
     ActionKind kind=ActionKind::none;
-    char memberId[roomview::kIdMost]{};   // kickMember: whom
+    char memberId[roomview::kIdMost]{};   // kickMember, memberMenu: whom
     wchar_t chatText[kTextMost]{};
     roompvp::Action pvp{};
     float scale=1.f;   // priceScale
@@ -81,6 +82,8 @@ inline constexpr skin::Rect kPaste{ui::kList.x1-kHalf,172,ui::kList.x1,216};
 inline constexpr float kMembersY=236.f,kMemberY0=kMembersY+ui::kHeadH,kMemberH=62.f;
 constexpr skin::Rect Member(int v) noexcept { return ui::RowAt(skin::Rect{kLx,0,ui::kList.x1-10.f,0},kMemberY0,v,kMemberH); }
 constexpr skin::Rect Kick(int v) noexcept { const skin::Rect r=Member(v);return skin::Rect{r.x1-108.f,r.y0+10.f,r.x1-8.f,r.y1-10.f}; }
+// The game's menu of a member: beside 移出, or in its place where it is not.
+constexpr skin::Rect Menu(int v,bool kick) noexcept { const skin::Rect r=Kick(v);const float d=kick ? 108.f : 0.f;return skin::Rect{r.x0-d,r.y0,r.x1-d,r.y1}; }
 inline constexpr skin::Rect kLeave{kLx,ui::kY1-48.f,kLx+kHalf,ui::kY1};
 // Middle: ui::kStage.
 inline constexpr float kMx=ui::kStage.x0,kMx1=ui::kStage.x1;
@@ -126,7 +129,7 @@ inline constexpr skin::Rect kJoin{720,520,1200,576};
 class RoomWorkspaceView final : public nav::DrawerView {
 public:
     enum Id : int { kJoinId=0,kCopyId,kPasteId,kLeaveId,kMapId,kSettingsId,kPackId,kVersusId,kUnitId,kPriceId,kShareId,kAcceptId,kChatId,kSendId,
-                    kPresetId=20,kFactionId=30,kRoleId=40,kKickId=100,kRelationId=200 };
+                    kPresetId=20,kFactionId=30,kRoleId=40,kKickId=100,kRelationId=200,kMenuId=300 };
     enum Zone : unsigned char { kZoneRoom,kZoneMission,kZoneStart };
 
     void SetData(const Data* d) noexcept { data_=d; }
@@ -152,7 +155,11 @@ public:
         const bool versus=d.pvp.settings.enabled;
         out->Add(kCopyId,geo::kCopy,kZoneRoom);out->Add(kPasteId,geo::kPaste,kZoneRoom);
         for(int v=0;v<kMembersShown && memTop_+v<Members();++v)
-            if(CanKick(memTop_+v))out->Add(kKickId+memTop_+v,geo::Kick(v),kZoneRoom,true,true);
+        {
+            const int i=memTop_+v;
+            if(HasMenu(i))out->Add(kMenuId+i,geo::Menu(v,CanKick(i)),kZoneRoom);
+            if(CanKick(i))out->Add(kKickId+i,geo::Kick(v),kZoneRoom,true,true);
+        }
         out->Add(kLeaveId,geo::kLeave,kZoneRoom);   // the game's own dialog asks
         out->Add(kMapId,geo::kMap,kZoneMission);
         if(d.host){
@@ -183,7 +190,11 @@ public:
     }
     void Use(int id,float x,float) noexcept override {
         const Data& d=*data_;
-        if(id>=kRelationId){
+        if(id>=kMenuId){
+            if(id-kMenuId>=Members())return;
+            pending_.kind=ActionKind::memberMenu;std::memcpy(pending_.memberId,d.panel->row[id-kMenuId].id,sizeof(pending_.memberId));
+        }
+        else if(id>=kRelationId){
             const int r=(id-kRelationId)/pm::kFactionCount,c=(id-kRelationId)%pm::kFactionCount;
             Versus(roompvp::Change::relation);
             pending_.pvp.fA=r;pending_.pvp.fB=c;
@@ -217,11 +228,14 @@ public:
         if(dy && id>=kKickId && id<kRelationId)   // on past the members shown
             for(int i=id-kKickId+dy;i>=0 && i<Members();i+=dy)
                 if(CanKick(i)){memTop_=ui::Scrolled(memTop_,i,kMembersShown,Members());return kKickId+i;}
+        if(dy && id>=kMenuId)
+            for(int i=id-kMenuId+dy;i>=0 && i<Members();i+=dy)
+                if(HasMenu(i)){memTop_=ui::Scrolled(memTop_,i,kMembersShown,Members());return kMenuId+i;}
         return focus::kNone;
     }
     void Ask(int id,wchar_t* text,std::size_t cap,const wchar_t** verb) const noexcept override {
         const int i=id-kKickId;
-        if(i<0 || i>=Members())return;
+        if(i<0 || id>=kRelationId || i>=Members())return;
         std::memcpy(kickId_,data_->panel->row[i].id,sizeof(kickId_));
         _snwprintf_s(text,cap,_TRUNCATE,EDF_TR(L"把「%ls」移出房间？"),data_->panel->row[i].name);
         *verb=EDF_TR(L"移出");
@@ -246,7 +260,7 @@ public:
         if(id==kUnitId || id==kPriceId)return nullptr;   // left / right say it (Steps)
         if(id==kPresetId+data_->pvp.settings.relations.preset || id==kFactionId+data_->pvp.mine.faction || id==kRoleId+data_->pvp.mine.role)return nullptr;
         if(id>=kKickId && id<kRelationId)return EDF_TR(L"移出");
-        return id==kJoinId ? EDF_TR(L"粘贴房间码") : id==kSendId ? EDF_TR(L"发送") : id>=kRelationId ? EDF_TR(L"改关系") : EDF_TR(L"选择");
+        return id==kJoinId ? EDF_TR(L"粘贴房间码") : id==kSendId ? EDF_TR(L"发送") : id>=kMenuId ? EDF_TR(L"打开") : id>=kRelationId ? EDF_TR(L"改关系") : EDF_TR(L"选择");
     }
     bool Steps(int id) const noexcept override { return id==kUnitId || id==kPriceId; }
     int Hints(uichrome::Key* out,int most) const noexcept override {
@@ -294,6 +308,7 @@ private:
 
     int Members() const noexcept { return data_ && data_->panel ? data_->panel->shown : 0; }
     bool CanKick(int i) const noexcept { return data_->host && data_->kickReady && !data_->panel->row[i].self && data_->panel->row[i].id[0]; }
+    bool HasMenu(int i) const noexcept { return data_->menuReady && !data_->panel->row[i].self && data_->panel->row[i].id[0]; }
     void Scroll(int d) noexcept { memTop_=detail::Clamp(memTop_+d,0,Members()>kMembersShown ? Members()-kMembersShown : 0); }
     bool Custom() const noexcept { return data_->pvp.settings.relations.preset==static_cast<std::uint8_t>(pm::Preset::custom); }
     bool PlaysUnit() const noexcept { return data_->pvp.mine.role==static_cast<std::uint8_t>(pm::Role::unit); }
@@ -352,11 +367,12 @@ private:
             const skin::Rect r=geo::Member(v);
             ui::RowFill(b,r,{},m.self);
             ui::Mark(b,r.x0+20.f,ui::MidY(r),rv::DotColour(m.dot),7.f);
-            const bool kick=CanKick(i);
-            const float x=r.x0+44.f,room=r.x1-x-(kick ? 124.f : 14.f);
+            const bool kick=CanKick(i),menu=HasMenu(i);
+            const float x=r.x0+44.f,room=r.x1-x-(kick && menu ? 232.f : kick || menu ? 124.f : 14.f);
             ui::Say(b,m.name,x,r.y0+20.f,ui::kBody,skin::kText,Align::left,room);
             const std::uint32_t ink=m.dot==rv::Dot::warn ? ui::kBad : m.dot==rv::Dot::ready ? ui::kGood : m.dot==rv::Dot::busy ? ui::kAmber : skin::kTextDim;
             ui::Say(b,m.detail,x,r.y0+45.f,ui::kSmall,ink,Align::left,room);
+            if(menu)Press(b,f,kMenuId+i,geo::Menu(v,kick),EDF_TR(L"更多"));
             if(kick)Press(b,f,kKickId+i,geo::Kick(v),EDF_TR(L"移出"),ui::Kind::danger);
         }
         ui::ScrollBar(b,skin::Rect{ui::kList.x1-4.f,geo::kMemberY0,ui::kList.x1,geo::kMemberY0+geo::kMemberH*kMembersShown},memTop_,kMembersShown,n);

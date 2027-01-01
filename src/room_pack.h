@@ -6,7 +6,7 @@
 //     held while the host's word is not read, and, for a pack this machine does not take, never done: the room left the
 //     stock way (OnRequest_Exit's Yes, 0x9049B0) after that frame, with a dialog saying why. Nothing else of the room's
 //     frame loses its input meanwhile. Its own hooks (HUiRoom's OnUpdate and destructor chained, that call redirected):
-//     independent of RoomLoadout and room_ui.cpp.
+//     independent of room_ui.cpp.
 //   - a guest's terrain dig data (host_settings_logic.h g=) against the host's: decided from the room's frames once the
 //     host's word reads; until then the guest's 准备 is refused (room_sync.cpp SetRoomArmed, so the host cannot start),
 //     other data leaves the room the same stock way, and the verdict gates the room's dig channel in the missions

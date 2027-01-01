@@ -197,6 +197,8 @@
     bool tempestTv=true;            // the player's Tempest cruise missile flown from its nose once it is out (tvguide.cpp)
     float tempestTvMouseSpeed=1.0f; // ...how fast the mouse steers it
     float tempestTvBoost=3.0f;      // ...fire boosts it to this many times its top speed (once, for good)// a stock lock-on weapon the player holds locks the target nearest the screen's centre first (lockon.cpp)
+    bool feedback=true;             // the in-game feedback box (feedback.cpp)
+    int feedbackKey=0x79;           // ...its key (F10)
     bool camera=true;               // the camcorder (camcorder.cpp): a free / fixed / follow camera, its picture-in-picture, photos and recordings
     int cameraKey=0x2D;             // ...on / free / fixed (Insert; a Windows virtual-key code, 0: none)
     int cameraFollowKey=0x23;       // ...follow mode (End; again: fixed where it is)
@@ -738,13 +740,9 @@
     // time they are placed (debug_spawn.cpp RequestLoad).
     bool rangePlace=true;
     bool rangePlaceAll=false;
-    bool roomLoadout=true;          // the room / HQ support loadout menu (room_ui.cpp; 0 at load: nothing installed, both
-                                    // screens untouched; turned 0 later: both screens passed through, nothing read or drawn)
-    bool roomPreSync=true;          // ...and the room pre-sync with it (room_sync.h: generate what the host lists; 0: none)
-    int roomLoadoutKey=0x71;        // ...its key (F2; a Windows virtual-key code, 0: none)
+    bool roomPreSync=true;          // the online room pre-sync (room_sync.h: generate what the host lists; 0: none)
+    int roomLoadoutKey=0x71;        // 整备's system menu key (F2; a Windows virtual-key code, 0: none)
     int roomLoadoutButton=192;      // ...and pad combination (XInput button bits, all held: 0xC0 L3 + R3; 0 none)
-    bool autoSortiePrep=true;       // the offline HQ and the online room are drawn as 整备 from their first frame (room_ui.cpp HomeOn / KeepArmory;
-                                    // needs RoomLoadout; 0: the stock menu, 整备 from its button / the toggle)
     bool auraVehicles=true;         // aura.cpp: the command / repair / ammo trucks' auras (docs/plans/feature-aura-vehicles.md)
     float auraRadius=60.0f;         // ...an aura's radius (m)
     float auraCommandAttack=0.3f;   // ...the command truck: the attack bonus (0.3 = +30%)
@@ -935,6 +933,8 @@
     n.tempestTv=ReadBool(L"TempestTv",n.tempestTv);
     n.tempestTvMouseSpeed=ReadFloat(L"TempestTvMouseSpeed",n.tempestTvMouseSpeed);
     n.tempestTvBoost=ReadFloat(L"TempestTvBoost",n.tempestTvBoost);
+    n.feedback=ReadBool(L"Feedback",n.feedback);
+    n.feedbackKey=ReadInt(L"FeedbackKey",static_cast<DWORD>(n.feedbackKey));
     n.camera=ReadBool(L"Camera",n.camera);
     n.cameraKey=ReadInt(L"CameraKey",static_cast<DWORD>(n.cameraKey));
     n.cameraFollowKey=ReadInt(L"CameraFollowKey",static_cast<DWORD>(n.cameraFollowKey));
@@ -1399,11 +1399,9 @@
     n.debugSpawnDistance=ReadFloat(L"DebugSpawnDistance",n.debugSpawnDistance);
     n.rangePlace=ReadBool(L"RangePlace",n.rangePlace);
     n.rangePlaceAll=ReadBool(L"RangePlaceAll",n.rangePlaceAll);
-    n.roomLoadout=ReadBool(L"RoomLoadout",n.roomLoadout);
     n.roomPreSync=ReadBool(L"RoomPreSync",n.roomPreSync);
     n.roomLoadoutKey=ReadInt(L"RoomLoadoutKey",static_cast<DWORD>(n.roomLoadoutKey));
     n.roomLoadoutButton=ReadInt(L"RoomLoadoutButton",static_cast<DWORD>(n.roomLoadoutButton));
-    n.autoSortiePrep=ReadBool(L"AutoSortiePrep",n.autoSortiePrep);
     n.auraVehicles=ReadBool(L"AuraVehicles",n.auraVehicles);
     n.auraRadius=ReadFloat(L"AuraRadius",n.auraRadius);
     n.auraCommandAttack=ReadFloat(L"AuraCommandAttack",n.auraCommandAttack);
@@ -1512,6 +1510,7 @@
     n.playerJetFlares=static_cast<int>(FixInt("PlayerJetFlares",n.playerJetFlares,0,99));
     Reset("TempestTvMouseSpeed",n.tempestTvMouseSpeed,0.1f,5.0f,1.0f);
     Reset("TempestTvBoost",n.tempestTvBoost,1.0f,10.0f,3.0f);
+    n.feedbackKey=static_cast<int>(FixInt("FeedbackKey",n.feedbackKey,0,254));
     n.cameraKey=static_cast<int>(FixInt("CameraKey",n.cameraKey,0,254));
     n.cameraFollowKey=static_cast<int>(FixInt("CameraFollowKey",n.cameraFollowKey,0,254));
     n.cameraOffKey=static_cast<int>(FixInt("CameraOffKey",n.cameraOffKey,0,254));
@@ -1875,7 +1874,9 @@
     {L"NpcFormationKey","superseded by NpcFormationCycleKey (U by default since 2026-10-26: T is the stock Shotcut)"},
     {L"SazabiCannonKey","superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)"},
     {L"PlayerJetGearButton","superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)"},
-    {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
+    {L"HqAutoMissionSelect","the HQ and the room are 整备, never the mission map by itself (2026-11-29)"},
+    {L"AutoSortiePrep","the HQ and the room are 整备: the stock menus have no switch back (2027-01-01)"},
+    {L"RoomLoadout","the HQ and the room are 整备: the stock menus have no switch back (2027-01-01)"},
     {L"StreamWorldPropsFrameUs","superseded by StreamWorldPropsTickUs (the whole tick of the buildings, not the attaching alone)"},
     {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/notes/i18n.md)"},
     {L"BuildingCollapseMode","buildings break by their voxels (VoxelBuildings), no longer part by part"},

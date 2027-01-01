@@ -1896,10 +1896,6 @@ add_test(NAME edf41_install_safety COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOUR
 set_tests_properties(edf41_install_safety PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME optics_model_reference COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_optics_model_reference.py")
 set_tests_properties(optics_model_reference PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
-# The room / HQ layout patch (tools/room_layout.py): stock members unchanged, vcRoot / vcLoad as src/room_ui*.{h,cpp} name them,
-# the old dialog menu's files released at install.
-add_test(NAME room_layout COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_layout_test.py")
-set_tests_properties(room_layout PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The native dialogs' code checks (src/room_dialog.cpp, tools/room_dialog_sigs.py) against EDF.dll (skipped without the game).
 add_test(NAME room_dialog_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_dialog_native_audit.py")
 set_tests_properties(room_dialog_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
@@ -2002,7 +1998,7 @@ add_test(NAME ledger_journal COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 add_test(NAME ledger_provenance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ledger_provenance_test.py")
 set_tests_properties(ledger_provenance PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME modelpack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/modelpack_test.py")
-# The menu screen's switches (RoomLoadout / RoomPreSync) and screen identity, from its source (no game needed).
+# The screens' switches (Enabled / RoomPreSync) and screen identity, from its source (no game needed).
 add_test(NAME room_ui_wiring COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_ui_wiring_guard.py")
 # The stock UI skin: tools/ui_skin.py against src/ui_skin_logic.h (the texture list, sizes, file format) and its wiring.
 add_test(NAME ui_skin_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ui_skin_guard.py")
@@ -3650,6 +3646,13 @@ add_executable(room_share_test EXCLUDE_FROM_ALL tests/room_share_test.cpp)
 target_compile_options(room_share_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks room_share_test)
 add_test(NAME room_share COMMAND room_share_test)
+add_executable(room_share_runtime_test EXCLUDE_FROM_ALL tests/room_share_runtime_test.cpp)
+target_include_directories(room_share_runtime_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(room_share_runtime_test PRIVATE edf6common user32)
+target_compile_options(room_share_runtime_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
+target_link_options(room_share_runtime_test PRIVATE /OPT:REF)
+add_dependencies(offline_checks room_share_runtime_test)
+add_test(NAME room_share_runtime COMMAND room_share_runtime_test)
 # The EDF5 scripts' player natives online (src/edf5online.cpp) on a private EDF.dll mapping.
 add_executable(edf5_online_native_test EXCLUDE_FROM_ALL tests/edf5_online_native_test.cpp)
 target_include_directories(edf5_online_native_test PRIVATE src common)
@@ -4471,8 +4474,6 @@ target_include_directories(enemy_ui_logic_test PRIVATE src common third_party/ED
 target_compile_options(enemy_ui_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks enemy_ui_logic_test)
 add_test(NAME enemy_ui_logic COMMAND enemy_ui_logic_test)
-add_test(NAME room_native_menu_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_native_menu_contract_test.py" "${EDF6_NATIVE_DLL}")
-set_tests_properties(room_native_menu_contract PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME outfit41_palette_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/outfit41_palette_native_test.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(outfit41_palette_native PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -4532,13 +4533,13 @@ add_test(NAME edf41_npc_climb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 add_test(NAME edf41_npc_gesture COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_gesture_test.py")
 add_test(NAME npc_climb_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_climb_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(npc_climb_native PROPERTIES SKIP_RETURN_CODE 77)
-add_executable(room_native_entry_runtime_test EXCLUDE_FROM_ALL tests/room_native_entry_runtime_test.cpp)
-target_include_directories(room_native_entry_runtime_test PRIVATE src common third_party/EDFModLoader)
-target_link_libraries(room_native_entry_runtime_test PRIVATE edf6common user32)
-target_compile_options(room_native_entry_runtime_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
-target_link_options(room_native_entry_runtime_test PRIVATE /OPT:REF)
-add_dependencies(offline_checks room_native_entry_runtime_test)
-add_test(NAME room_native_entry_runtime COMMAND room_native_entry_runtime_test)
+add_executable(room_home_runtime_test EXCLUDE_FROM_ALL tests/room_home_runtime_test.cpp)
+target_include_directories(room_home_runtime_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(room_home_runtime_test PRIVATE edf6common user32)
+target_compile_options(room_home_runtime_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
+target_link_options(room_home_runtime_test PRIVATE /OPT:REF)
+add_dependencies(offline_checks room_home_runtime_test)
+add_test(NAME room_home_runtime COMMAND room_home_runtime_test)
 
 add_executable(room_pack_runtime_test EXCLUDE_FROM_ALL tests/room_pack_runtime_test.cpp)
 target_include_directories(room_pack_runtime_test PRIVATE src common third_party/EDFModLoader)
@@ -5183,6 +5184,35 @@ add_dependencies(offline_checks d3d_calls_test d3d_calls_record_test)
 add_test(NAME d3d_calls COMMAND d3d_calls_test)
 add_test(NAME d3d_calls_record COMMAND d3d_calls_record_test)
 set_tests_properties(d3d_calls d3d_calls_record PROPERTIES TIMEOUT 170)
+
+# Feedback from inside the game (src/feedback.h, docs/manual/feedback.md): the box over the game's picture, the log pack
+# (miniz's deflate only, third_party/miniz) and the upload on its own thread.
+enable_language(C)
+add_library(edf6miniz STATIC third_party/miniz/miniz.c)
+target_include_directories(edf6miniz PUBLIC third_party/miniz)
+target_compile_definitions(edf6miniz PUBLIC MINIZ_NO_ARCHIVE_APIS MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+target_compile_options(edf6miniz PRIVATE /w)
+target_sources(EDF6VehicleCrew PRIVATE src/feedback.cpp src/feedback_send.cpp src/feedback_zip.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE edf6miniz winhttp)
+add_executable(feedback_core_test EXCLUDE_FROM_ALL tests/feedback_core_test.cpp src/feedback_zip.cpp)
+add_executable(feedback_send_test EXCLUDE_FROM_ALL tests/feedback_send_test.cpp src/feedback_send.cpp src/feedback_zip.cpp)
+add_executable(feedback_box_test EXCLUDE_FROM_ALL tests/feedback_box_test.cpp)
+foreach(target IN ITEMS feedback_core_test feedback_send_test feedback_box_test)
+    target_include_directories(${target} PRIVATE src common "${CMAKE_BINARY_DIR}/generated")
+    target_compile_options(${target} PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+endforeach()
+target_link_libraries(feedback_core_test PRIVATE edf6miniz)
+target_link_libraries(feedback_send_test PRIVATE edf6miniz winhttp ws2_32 windowscodecs ole32 oleaut32 advapi32)
+add_dependencies(feedback_send_test edf6_build_id)
+add_dependencies(offline_checks feedback_core_test feedback_send_test feedback_box_test)
+add_test(NAME feedback_core COMMAND feedback_core_test)
+add_test(NAME feedback_send COMMAND feedback_send_test)
+add_test(NAME feedback_box COMMAND feedback_box_test)
+add_test(NAME feedback_installer COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_feedback_core.py")
+set_tests_properties(feedback_installer PROPERTIES ENVIRONMENT
+    "PYTHONIOENCODING=utf-8;EDF6_FEEDBACK_CORE_TEST=$<TARGET_FILE:feedback_core_test>")
+add_test(NAME feedback_run COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/feedback_run_test.py")
+set_tests_properties(feedback_core feedback_send feedback_box feedback_installer feedback_run PROPERTIES TIMEOUT 170)
 
 # Every test's domains as its LABELS (ctest -L <domain>; tools/check.py runs only the ones a change selects):
 # generated by tools/test_domains.py --write, checked by its --check in CI and in check.py.

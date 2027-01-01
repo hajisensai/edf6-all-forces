@@ -263,6 +263,8 @@ def notices() -> str:
             parts.append(f'{"=" * 78}\n{name[len("LICENSE."):]}\n{"=" * 78}\n\n{h.read().strip()}\n')
     recast = (Path(ROOT) / 'third_party/recastnavigation/License.txt').read_text(encoding='utf-8')
     parts.append(f'{"=" * 78}\nRecast Navigation\n{"=" * 78}\n\n{recast.strip()}\n')
+    miniz = (Path(ROOT) / 'third_party/miniz/LICENSE').read_text(encoding='utf-8')
+    parts.append(f'{"=" * 78}\nminiz\n{"=" * 78}\n\n{miniz.strip()}\n')
     maps = (Path(ROOT) / 'data/worldmap-sources.txt').read_text(encoding='utf-8')
     parts.append(f'{"=" * 78}\nMap data (models/worldmap_hires, models/worldmap_buildings)\n{"=" * 78}\n\n{maps.strip()}\n')
     for dist, text in bundled_licences():

@@ -72,6 +72,7 @@ std::atomic<SwapFlipPresentFn> beforePresent{nullptr};
 // The same for a development probe (smokecap.cpp, SmokeProbeCapture), after the camcorder's, or null.
 std::atomic<SwapFlipPresentFn> probePresent{nullptr};
 std::atomic<SwapFlipPresentFn> callsPresent{nullptr};
+std::atomic<SwapFlipPresentFn> overlay{nullptr};
 bool presentInstalled=false;   // the leaf at 0x1118B36 (load only: EML6_Load's installs run on one thread)
 
 void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
@@ -242,6 +243,7 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
         if(sync || FAILED(chain->GetFullscreenState(&exclusive,nullptr)) || exclusive)flags&=~DXGI_PRESENT_ALLOW_TEARING;
     }
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
+    if(const SwapFlipPresentFn over=overlay.load(std::memory_order_acquire))over(chain);
     // The camcorder restores its inset on the game colour. Resolve that final image for both probes.
     if(colourHook)ResolveColour(chain);
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
@@ -365,6 +367,12 @@ long CaptureBackBuffer(IDXGISwapChain* chain,ID3D11Texture2D** out) noexcept {
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept {
     if(!InstallPresent())return false;
     beforePresent.store(fn,std::memory_order_release);
+    return true;
+}
+
+bool SwapFlipOverlay(SwapFlipPresentFn fn) noexcept {
+    if(!InstallPresent())return false;
+    overlay.store(fn,std::memory_order_release);
     return true;
 }
 

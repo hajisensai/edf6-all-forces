@@ -60,7 +60,7 @@ const workshop = (() => {
   const configState = new Map();
   let plugin = 'VehicleCrew', section = '', query = '', configBusy = false;
   function group(name) {
-    if (/^(Commander|SupportPt|FrameRateCap|Language|HudScale|AutoSortiePrep|ViewDistance|Enabled)/.test(name)) return T('常用', 'General');
+    if (/^(Commander|SupportPt|FrameRateCap|Language|HudScale|ViewDistance|Enabled)/.test(name)) return T('常用', 'General');
     if (/(Key|Button)$/.test(name)) return T('按键', 'Controls');
     if (/^(Support|Npc|Map|Room|Pvp)/i.test(name)) return T('支援与指挥', 'Command');
     if (/Jet|Heli|Pilot|Air|Flight|Carrier/i.test(name)) return T('航空', 'Air');

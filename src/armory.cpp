@@ -9,6 +9,7 @@
 //    3D preview, and the stock HQ / room menu drawn under it showed through (2026-11-29). A frame it paints nothing in
 //    (no view, no device) draws stock.
 #include "armory.h"
+#include "feedback.h"
 #include "armory_draw.h"
 #include "armory_edit.h"
 #include "armory_look.h"
@@ -89,6 +90,7 @@ using hudtext::Tx;
 
 // --- The draw contract (docs/re/armory-re.md §1) ---
 constexpr unsigned kHqDrawSlot=0x1804DE8,kRoomDrawSlot=0x180AC50,kLobbyDrawSlot=0x1809B98,kStockDraw=0x7FA970;
+constexpr unsigned kStatusDrawSlot=0x1801178;   // HUiHQCurrentStatus (vtable 0x1801168): the stock soldier panel
 constexpr std::size_t kDrawDevice=0x8,kDrawViewport=0x398;
 const unsigned char kDrawSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x55,0x57,0x41,0x56,0x48,0x8D};
 const unsigned char kViewportSig[]={0x0F,0x11,0x81,0x98,0x03,0x00,0x00};   // 0x113E90B: movups [rcx+398h],xmm0
@@ -116,8 +118,8 @@ std::atomic<bool> holding{false},mapDrawn{false},mapShown{false};
 // Opened from the world map's title bar, waiting for its screen's input under the closing select (armory_logic.h
 // Arrival): the select's draw paints it over itself (PaintOverSelect).
 std::atomic<bool> overSelect{false};
-// 整备 is the HQ's / the room's own picture (armory.h SetHome): their stock layouts are not drawn at all, open or not.
-std::atomic<bool> homeOn{false};
+// 整备 is the HQ's / the room's own picture (armory.h SetHome): that stock layout is not drawn at all, open or not.
+std::atomic<bool> homeOn[2]{};   // [0] the HQ, [1] the room
 std::atomic<unsigned char*> gone{nullptr};   // a destructor ran on this object since the UI thread last looked
 
 // The render thread's: the renderer, its labels, the viewport last drawn into (for the pointer).
@@ -142,7 +144,7 @@ bool unicodeProc=true;
 LRESULT CALLBACK WindowProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     LRESULT answer=0;
     if(textInput.Message(w,msg,wp,lp,&answer))return answer;
-    if(wantText.load(std::memory_order_relaxed)) {
+    if(wantText.load(std::memory_order_relaxed) && !edf::InputHeld()) {
         if(msg==WM_MOUSEWHEEL){wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);return 0;}
         if(msg==WM_CHAR && wp>=0x20 && wp!=0x7F) {
             textInput.Put(static_cast<wchar_t>(wp));
@@ -423,6 +425,7 @@ ar::lookview::LookView lookView;     // the look drawer over lookEdit
 ar::roomws::RoomWorkspaceView roomWsView;
 ar::roomws::Data roomWsData;
 const wchar_t* buttonAsked=nullptr;   // a button of the screen's own layout to press (TakeButtonRequest)
+char memberAsked[ar::roomview::kIdMost]{};   // a member whose own menu of the game's to open (TakeMemberRequest)
 bool readyWanted=false;   // Button_Mission asked: the state it is to reach (the button only toggles)
 bool pressing=false;                  // ...taken: room_ui presses it this frame
 // The workspaces (armory_nav.h Kind) in the order of armory_tabs.h's pages.
@@ -453,6 +456,7 @@ unsigned char* openOn=nullptr;
 bool latched=false;           // closed with one of its keys still held: the screen's input stays taken until they are up
 rm::IniRead iniRead=nullptr;  // room_ui's ini reader (a preset switch reloads the support pages through it)
 void* iniContext=nullptr;
+std::atomic<unsigned long long> screenSeen{0};   // ScreenSeen
 bool openRoomNow=false;       // the screen it is open on is the room (the status strip's room lines)
 // The status strip under the hint bar (ar::StatusLines; the old room menu's status lines, room_ui_logic.h
 // ComposeStatus): the last save's result while open, the generator, the PvP start held, the host's settings and the
@@ -815,27 +819,30 @@ void FillRoom() noexcept {
     }
     roomWsData.chatReady=roomnative::NativeChatReady();
     roomWsData.kickReady=roomnative::NativeKickReady();
+    roomWsData.menuReady=roomnative::NativeMemberReady();
     roomWsView.SetData(&roomWsData);
 }
 
 // The system menu (armory_nav.h Hub::system): what the screen's own menu has beside 出击 and the loadout, each a stock
 // button pressed (room_ui.cpp PressNamedButton): the sub-screen or dialog it opens is the game's.
+// No button: this plugin's own 反馈问题 (feedback.h).
 struct SystemRow { const wchar_t* text; const wchar_t* button; };
 const SystemRow kHqSystem[]={{N_(L"确认战历"),L"ButtonGotoShowHistory"},{N_(L"游戏设置、操作说明书"),L"ButtonGotoGameSetting"},
-                             {N_(L"系统设置"),L"ButtonGotoSystemSetting"},{N_(L"返回标题"),L"ButtonGotoTitle"}};
+                             {N_(L"系统设置"),L"ButtonGotoSystemSetting"},{N_(L"反馈问题"),nullptr},{N_(L"返回标题"),L"ButtonGotoTitle"}};
 const SystemRow kRoomSystem[]={{N_(L"确认战历"),L"Button_History"},{N_(L"选项"),L"Button_Option"},
-                               {N_(L"房间设置"),L"Button_Setting"},{N_(L"离开房间"),L"Button_Exit"}};
+                               {N_(L"房间设置"),L"Button_Setting"},{N_(L"反馈问题"),nullptr},{N_(L"离开房间"),L"Button_Exit"}};
 static_assert(std::size(kHqSystem)<=ar::nav::kSystemMost && std::size(kRoomSystem)<=ar::nav::kSystemMost);
 const SystemRow* systemRow[ar::nav::kSystemMost]{};
 void FillSystem() noexcept {
     hubDef.systems=0;
     if(hubDef.lobby)return;
     const auto add=[](const SystemRow& r) noexcept {
+        if(!r.button && !feedback::Available())return;
         systemRow[hubDef.systems]=&r;
         hubDef.system[hubDef.systems++]=i18n::Tr(r.text);
     };
     if(!openRoomNow){for(const SystemRow& r:kHqSystem)add(r);return;}
-    for(const SystemRow& r:kRoomSystem)if(roomWsData.host || std::wcscmp(r.button,L"Button_Setting")!=0)add(r);
+    for(const SystemRow& r:kRoomSystem)if(roomWsData.host || !r.button || std::wcscmp(r.button,L"Button_Setting")!=0)add(r);
 }
 
 // The top bar's mission block (armory_nav.h Hub::mission): what 出击 / the room starts, as the mission select opens on
@@ -1026,18 +1033,38 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
 // does this frame: closed for the mission select, waiting under a dialog, the GPU's first frame, a replaced object on
 // its way out. (2026-12-22, the user: 「这个页面还是会出现。」 every such frame used to fall back to the stock menu.)
 // A screen hidden by its own sub-screen (kShown 0: 战历, the settings) draws nothing, as stock.
-std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx,bool homeScreen) noexcept {
+// What the stock soldier panel reads: it is a window of its own (one per local player, made by HUiHQ3DModel 0x8782C0, drawn
+// before the HQ / the room), so it showed through 整备's translucent ground (2027-01-01).
+std::atomic<bool> stockPicture{false};
+std::atomic<unsigned char*> wasShown{nullptr};   // the home screen drawn visible last (ScreenGone drops it)
+std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx,const std::atomic<bool>* homeScreen) noexcept {
     if(!ctx || !self)return next(self,ctx);
-    const bool home=homeScreen && homeOn.load() && !gpuBroken.load();
+    const bool home=homeScreen && homeScreen->load() && !gpuBroken.load();
     const bool ours=drawOn.load()==self && gone.load()!=self && !gpuBroken.load() && !(holding.load() && mapShown.load());
-    if(!home && !ours)return next(self,ctx);
+    if(!home && !ours) {
+        if(homeScreen)stockPicture.store(true);
+        return next(self,ctx);
+    }
     self[kShownDrawn]=self[kShown];
+    if(home && self[kShown]) {
+        wasShown.store(self);
+        uichrome::CoverStockFrame();   // also on a frame 整备 does not paint (the GPU's first, the select on its way)
+    }
     const bool painted=ours && (!home || self[kShown]) && Paint(ctx);
+    // a replaced object on its way out (not the one 整备 is on) says nothing
+    if(homeScreen && (ours || self[kShown]))stockPicture.store(ar::StockPicture(home,self[kShown]!=0,wasShown.load()==self,painted));
     return painted || home ? 0 : next(self,ctx);   // HUiBase::Draw returns nothing (its rax is left over from its last call, unread)
 }
-std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx,true); }
-std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx,true); }
-std::uint64_t __fastcall LobbyDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextLobbyDraw,self,ctx,false); }
+std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx,&homeOn[0]); }
+std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx,&homeOn[1]); }
+// The stock soldier panel: drawn with the stock picture only (the plugin off, or 整备 not drawable: all stock again).
+DrawFn nextStatusDraw=nullptr;
+std::uint64_t __fastcall StatusDrawHook(unsigned char* self,unsigned char* ctx) {
+    if(!self || !Cfg().enabled || gpuBroken.load() || stockPicture.load())return nextStatusDraw(self,ctx);
+    self[kShownDrawn]=self[kShown];
+    return 0;
+}
+std::uint64_t __fastcall LobbyDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextLobbyDraw,self,ctx,nullptr); }
 
 bool Chain(unsigned slotRva,void* hook,DrawFn& next,const char* what) noexcept {
     void** const slot=reinterpret_cast<void**>(image+slotRva);
@@ -1060,14 +1087,21 @@ bool Install() noexcept {
     const bool hq=Chain(kHqDrawSlot,reinterpret_cast<void*>(&HqDrawHook),nextHqDraw,"HQ");
     const bool room=Chain(kRoomDrawSlot,reinterpret_cast<void*>(&RoomDrawHook),nextRoomDraw,"room");
     const bool lobby=Chain(kLobbyDrawSlot,reinterpret_cast<void*>(&LobbyDrawHook),nextLobbyDraw,"lobby");
-    installed=hq && room && lobby;
+    const bool status=Chain(kStatusDrawSlot,reinterpret_cast<void*>(&StatusDrawHook),nextStatusDraw,"soldier panel");
+    installed=hq && room && lobby && status;
     armorylook::Install();   // its own signatures: refused, the look page says it cannot read (the others stay)
-    Log("HOOK armory Draw chained: HQ=%d room=%d lobby=%d (vtables 0x1804DD8 / 0x180AC40 / 0x1809B88 slot 2)",hq,room,lobby);
+    Log("HOOK armory Draw chained: HQ=%d room=%d lobby=%d soldier panel=%d (vtables 0x1804DD8 / 0x180AC40 / 0x1809B88 / 0x1801168 slot 2)",
+        hq,room,lobby,status);
     return installed;
 }
 bool Installed() noexcept { return installed && !gpuBroken.load(); }
-void SetHome(bool on) noexcept { homeOn.store(on); }
-bool Home() noexcept { return homeOn.load(); }
+unsigned long long ScreenSeen(bool* room) noexcept {
+    const unsigned long long v=screenSeen.load();
+    *room=(v&1u)!=0;
+    return v>>1;
+}
+void SetHome(bool hq,bool room) noexcept { homeOn[0].store(hq);homeOn[1].store(room); }
+bool Home(bool room) noexcept { return homeOn[room].load(); }
 
 namespace {
 DrawFn nextSlots=nullptr;
@@ -1109,6 +1143,7 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
     if(!installed || !self)return;
     wheelRemainder=0;moveStick={};
     openRoomNow=room;
+    screenSeen.store((GetTickCount64()<<1)|(room ? 1u : 0u));
     editingPlayer=0;
     hubDef.localPlayer=where==Where::hq && wequip::SplitScreen() ? 0 : -1;
     roompreview::SelectPlayer(0);
@@ -1138,9 +1173,9 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
     hubDef.classes=&hubClasses;
     hubDef.room=room;
     hubDef.lobby=where==Where::lobby;
-    hubDef.home=homeOn.load() && !hubDef.lobby;
+    hubDef.home=Home(openRoomNow) && !hubDef.lobby;
     mapAsked=false;
-    buttonAsked=nullptr;
+    buttonAsked=nullptr;memberAsked[0]=0;
     openRoom=room;
     handoff=ar::HandoffState{};
     holding.store(false);
@@ -1193,12 +1228,18 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         CloseNow("its screen changed or ended");
         latched=false;
     }
+    if(state.open && gpuBroken.load()) {   // the screen draws its own layout again: it has its input back too
+        CommitEdits("it cannot be drawn");
+        CloseNow("it cannot be drawn");
+        latched=false;
+    }
     if(!state.open) {
         if(!latched)return false;
         latched=AnyHeld(ReadInput(toggleDown,ar::nav::Typing(hub,hubDef)));
         return latched;
     }
-    hubDef.home=homeOn.load() && !hubDef.lobby;
+    screenSeen.store((GetTickCount64()<<1)|(openRoomNow ? 1u : 0u));   // every frame it is up, not only as it opened
+    hubDef.home=Home(openRoomNow) && !hubDef.lobby;
     if(!hasInput && hubDef.home && arrival==ar::Arrival::none) {
         // Something of the game's over the screen (a dialog, a sub-screen, a transition): 整备 is the screen's picture, so
         // it stays, reads nothing, and goes on when the screen has its input again.
@@ -1285,6 +1326,10 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
                 ar::Note(state,EDF_TR(L"已发起踢出请求"),false);
             else ar::Note(state,EDF_TR(L"无法踢出该成员"),true);
             break;
+        case ar::roomws::ActionKind::memberMenu:
+            CommitEdits("member menu");
+            std::memcpy(memberAsked,ra.memberId,sizeof(memberAsked));
+            break;
         case ar::roomws::ActionKind::sendChat:
             if(!roomnative::SendNativeChat(ra.chatText))
                 ar::Note(state,EDF_TR(L"聊天发送失败（请确认已在联机房间内）"),true);
@@ -1312,7 +1357,10 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     if(he.sortie)mapAsked=true;
     // 准备 / 取消准备: the room's own handshake (HUiRoom Request_ReadyWait), the host's start among them
     if(he.ready){readyWanted=!hubDef.ready;AskButton(L"Button_Mission","ready");}
-    if(he.system>=0 && he.system<hubDef.systems)AskButton(systemRow[he.system]->button,"system menu");
+    if(he.system>=0 && he.system<hubDef.systems) {
+        if(systemRow[he.system]->button)AskButton(systemRow[he.system]->button,"system menu");
+        else feedback::Ask();
+    }
     if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(editingPlayer));
     bool unready=false;   // something to take was changed: not what the room was told is ready
     // what this frame wrote (an equip, the class, a drawer's batch committed before the operation below): one step
@@ -1384,7 +1432,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         return true;   // this frame's keys were ours
     }
     Publish(true);
-    pressing=buttonAsked && !AnyHeld(in) && !in.held[ar::kMouseLeft];   // the key that asked is up: the sub-screen it opens does not read it too
+    pressing=(buttonAsked || memberAsked[0]) && !AnyHeld(in) && !in.held[ar::kMouseLeft];   // the key that asked is up: the sub-screen it opens does not read it too
     return true;
 }
 
@@ -1435,7 +1483,7 @@ bool TakeMapRequest() noexcept {
     return asked;
 }
 const wchar_t* TakeButtonRequest() noexcept {
-    if(state.open && !pressing)return nullptr;
+    if(!buttonAsked || (state.open && !pressing))return nullptr;
     const wchar_t* const name=buttonAsked;
     buttonAsked=nullptr;pressing=false;
     // the game changed the ready state itself while the keys were still down (the host's new mission): a press would undo it
@@ -1448,8 +1496,16 @@ void ButtonRefused(const wchar_t* name) noexcept {
     if(state.open)ar::Note(state,said);
     else ar::CopyText(noteNext,ar::kTextMost,said);
 }
+const char* TakeMemberRequest() noexcept {
+    static char id[ar::roomview::kIdMost];   // the UI thread's, until the next request
+    if(!memberAsked[0] || (state.open && !pressing))return nullptr;
+    std::memcpy(id,memberAsked,sizeof(id));
+    memberAsked[0]=0;pressing=false;
+    return id;
+}
+void MemberRefused() noexcept { ar::Note(state,EDF_TR(L"打不开这名成员的菜单（可能刚离开房间）"),true); }
 int LastTab() noexcept { return hub.drawer>=0 && hub.drawer<ar::nav::kKinds ? hub.drawer : -1; }
-bool Busy() noexcept { return state.open || handoff.phase!=ar::Handoff::none || mapAsked || buttonAsked; }
+bool Busy() noexcept { return state.open || handoff.phase!=ar::Handoff::none || mapAsked || buttonAsked || memberAsked[0]; }
 void MapPressed(bool pressed) noexcept {
     if(handoff.phase!=ar::Handoff::asked)return;
     mapDrawn.store(false);
@@ -1478,12 +1534,14 @@ void Forget() noexcept {
     CloseNow("forgotten: a mission starting, the screen left or the plugin off");
     latched=false;
     mapAsked=false;
-    buttonAsked=nullptr;
+    buttonAsked=nullptr;memberAsked[0]=0;
 }
 
 void ScreenGone(unsigned char* self) noexcept {
     gone.store(self);
     unsigned char* expected=self;
+    if(wasShown.compare_exchange_strong(expected,nullptr))stockPicture.store(false);   // the next screen starts with none
+    expected=self;
     if(drawOn.compare_exchange_strong(expected,nullptr)) {
         overSelect.store(false);
         // open on it: the window procedure stops taking the wheel / WM_CHAR now, not at the next HQ / room frame (none

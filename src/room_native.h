@@ -3,7 +3,8 @@
 //   - Read real room title, difficulty, armor/weapon limits, password flag, real member names (HUiRoom +0x900),
 //     and formatted chat log (HUiRoom +0x788 deque, last 20 lines);
 //   - Send text chat directly via eos::chat::Chat_Room::SendTextChat (0x722AD0) without spawning native HUiChat;
-//   - Put a member out of the room, by its id (0x12BE770, EOS_Lobby_KickMember).
+//   - Put a member out of the room, by its id (0x12BE770, EOS_Lobby_KickMember);
+//   - Open the game's own menu of a member (OnRequest_Profile 0x8FC790).
 // All game memory reads/calls are signature-checked at load and SEH-guarded.
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,7 @@ struct NativeRoomState {
 bool InstallRoomNative() noexcept;
 bool NativeChatReady() noexcept;
 bool NativeKickReady() noexcept;
+bool NativeMemberReady() noexcept;
 
 // UI thread only (room is live HUiRoom*): reads live room metadata, real player display names, and recent chat lines.
 void ReadNativeRoom(unsigned char* room,NativeRoomState* out) noexcept;
@@ -57,5 +59,9 @@ bool SendNativeChat(const wchar_t* text) noexcept;
 // UI thread (host only): puts member `id` out, found in the room's list as it is now. False: not there, or the
 // sortie is locked in. Who hosts is the caller's to know (CanKick); a guest's call the game drops without a word (0x12BE580).
 bool KickNativeMember(unsigned char* room,const char* id) noexcept;
+
+// UI thread, after the room's own update: the game's own menu of member `id` opened (host transfer, friend request, voice off,
+// kick: HUiRoom::OnRequest_Profile, what his panel's press does). False: no panel of his in the room now.
+bool OpenNativeMember(unsigned char* room,const char* id) noexcept;
 
 }  // namespace crew::roomnative

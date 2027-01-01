@@ -1,6 +1,6 @@
 # 单机进本部直接打开选关（世界地图）静态逆向（2026-11-11）
 
-> 2026-11-29：自动打开选关已撤掉（`HqAutoMissionSelect` 退役）。用户：「默认打开房间应该是在出击准备这里，而不是地图」。现在本部和联机房间进来时自动打开出击准备（`AutoSortiePrep`，`room_ui.cpp AutoOpenArmory`），选关地图只从出击准备的「出击」打开，仍走本文 §5.1 的原版 `ButtonApply` 按法（`OpenMissionSelect`）。下文是当时的逆向与实现记录。
+> 2026-11-29：自动打开选关已撤掉（`HqAutoMissionSelect` 退役）。用户：「默认打开房间应该是在出击准备这里，而不是地图」。现在本部和联机房间的画面就是整备（`room_ui.cpp KeepArmory`），选关地图只从出击准备的「出击」打开，仍走本文 §5.1 的原版 `ButtonApply` 按法（`OpenMissionSelect`）。下文是当时的逆向与实现记录。
 
 维护者：「开始游戏就是打开地图开始」。目标：单机进本部（HQ）后直接打开选关界面 `HUiHQMissionSelect`（之后会换成世界地图，
 见 [plan-2026-11-10-worldmap.md](../plans/plan-2026-11-10-worldmap.md) §4 / §5），不再先停在本部菜单让玩家点「任务选择」。
@@ -202,8 +202,8 @@ string HQMain()
 - 任务包只是 EDF6 的「模式」（`make_edf5_campaign.py` 写 ModeList、任务列表、`MISSION/EDF5_OLD_SCRIPT/<id>/MISSION.BVM`
   任务脚本、文本），**没有自己的 MAINSCRIPT**；仓库里没有任何地方写 `MAINSCRIPT/`（H，grep）。`src/edf41before.cpp` 说的
   「EDF4.1 的 MAINSCRIPT」指 EDF4.1 原作的脚本，作对比用，并未移植。
-- 所有模式都由同一份 EDF6 `MAINSCRIPT.AS` 的 `HQMain` 创建同一个 `lyt_HUiHQMain.sgo`（安装器已把它覆盖为
-  `Mods/UI/LYT_HUIHQMAIN.SGO`，`tools/room_layout.py`，按钮数据原样保留），所以方案 C 对 EDF6 本篇、DLC1/2、EDF5 / EDF4.1
+- 所有模式都由同一份 EDF6 `MAINSCRIPT.AS` 的 `HQMain` 创建同一个 `lyt_HUiHQMain.sgo`（2027-01-01 前安装器
+  会覆盖一份加了按钮的 `Mods/UI/LYT_HUIHQMAIN.SGO`，现已收回），所以方案 C 对 EDF6 本篇、DLC1/2、EDF5 / EDF4.1
   任务包、测试场一律生效（H 脚本与布局 / U 实机）。
 
 （核对：本机游戏目录已装的 `Mods/UI/LYT_HUIHQMAIN.SGO` 里 `ButtonGotoSelectMission` 的 `CallWindow` 参数与 `focus_start`

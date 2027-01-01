@@ -5201,15 +5201,15 @@ def ini_merge_only_adds() -> None:
 
 @test
 def ini_merge_adds_room_presync() -> None:
-    # An ini from before 阶段 R (RoomLoadout but no RoomPreSync): the install adds RoomPreSync=1 with its comment under the
-    # added-settings header, the player's RoomLoadout untouched.
+    # An ini from before 阶段 R (RoomLoadoutKey but no RoomPreSync): the install adds RoomPreSync=1 with its comment under the
+    # added-settings header, the player's own lines untouched (a retired key's too: the plugin ignores it).
     shipped = src('EDF6VehicleCrew.ini')
     user = '[VehicleCrew]\r\nEnabled=1\r\nRoomLoadout=0\r\nRoomLoadoutKey=0x71\r\n'
     text, added, _ = installer.merge_ini(user, shipped)
     assert 'RoomPreSync' in added, added
     tail = text.split(installer.ADDED_HEADER, 1)[1]
     assert '\r\nRoomPreSync=1\r\n' in tail and tail.index('联机房间预同步') < tail.index('RoomPreSync=1'), 'the comment above it'
-    assert text.startswith(user.rstrip('\r\n')) and '\nRoomLoadout=0\r\n' in text and '\nRoomLoadout=1\r\n' not in text
+    assert text.startswith(user.rstrip('\r\n')) and not {'RoomLoadout', 'AutoSortiePrep'} & set(added), added
     assert installer.merge_ini(text, shipped)[1] == [], 'merge is not idempotent'
 
 
@@ -7339,7 +7339,7 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp', 'close_combat.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp', 'close_combat.cpp']), f'a new key reader: make it give way to the map ({readers})'
     fist = srcscan.function(src('src/close_combat.cpp'), 'Key')
     assert re.match(r'\{\s*if\(MapHoldsKeys\(\)\)return false;', fist) and src('src/close_combat.cpp').count('edf::AsyncKey(') == fist.count('edf::AsyncKey(') == 1, \
         "the walkers' melee key gives way to the map"
@@ -7358,7 +7358,6 @@ def map_wired() -> None:
     assert 'Keys k;\n    if(MapHoldsKeys())return k;' in src('src/pack_switch.cpp'), "the HQ's pack switch keys give way to the map"
     assert 'if(MapHoldsKeys())return false;' in src('src/vehicler_logistics.cpp'), "the Vehicler's resupply key gives way to the map"
     assert 'if(pid!=GetCurrentProcessId() || MapHoldsKeys())return;' in src('src/barrage.cpp'), "the barrage smoke probe's key gives way to the map"
-    assert 'return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;' in src('src/room_share.cpp'), "the room share's copy / paste keys give way to the map"
     assert 'terraindig::ReadKey((edf::AsyncKey(vk)&0x8000)!=0,InFront(),MapHoldsKeys(),wasDown)' in src('src/terrain_destruct.cpp') \
         and 'return mapHolds ? KeyRead::MapHolds : KeyRead::Pressed;' in src('src/terrain_destruct_logic.h'), \
         "the terrain destruction's dev keys give way to the map"

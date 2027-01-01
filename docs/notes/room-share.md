@@ -1,19 +1,19 @@
 # 房间一键分享 / 一键加入
 
 - 代码：`src/room_share.cpp` 是游戏侧，`src/room_share_logic.h` 是纯逻辑（测试 `tests/room_share_test.cpp`）。
-- 入口只有两处，都在 `src/room_ui.cpp`：Frame 里的一行 `roomshare::RoomShareTick`，InstallRoomUi 里的 `InstallRoomShare`。所以只在 `RoomLoadout=1` 时可用。
+- 入口只有两处，都在 `src/room_ui.cpp`：Frame 里的一行 `roomshare::RoomShareTick`，InstallRoomUi 里的 `InstallRoomShare`。复制和粘贴由整备调用 `CopyInviteDirect` / `PasteInviteDirect`（`src/armory.cpp`，按钮和快捷键同一条路），结果写在整备的提示条里。
 - 用户原话见 `docs/feedback/feedback-1129-room-share.md`。
 
 ## 按键
 
-- **Ctrl+Shift+C**（房间画面）：复制邀请。
+- **Ctrl+Shift+C**（整备的房间页，同「复制邀请」按钮）：复制邀请。
   - 邀请包括房间码、Steam 链接、加入方法和所需房间协议，按 HUD 语言写。
-  - 不在联机房间（Steam 会话里没有 lobby）时只弹提示，不复制。
+  - 不在联机房间（Steam 会话里没有 lobby）时只提示，不复制。
 - **Ctrl+Shift+V**（总部 / 房间画面）：从剪贴板加入。
   - 依次识别房间码、`steam://joinlobby/2291060/...` 链接、18 位 lobby 号。
   - 房间码的协议和本机不同就拒绝，并说明房间需要的协议。
-  - 确认后交给游戏。
-- 生效条件：画面可输入、整备 / 对战菜单都没开、游戏在前台。按住不放只算一次。
+  - 认出房间就交给游戏，不再另问。
+- `+connect_lobby`（好友列表里点「加入游戏」启动游戏时 Steam 给的命令行）：本部画面第一次有输入、游戏在前台时加入，每次运行只看一次。
 
 ## 直连（EDF6Coop DirectNet）
 
@@ -43,13 +43,14 @@
 - `steam_Invitation` 单例 `*(EDF+0x20B3758)`：
   - 构造函数 0x7C5640 注册 GameLobbyJoinRequested_t（回调 333），处理函数是 0x7C5DD0（来自 0x7C56B9 的 `lea rax,[rip+0x710]`）。
   - 0x7C5DD0 只用 rdx 指向的 `{lobby, friend}`，两个 ID 的格式都必须有效。
-  - 已有邀请在处理时（`+8` 非 0），第二个会被丢掉。
+  - 已有邀请在处理时（`+8` 非 0），第二个会被丢掉。查到后 0x7C5F10 写 `+8=0`、`+9=1`、`+0x28=16`；脚本用 0x7C5D80 看到后关掉当前画面，0x7C5AA0 取走（`+0x28=0`），失败时 0x7C5B40 取消。
   - 之后由 Invitation::Search（0x709420）按这个 lobby 搜 EOS 房间并加入。
 - EDF.dll 里没有 `connect_lobby` 字符串，原版不处理 Steam 的这个启动参数。
 
 ## 加入怎么走
 
 - 插件把 `{lobby, 本机 SteamID}` 交给 0x7C5DD0，和 Steam 在游戏内交来的邀请一样。
+- 没有确认框：按下就加入，提示是「正在加入房间 X…」。上一个邀请还在查（`+8`），或查到了脚本还没取走（`+9` 且 `+0x28` 非 0）时，不再发起，提示「正在处理上一个房间邀请，请稍候」；取走或取消后可以再粘贴。
 - 之后的 EOS 搜索和加入都是原版的。`mod_room.cpp` JoinRoom 仍会检查房间协议、任务包和 EDF6Coop，旧版本或没装插件的成员照样进不来。
 - 本机 SteamID 通过 steam_api64 的 flat API（`SteamUser023`）读取，和 EDF6Coop 的 identity.cpp 相同。
 

@@ -16,18 +16,29 @@ inline std::atomic<AsyncKeyFn> asyncKeySource{nullptr};
 inline std::atomic<ForegroundFn> foregroundSource{nullptr};
 inline std::atomic<PadStateFn> padStateSource{nullptr};
 
+// A box of the plugin over the whole game (EDF6VehicleCrew's feedback box, src/feedback.cpp) holds every input: each
+// reader below sees no key down, no window in front and no pad, as when the player is in another window. The box itself
+// reads the Raw ones. Per plugin; EDF6AutoTurret asks EDF6VehicleCrew (InputHeldV1).
+inline std::atomic<bool> inputHeld{false};
+inline bool InputHeld() noexcept { return inputHeld.load(std::memory_order_acquire); }
+inline void HoldInput(bool on) noexcept { inputHeld.store(on,std::memory_order_release); }
+inline DWORD WINAPI NoPad(DWORD,void*) { return ERROR_DEVICE_NOT_CONNECTED; }
+
 // GetAsyncKeyState, from the source handed over if any.
-inline SHORT AsyncKey(int vk) noexcept {
+inline SHORT RawAsyncKey(int vk) noexcept {
     const AsyncKeyFn f=asyncKeySource.load(std::memory_order_acquire);
     return f ? f(vk) : GetAsyncKeyState(vk);
 }
 // GetForegroundWindow, from the source handed over if any.
-inline HWND ForegroundWindow() noexcept {
+inline HWND RawForegroundWindow() noexcept {
     const ForegroundFn f=foregroundSource.load(std::memory_order_acquire);
     return f ? f() : GetForegroundWindow();
 }
+inline SHORT AsyncKey(int vk) noexcept { return InputHeld() ? static_cast<SHORT>(0) : RawAsyncKey(vk); }
+inline HWND ForegroundWindow() noexcept { return InputHeld() ? nullptr : RawForegroundWindow(); }
 // The pad's XInputGetState handed over, null: the plugin's own XInput.
-inline PadStateFn PadSource() noexcept { return padStateSource.load(std::memory_order_acquire); }
+inline PadStateFn RawPadSource() noexcept { return padStateSource.load(std::memory_order_acquire); }
+inline PadStateFn PadSource() noexcept { return InputHeld() ? &NoPad : RawPadSource(); }
 // Null for any: user32's / the plugin's own XInput again.
 inline void SetInputSource(AsyncKeyFn key,ForegroundFn window,PadStateFn pad=nullptr) noexcept {
     asyncKeySource.store(key,std::memory_order_release);
