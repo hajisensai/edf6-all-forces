@@ -1,5 +1,6 @@
 #include "building_probe.h"
 #include "edf/memory.h"
+#include "edf/layout.h"
 #include <Windows.h>
 #include <atomic>
 #include <charconv>
@@ -11,7 +12,7 @@
 
 namespace autopilot {
 namespace {
-enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame, containers, inspectContainers, clearContainers };
+enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame, containers, inspectContainers, clearContainers, traverse };
 std::atomic<float> pointXyzR[4]{};
 std::atomic<Shot> pending{idle};
 std::atomic<ULONGLONG> waitUntil{};
@@ -162,7 +163,7 @@ bool BuildingShotPending() noexcept { return pending.load()!=idle; }
 void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) noexcept {
     Shot s=pending.exchange(idle);
     if(s==idle)return;
-    if(s==containers || s==inspectContainers || s==clearContainers) {
+    if(s==containers || s==inspectContainers || s==clearContainers || s==traverse) {
         if(s==containers && offlineStoryRow==-1 && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
         if(offlineStoryRow!=-228){log("BUILDTEST refused outside EDF5 M072_2");return;}
         static const Api check=Resolve(log);
@@ -176,21 +177,29 @@ void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) 
             if(!soldier || GetTickCount64()<readyAt){pending.store(s);return;}
         }
         if(s==containers && soldier && !placed) {
-            const float pos[]={155.f,175.25f,91.f};
+            const float pos[]={153.f,175.25f,91.f};
             if(!check.warp || !check.warp(soldier,pos)){log("BUILDTEST base228 cannot place observer");return;}
             placed=true;readyAt=GetTickCount64()+5000;pending.store(s);return;
         }
         readyAt=0;placed=false;
         if(!soldier || !check.ray || !check.blast){log("BUILDTEST base228 missing test API soldier=%d ray=%d blast=%d",soldier!=nullptr,check.ray!=nullptr,check.blast!=nullptr);return;}
+        static unsigned samples=0;
+        if(s==traverse) {
+            if(!edf::Readable(soldier,edf::kPosition+12))return;
+            const auto* pos=reinterpret_cast<const float*>(soldier+edf::kPosition);
+            log("BUILDTEST walk x=%.3f y=%.3f z=%.3f",pos[0],pos[1],pos[2]);
+            if(++samples<35){after=GetTickCount64()+1000;pending.store(traverse);}
+            return;
+        }
         auto* module=reinterpret_cast<Byte*>(GetModuleHandleW(L"EDF.dll"));
         if(!module)return;
         log("BUILDTEST base228 %s",s==containers?"before":s==inspectContainers?"partial":"after");
         for(unsigned record=104;record<=117;++record)Present(module,record,log);
-        for(int i=-7;i<=7;++i) {
-            const float start[]={155.f+float(i),176.2f,94.f},end[]={start[0],start[1],124.f};
+        for(float height:{175.25f,176.2f,176.7f})for(int i=-7;i<=7;++i) {
+            const float start[]={155.f+float(i),height,94.f},end[]={start[0],start[1],124.f};
             float hit[3]{};
             const bool blocked=check.ray(start,end,hit)>=0.f;
-            log("BUILDTEST base228 x=%.1f blocked=%d z=%.3f",start[0],blocked,hit[2]);
+            log("BUILDTEST base228 x=%.1f blocked=%d z=%.3f height=%.2f",start[0],blocked,hit[2],height);
         }
         if(s==containers) {
             const float at[]={155.f,176.2f,104.8f};
@@ -205,6 +214,8 @@ void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) 
             }
             after=GetTickCount64()+13000;
             pending.store(clearContainers);
+        } else {
+            samples=0;after=0;pending.store(traverse);
         }
         return;
     }
