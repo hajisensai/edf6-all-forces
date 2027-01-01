@@ -8020,6 +8020,25 @@
     "tools/terrain_check.py"
    ]
   },
+  "menu_text_fonts": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/menu_text_fonts.py"
+   ]
+  },
   "missile_dud_native": {
    "labels": [
     "plugin-air",
@@ -9535,6 +9554,19 @@
     "tests/picture_effects_sig_audit.py"
    ]
   },
+  "picture_effects_window": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/picture_effects_sig_audit.py"
+   ]
+  },
   "picture_install": {
    "labels": [
     "plugin-core",
@@ -9616,6 +9648,44 @@
    ],
    "scripts": []
   },
+  "picture_receipts": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/battle_feedback_run.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
+    "tests/picture_receipts_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "picture_record": {
    "labels": [
     "plugin-core",
@@ -9666,6 +9736,17 @@
     "tests/picture_rounds_sig_audit.py"
    ]
   },
+  "picture_rounds_window": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/picture_rounds_sig_audit.py"
+   ]
+  },
   "picture_shadow": {
    "labels": [
     "plugin-core",
@@ -9677,16 +9758,29 @@
   "picture_ui": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
   "picture_ui_logic": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
+  },
+  "picture_ui_replay": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/picture_ui_native_audit.py"
+   ]
   },
   "picture_ui_sigs": {
    "labels": [
@@ -16669,6 +16763,14 @@
     "tests/test_worldmap_pack.py",
     "tools/terrain_check.py"
    ]
+  },
+  "worldmap_render": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
   },
   "worldmap_sigs": {
    "labels": [
