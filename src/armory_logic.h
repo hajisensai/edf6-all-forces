@@ -131,12 +131,13 @@ private:
     // May a row end before s[at]? 2: at a word or list mark (a space, 、 , \x00B7); 1: between two characters of CJK text;
     // 0: no. A Latin word is never parted from the CJK one after it ("IP 地址", "Steam 编号", "IPアドレス").
     static int BreakBefore(const wchar_t* from,const wchar_t* at) noexcept {
+        if(at[-1]==L' ')return 0;      // a run of spaces is left at its first
         const wchar_t* a=at-1;
         const wchar_t* b=at;
         while(*b==L' ')++b;
         while(a>from && *a==L' ')--a;
         if(NoStart(*b) || NoEnd(*a) || (Latin(*a) && Wide(*b)))return 0;
-        if(at[-1]==L' ' || *at==L' ' || *a==L'\x3001' || *a==L',' || *a==L'\x00B7')return 2;
+        if(*at==L' ' || *a==L'\x3001' || *a==L',' || *a==L'\x00B7')return 2;
         return Wide(*a) && !(*b>=0xDC00 && *b<0xE000) ? 1 : 0;
     }
     static int Wrap(Layer* to,const wchar_t* s,float x,float y,float size,std::uint32_t argb,float maxW,float lineStep,
