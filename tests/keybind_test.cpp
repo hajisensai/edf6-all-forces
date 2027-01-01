@@ -505,6 +505,12 @@ void InputDevices() {
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if(argc!=3){std::printf("usage: keybind_test <EDF6VehicleCrew.ini> <EDF6AutoTurret.ini>\n");return 2;}
+    Check(!kb::NpcMarkBinding(0,'Q',true),"disabled mark stays disabled");
+    Check(kb::NpcMarkBinding('Q','M',false)=='M',"follow remapped spot by default");
+    Check(kb::NpcMarkBinding('Q','Q',true)==0xDC,"stock and custom mark never share Q");
+    Check(kb::NpcMarkBinding('Q',0xDC,true)==0xDD,"avoid remapped stock conflict");
+    Check(kb::NpcMarkBinding('K','Q',false)=='K',"explicit mark independent of turret lock");
+    Check(kb::NpcMarkBinding('K','K',true)==0xDC,"live remapping cannot double fire");
     Codes();
     Catalog(argv[1],argv[2]);
     Matrix();

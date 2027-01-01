@@ -12,7 +12,7 @@ bool InstallKeyConfig() noexcept;
 void KeyConfigTick() noexcept;
 // The config's keys from the store (LoadConfig, before it publishes): the plugin slots, stock Spot and stock mech jump.
 // False (the config left as the ini has it) while the store is not built or not seeded yet. `fromIni`: `c` is the ini's
-// (LoadConfig), whose NpcMarkKey says whether the Q mark is on at all.
+// (LoadConfig), whose NpcMarkKey selects disabled, follow Spot or a dedicated key.
 bool OverlayStockKeys(Config& c,bool fromIni) noexcept;
 // Whether two configs differ in a key the store holds.
 bool StockKeysDiffer(const Config& a,const Config& b) noexcept;

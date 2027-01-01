@@ -97,8 +97,16 @@ constexpr bool BindableCode(std::int32_t code) noexcept { return ValidCode(code)
 // --- The stock actions the plugins follow
 inline constexpr int kMechJumpAction=0x3E;   // vehicle -> combat, fifth row. Stock 0xD50D0 writes middle mouse to all four sets.
 inline constexpr int kRetiredJump=0x82;      // the old independent jump binding in COMMON.CFG
-inline constexpr int kSpotAction=0x1B;   // the common page's 「标记」 (OptionPlayer_KeyboardSpot): the plugin's Q mark and
-                                         // EDF6AutoTurret's lock key are this key (NpcMarkKey / LockKey 0: off)
+inline constexpr int kSpotAction=0x1B;   // OptionPlayer_KeyboardSpot, also the turret lock
+// 81 is the historical follow-Spot setting. An explicitly different key
+// also separates NPC orders from the turret and aircraft lock bindings.
+// Never write the fallback into the user's stock keyboard profile.
+constexpr int NpcMarkBinding(int configured,int spot,bool vanilla) noexcept {
+    if(!configured)return 0;
+    const int key=configured=='Q' ? spot : configured;
+    if(!vanilla || (key && key!=spot))return key;
+    return spot==0xDC ? 0xDD : 0xDC;
+}
 
 // --- The plugins' slots
 enum class Owner : unsigned char { crew, turret };
