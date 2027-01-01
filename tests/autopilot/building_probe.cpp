@@ -171,7 +171,16 @@ void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) 
         static ULONGLONG start=0;
         static const Api api=Resolve(log);
         if(!api.ray)return;
-        if(s==concourseStart){row=0;start=GetTickCount64()+4000;}
+        if(s==concourseStart){row=0;start=GetTickCount64()+12000;}
+        if(!row) {
+            const float top[]={1.5f,1.5f,86.8f},bottom[]={1.5f,-1.5f,86.8f};
+            float floor[3]{};
+            if(!api.player || !api.player() || api.ray(top,bottom,floor)<0) {
+                if(GetTickCount64()<waitUntil.load())pending.store(concourseScan);
+                else log("BUILDTEST concourse no live floor");
+                return;
+            }
+        }
         if(GetTickCount64()<start){pending.store(concourseScan);return;}
         // Half-metre edges across the central shopping arcade. A hit
         // in either direction is enough, including a one-sided wall.

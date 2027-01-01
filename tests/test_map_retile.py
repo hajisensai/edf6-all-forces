@@ -205,6 +205,25 @@ class Retile(unittest.TestCase):
         self.assertEqual(mr.compare(mr.body_stats(hkt, {'blk'}), mr.body_stats(out, {'blk'})), [])
         self.assertEqual(mr.retile(out, {'blk'}), (None, []))
 
+    def test_folded_and_concave_quads_stay_triangles(self) -> None:
+        for last in ((0, 1, 1), (.8, 0, .3), (-1, 0, -.5)):
+            a, b, c = (0, 0, 0), (1, 0, 0), (1, 0, 1)
+            tris = np.array([[a, b, c], [a, c, last]], dtype=float)
+            parts = hkcms_build.soup_tiles(tris, np.array([9, 9]), quads=True)
+            self.assertEqual(sum(len(p) for _, p, _ in parts), 2)
+            v, p, val = parts[0]
+            np.testing.assert_allclose(v[p[:, :3]], tris)
+            np.testing.assert_array_equal(p[:, 2], p[:, 3])
+            self.assertEqual(val.tolist(), [9, 9])
+
+    def test_split_quads_respect_section_limit(self) -> None:
+        verts = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 1, 1]], float)
+        quads = np.tile(np.arange(4), (127, 1))
+        values = np.arange(127, dtype=np.uint16)
+        parts = hkcms_build._collision_quads([(verts, quads, values)])
+        self.assertEqual([len(p) for _, p, _ in parts], [127, 127])
+        np.testing.assert_array_equal(np.concatenate([v for _, _, v in parts]), np.repeat(values, 2))
+
     def test_quads_keep_triangles_and_values(self) -> None:
         """soup_tiles(quads=True) joins triangles of one value that share an edge: fewer primitives, the same triangles
         (winding included), each with its value."""

@@ -68,7 +68,8 @@ import terrain_check  # noqa: E402
 from modfiles import load_json, sha256  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
-VERSION = 9           # raise when a converter's output changes: installed maps are converted again
+VERSION = 10           # raise when a converter's output changes: installed maps are converted again
+# 10: split non-planar and concave collision pairs before the map is packed
 # 9: preserve procedural leaf rendering on rigid TRB models
 # 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback/feedback-2026-10-17-edf41-maps.md)
 # 3: .trb in EDF6's form, SK trees / bushes / small objects as plant groups
