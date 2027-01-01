@@ -14,6 +14,7 @@ import tempfile
 import time
 import urllib.request
 
+import _paths  # noqa: F401 - bootstrap pylib when invoked directly by the mirror workflow
 import release_index
 import testhub
 
