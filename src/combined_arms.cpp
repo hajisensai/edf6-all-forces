@@ -511,6 +511,11 @@ void NetUpdate(const CommandNetworkContext& c, std::uint64_t) noexcept {
 bool NetReceive(std::uint32_t peer, const char* puid, const void* bytes, std::size_t size, std::uint64_t) noexcept {
     if (!OwnedPacket(bytes, size)) return false;
     if (!active) return true;
+    if (worm::IsPose(bytes,size)) {
+        if (deployed && !plugin_net::Host() && plugin_net::Ready() && peer==plugin_net::HostPeer())
+            worm::Receive(bytes,size);
+        return true;
+    }
     if (plugin_net::Host()) {
         Role r = Role::ground;
         bool rd = false;
@@ -553,6 +558,7 @@ void NetJoined(std::uint32_t peer) noexcept {
 }
 
 void NetReset() noexcept {
+    worm::OnlineReset();
     // Keep local solo state untouched; online roster refreshes on next mission tick.
     loneHost = false;
 }
@@ -831,16 +837,19 @@ void CombinedArmsTick() noexcept {
         snap.farpTransferActive = farpTransfer.active;
         snap.farpTransferProgress = farpTransfer.progress;
         // Last use of the rider and vehicle this frame: native damage can dismount or kill them.
-        if (!snap.online) {
+        {
             const int previous=worm::TransitPulse();
-            worm::Tick(human, snap.playerPos, onFoot, alive);
+            // A shut support link can relax the deployment panel but must
+            // never start an independent copy of the boss in a live room.
+            if (snap.online || InSession()) worm::OnlineTick(human,snap.playerPos,onFoot,alive);
+            else {worm::OnlineReset();worm::Tick(human,snap.playerPos,onFoot,alive);}
             const int pulse=worm::TransitPulse();
             if (pulse!=previous && pulse) {
                 wchar_t msg[96]{};
                 swprintf_s(msg,L"机械世吞  ·  %d / 5",pulse);
                 SetBanner(msg,1050);
             }
-        } else if (worm::Active()) worm::Reset();
+        }
     }
 
     if (bannerUntilMs > now) {
@@ -873,6 +882,8 @@ plugin_net::Channel CombinedArmsNetChannel() noexcept {
     c.minSize = 11;
     c.maxSize = 1024;
     c.receive = &NetReceive;
+    c.local = true;
+    c.takesState = &worm::IsPose;
     c.update = &NetUpdate;
     c.joined = &NetJoined;
     c.reset = &NetReset;

@@ -226,7 +226,8 @@ namespace crew {
 //     PROPS v9: a template's trunks and its voxel recipe, each with a count of its own, and no storeys.
 // 66: TDIG v10, shape bit 8: repeated ant openings take the maximum depth on streamed terrain. A build of 65
 //     computes a different collision surface and cannot share the room.
-constexpr std::int64_t kAllForcesRoomProtocol=66;
+// 67: AFCA host worm pose, transit and release. Older guests would see no boss.
+constexpr std::int64_t kAllForcesRoomProtocol=67;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

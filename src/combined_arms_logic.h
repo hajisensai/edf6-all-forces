@@ -433,6 +433,7 @@ constexpr std::uint32_t kNetVersion = 1;
 enum class MsgKind : std::uint8_t {
     pick = 1,          // client -> host: local player's role + ready flag
     state = 2,         // host -> all: full deployment roster + deployed flag + CSAR phase
+    worm = 4,          // host -> all: mechanical worm, complete scene-relative snapshot
     csarRequest = 3,   // client -> host: request rear airfield rescue helicopter at (x,y,z)
 };
 
