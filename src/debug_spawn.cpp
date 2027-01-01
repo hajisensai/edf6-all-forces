@@ -945,6 +945,21 @@ int PlaceRow(int row,const float* ground,wchar_t* note,std::size_t size) noexcep
     return MakeRow(row,at,heading,look,note,size);
 }
 
+#ifdef EDF6VehicleCrew_EXPORTS
+// Reproduce the range placement sequence of report 153 through the
+// normal catalog, including deferred enemy loads and support accounting.
+extern "C" __declspec(dllexport) int EDF6VehicleCrew_PlainSampleV1(unsigned step) noexcept {
+    if(step>=54 || !GetModuleHandleW(L"EDF6Autopilot.dll") || !ConfirmedOfflineSession() ||
+       !Cfg().debug || !RangePlaceOn() || !PlayerHuman())return kDebugSpawnRefused;
+    const char* const id=step<52 ? "ranger_rifle" : step==52 ? "E604_RADON" : "call_gunship_f";
+    const float squad[]={-315.f,.7f,170.5f},siren[]={-248.5f,2.f,296.4f};
+    wchar_t note[128]{};
+    for(int i=0;i<debugspawn::kEntryCount;++i)if(!std::strcmp(debugspawn::kEntries[i].id,id))
+        return PlaceRow(i,step<52?squad:siren,note,_countof(note));
+    return kDebugSpawnFailed;
+}
+#endif
+
 void DebugSpawnFrame(unsigned char* human) noexcept {
     LoadTick();   // a load queued on demand (the M map's 「摆放」 too): made once complete, whatever the tool's keys
     if(!human)return;

@@ -322,6 +322,36 @@ class TileStitchTest(unittest.TestCase):
                     np.testing.assert_array_equal(centres[si, fi], nav.sections[tag-1].centres[0])
         self.assertTrue(all(np.all(s.opposite == -1) for s in nav.sections))
 
+    def test_report_153_section_alias_never_reaches_runtime(self):
+        # The dump had 0x6e3 entries and query keys B140000C / B1400012.
+        # A 10-bit section field cannot distinguish 1733 from 709. Model
+        # those two possible owners with deliberately different face counts.
+        count = 0x6e3
+        for index, key in ((12, 0xb140000c), (18, 0xb1400012)):
+            self.assertEqual(((1733 << 22) | index) & 0xffffffff, key)
+            self.assertEqual(key >> 22, 709)
+        tiles = [self.square(i % 42, i // 42) for i in range(count)]
+        x, z = 1733 % 42, 1733 // 42
+        # Leave these narrow strips inside their tile so the fixture
+        # exercises face renumbering separately from boundary stitching.
+        a, b = x*10 + 1, z*10 + 1
+        tiles[1733] = _tile(x, z, [[(a+i*.4, b), (a+i*.4, b+8), (a+(i+1)*.4, b+8),
+                                     (a+(i+1)*.4, b)] for i in range(19)])
+        for tile in tiles:
+            tile['face_data'] = np.ones(len(tile['polys']), dtype='<i4')
+        tiles[1733]['face_data'] = np.arange(2, 21, dtype='<i4')
+        mesh = import_navmesh.assemble_tiles(tiles, import_navmesh.BakeConfig().resolved())
+        self.assertLessEqual(len(mesh.sections), nvmd.MAX_SECTIONS)
+        self.assertEqual(mesh.total_faces, count+18)
+        self.assertEqual(len(mesh.sections), import_navmesh.section_count(tiles))
+        marked = [(s, i, int(tag)) for s, section in enumerate(mesh.sections)
+                  for i, tag in enumerate(section.face_data) if tag in (14, 20)]
+        self.assertEqual(len(marked), 2)
+        for section, face, tag in marked:
+            key = (section << 22) | face
+            self.assertLess(key, 1 << 32)
+            self.assertEqual(mesh.sections[key >> 22].face_data[key & 0x3fffff], tag)
+
     def test_full_array_before_packing(self) -> None:
         # Exactly the original 3 x 3 plain's layout, with one active
         # quad per tile. Check the route across the old 985/1027 seam.

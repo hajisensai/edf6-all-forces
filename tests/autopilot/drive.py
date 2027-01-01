@@ -26,6 +26,8 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
         options (after the positional ones):
           --cmd TEXT       one more plugin command handed with the mission's (repeatable), e.g. --cmd "probe airdrop"
                            (the stock air delivery probe: tests/autopilot/airdrop_probe.cpp)
+                           or --cmd "probe plain153" (protected offline range:0, --cycle, Debug=1, RangePlace=1:
+                           place 52 Rangers, a Siren and AC-130 support via the normal range catalog)
                            or --cmd "probe cruise" (offline range row 0 with --cycle and --ini Debug=1:
                            four native cruise launches 25 s into the first mission)
                            or --cmd "probe airdrop_ranger" (offline range row 0 with --cycle and ranger_blacker.ini:

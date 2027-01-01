@@ -864,6 +864,27 @@ void BenchViewStep() noexcept {
     Log("PROBE benchview handed over accepted=%d (%s)",run(benchviewArgs) ? 1 : 0,benchviewArgs);
 }
 
+volatile LONG plainRequested=0;
+void PlainSampleStep() noexcept {
+    if(!plainRequested || cyclePhase!=kCycleStaying)return;
+    static unsigned stage=0;
+    static ULONGLONG next=0;
+    const auto now=GetTickCount64();
+    if(now-cycleSince<25000 || now<next)return;
+    if(cycleLeft || !InRangeRow(0)) {
+        InterlockedExchange(&plainRequested,0);
+        Log("PROBE plain refused: requires the first protected offline range:0 scene");
+        return;
+    }
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    using Place=int(*)(unsigned);
+    const auto place=m ? reinterpret_cast<Place>(GetProcAddress(m,"EDF6VehicleCrew_PlainSampleV1")) : nullptr;
+    const int result=place?place(stage):-1;
+    Log("PROBE plain step=%u result=%d",stage,result);
+    if(!place || ++stage==54){InterlockedExchange(&plainRequested,0);return;}
+    next=now+(stage==52 ? 5000 : stage==53 ? 16000 : 165);
+}
+
 volatile LONG cruiseRequested=0;
 void CruiseSampleStep() noexcept {
     if(!cruiseRequested || cyclePhase!=kCycleStaying || GetTickCount64()-cycleSince<25000)return;
@@ -941,6 +962,7 @@ void __fastcall WorldStep(void* app) {
     MushroomStep();
     BenchViewStep();
     CruiseSampleStep();
+    PlainSampleStep();
     CycleStep();
     if(autopilot::BuildingShotPending()) {
         auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
@@ -1251,6 +1273,7 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"plain153"))InterlockedExchange(&plainRequested,1);
         else if(named && !std::strcmp(what,"cruise"))InterlockedExchange(&cruiseRequested,1);
         else if(named && !std::strcmp(what,"airdrop_ranger"))
             Log("PROBE ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr) &&
