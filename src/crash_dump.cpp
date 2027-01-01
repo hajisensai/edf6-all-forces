@@ -39,6 +39,14 @@ Request request;
 std::atomic<DWORD> owner{0};
 HANDLE go=nullptr,done=nullptr;   // the dumping thread's start, and the dump's end (manual reset: every waiter)
 DWORD dumperId=0;
+// ExitProcess can remove the dump worker before a DLL's final D3D release
+// faults. Its event can then never arrive. Keep its real handle (like the
+// service events, for process lifetime) and wait for either outcome.
+HANDLE dumpWorker=nullptr;
+DWORD WaitForDump(HANDLE event,DWORD timeout) noexcept {
+    const HANDLE objects[]={event,dumpWorker};
+    return WaitForMultipleObjects(2,objects,FALSE,timeout);
+}
 HANDLE hangGo=nullptr,hangDone=nullptr;
 // Only ordinary dump submitters take this lock. The crash path and worker never acquire it, even if a watchdog
 // itself faults while submitting a hang dump. The submitter waits until completion, keeping these pointers alive.
@@ -244,7 +252,7 @@ BOOL CALLBACK StartService(PINIT_ONCE,void*,void**) noexcept {
     chainDone=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     const HANDLE thread=go && done && hangGo && hangDone && chainGo && chainDone ?
         CreateThread(nullptr,0,&Dumper,nullptr,0,&dumperId) : nullptr;
-    if(thread)CloseHandle(thread);
+    if(thread)dumpWorker=thread;
     else {
         for(const HANDLE event:{go,done,hangGo,hangDone,chainGo,chainDone})if(event)CloseHandle(event);
         go=done=hangGo=hangDone=chainGo=chainDone=nullptr;
@@ -263,9 +271,9 @@ BOOL WINAPI SerializedWrite(HANDLE process,DWORD pid,HANDLE file,MINIDUMP_TYPE t
     AcquireSRWLockExclusive(&hangSubmitLock);
     hangRequest={process,file,pid,type,exception,streams,callback,FALSE,0};
     const BOOL submitted=SetEvent(hangGo);
-    const DWORD wait=submitted ? WaitForSingleObject(hangDone,INFINITE) : WAIT_FAILED;
+    const DWORD wait=submitted ? WaitForDump(hangDone,INFINITE) : WAIT_FAILED;
     const BOOL result=wait==WAIT_OBJECT_0 ? hangRequest.result : FALSE;
-    const DWORD error=wait==WAIT_OBJECT_0 ? hangRequest.error : GetLastError();
+    const DWORD error=wait==WAIT_OBJECT_0 ? hangRequest.error : wait==WAIT_OBJECT_0+1 ? ERROR_NOT_READY : GetLastError();
     ReleaseSRWLockExclusive(&hangSubmitLock);
     SetLastError(error);
     return result;
@@ -277,11 +285,11 @@ void Capture(const char* kind,EXCEPTION_POINTERS* ep) noexcept {
     if(me==dumperId)return;                  // the dumping thread itself crashed
     DWORD expected=0;
     if(!owner.compare_exchange_strong(expected,me)) {
-        if(expected!=me && done)WaitForSingleObject(done,kDumpWaitMs);
+        if(expected!=me && done)WaitForDump(done,kDumpWaitMs);
         return;
     }
     request.kind=kind;request.ep=ep;request.thread=me;
-    if(go && SetEvent(go))WaitForSingleObject(done,kDumpWaitMs);
+    if(go && SetEvent(go))WaitForDump(done,kDumpWaitMs);
     else {
         Write();
         if(done)SetEvent(done);
@@ -305,11 +313,16 @@ LONG CallBehindElsewhere(LPTOP_LEVEL_EXCEPTION_FILTER next,EXCEPTION_POINTERS* e
     chainState.store(kChainPending);
     bool ran=false;
     if(SetEvent(chainGo)) {
-        if(WaitForSingleObject(chainDone,kDumpWaitMs)==WAIT_OBJECT_0)ran=true;
+        if(WaitForDump(chainDone,kDumpWaitMs)==WAIT_OBJECT_0)ran=true;
         else {
             int expected=kChainPending;
             // Not taken back: the dumping thread is calling it now, as long as that filter takes.
-            if(!chainState.compare_exchange_strong(expected,kChainCancelled))ran=WaitForSingleObject(chainDone,INFINITE)==WAIT_OBJECT_0;
+            if(!chainState.compare_exchange_strong(expected,kChainCancelled)) {
+                // A dead worker may already have entered the callback. Never
+                // invoke it a second time on the overflowing thread.
+                const DWORD completed=WaitForDump(chainDone,INFINITE);
+                ran=completed==WAIT_OBJECT_0 || completed==WAIT_OBJECT_0+1;
+            }
         }
     } else chainState.store(kChainCancelled);
     const LONG result=ran ? chainRequest.result : CallBehind(next,ep);

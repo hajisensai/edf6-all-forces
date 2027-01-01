@@ -447,6 +447,13 @@ int main(int argc,char** argv) {
         MultiByteToWideChar(CP_UTF8,0,argv[3],-1,dir,MAX_PATH);
         return Child(argv[2],dir);
     }
+    // Process teardown: the worker is gone and completion will never be posted.
+    HANDLE finished=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    crew::dumpWorker=CreateEventW(nullptr,TRUE,TRUE,nullptr);
+    if(!finished || !crew::dumpWorker || crew::WaitForDump(finished,1000)!=WAIT_OBJECT_0+1)return 13;
+    SetEvent(finished);
+    if(crew::WaitForDump(finished,1000)!=WAIT_OBJECT_0)return 14;
+    CloseHandle(finished);CloseHandle(crew::dumpWorker);crew::dumpWorker=nullptr;
     std::setvbuf(stdout,nullptr,_IONBF,0);
     wchar_t self[MAX_PATH];GetModuleFileNameW(nullptr,self,MAX_PATH);
     wchar_t dir[MAX_PATH];
