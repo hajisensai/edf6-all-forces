@@ -81,7 +81,7 @@ void Wrapping() {
     };
     Check(rows(L"直连地址只写有没有设置，IP 地址换成代号",14,4)==L"直连地址只写有没有设置，|IP 地址换成代号","IP 地址 stays whole");
     Check(rows(L"可能有玩家名、Steam 编号、房间信息",11,4)==L"可能有玩家名、|Steam 编号、房间信息","Steam 编号 stays whole");
-    Check(rows(L"部屋の設定でIPアドレスを記号に",9,4)==L"部屋の設定で|IPアドレスを記号に","nor is IPアドレス parted");
+    Check(rows(L"部屋の設定でIPを記号に",7.5f,4)==L"部屋の設定で|IPを記号に","nor is IP from what follows it without a space");
     Check(rows(L"一二三四五六七八。九十",8,4)==L"一二三四五六七|八。九十","no row starts with a full stop");
     Check(rows(L"一二三四五六「七八九」",7,4)==L"一二三四五六|「七八九」","or ends with an opening quote");
     Check(rows(L"地、二三四五六七八九十",8,4)==L"地、二三四五六七|八九十","a mark at its start does not leave a row empty");
