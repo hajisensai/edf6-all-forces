@@ -23,6 +23,7 @@
 - **逐发编号**：IFC 配置 0x2B6AC7 把 AmmoHitSizeAdjust（#8）写到 IFC+0x104（H），开火时整块 InitParam 拷进子弹 core
   （core = 子弹 +0x140，偏移 = IFC − 0x70 + 0x9A0），子弹出生 0x231EEF 读 core+0xA34 × core+0xA30 得命中半径（H）。插件每发
   弹单独一个 DemoIndirectFire，开火前把 +0x104 写成 `0x3F801000 | 槽号` 的浮点位（≈1.0005，命中半径几乎不变）。
+  2027-01-01 复核 #169。导弹构造后还在 0x268AB2 调用 0x234FA0，把 core+0xA34 乘以单精度 0.1。识别巡航和弹道导弹时按同一精度逆算，正向重算不完全一致的位型一律拒绝。普通火箭弹继续使用原值。只在读取槽号时换算，保留引擎实际使用的命中半径。
 - **导引**：RocketBullet01 vtable 0x17A38E8 第 5 槽 update 0x287E40（H），它在 0x287F50 调 core 步进 0x235D50。插件包住第 5 槽：
   认出编号的弹，在原 update 之前写 core 速度（core+0xB90，米/秒，H：autoturret re-notes）、清 core 重力（core+0xBA0），
   速度 = (航迹在下一帧的点 − 当前位置) × 60。航迹是纯函数（`src/barrage_plan.h`），所以抛物线、高抛垂直俯冲、贴地巡航

@@ -864,6 +864,20 @@ void BenchViewStep() noexcept {
     Log("PROBE benchview handed over accepted=%d (%s)",run(benchviewArgs) ? 1 : 0,benchviewArgs);
 }
 
+volatile LONG cruiseRequested=0;
+void CruiseSampleStep() noexcept {
+    if(!cruiseRequested || cyclePhase!=kCycleStaying || GetTickCount64()-cycleSince<25000)return;
+    if(!InterlockedExchange(&cruiseRequested,0))return;
+    if(cycleLeft || !InRangeRow(0)) {
+        Log("PROBE cruise refused: requires the first protected offline range:0 scene");
+        return;
+    }
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    using Launch=unsigned(*)();
+    const auto launch=m ? reinterpret_cast<Launch>(GetProcAddress(m,"EDF6VehicleCrew_CruiseSampleV1")) : nullptr;
+    Log("PROBE cruise launched=%u",launch ? launch() : 0u);
+}
+
 // On the game thread, once a world step (after the step's own mission update).
 void CycleStep() noexcept {
     const LONG phase=cyclePhase;
@@ -926,6 +940,7 @@ void __fastcall WorldStep(void* app) {
     RunningStep();
     MushroomStep();
     BenchViewStep();
+    CruiseSampleStep();
     CycleStep();
     if(autopilot::BuildingShotPending()) {
         auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
@@ -1236,6 +1251,7 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"cruise"))InterlockedExchange(&cruiseRequested,1);
         else if(named && !std::strcmp(what,"airdrop_ranger"))
             Log("PROBE ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr) &&
                 autopilot::InstallRangerTap(&RangerTapAllowed));
