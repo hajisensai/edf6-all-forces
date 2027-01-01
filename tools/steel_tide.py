@@ -400,9 +400,10 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
 
 # Use the native event scheduler for the deployment boundary. The existing
 # combined-arms plugin only teleports a player once the host commits the roster.
-SCRIPT = '''#include "app:/Mission/AsCommon.h"
+HEADER = '''#include "app:/Mission/AsCommon.h"
 
-@budget
+'''
+FLEET_SCRIPT = '''@budget
 @declarations
 ObjectGroup ships, priority, contacts, fighters, raiders;
 float fireClock = 0.0f;
@@ -535,7 +536,8 @@ void Finale()
     while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0) Run(1.0f);
     if (internal_BeginFinishing()) MissionClear();
 }
-
+'''
+DEPLOYMENT_SCRIPT = '''
 void Counterattack()
 {
     float level = 1.0f;
@@ -566,6 +568,8 @@ void Main()
     Counterattack();
 }
 '''
+
+SCRIPT = HEADER + FLEET_SCRIPT + DEPLOYMENT_SCRIPT
 
 
 def row(files):

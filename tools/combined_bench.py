@@ -52,7 +52,9 @@ def burrow_scene():
         events.append(f'CreateEnemy("{point}", "{base.asset(kind)}", 1.0f, true);')
         events.append('Wait(0.45f);')
     events.append('Wait(300.0f);')
-    source = base.SCRIPT.replace('@map', base.PLAIN).replace('@budget', '').replace('@declarations', '').replace('@reserves', '')
+    # The fleet routines reference generated battle groups even when never
+    # called. Compile only the common deployment and these six spawn events.
+    source = (base.HEADER + base.DEPLOYMENT_SCRIPT).replace('@map', base.PLAIN)
     source = source.replace('@vehicles', f'Object rescue = CreateFriend("{name}", "{rescue}", 1.0f, false).SetTeamID(TEAM_ID_NEUTRAL);')
     source = source.replace('@events', '\n    '.join(events))
     preload = (rescue, base.asset(base.ANT), base.asset(base.RED), base.asset('giantant04'))
