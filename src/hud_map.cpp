@@ -1039,9 +1039,9 @@ void MapSelectionCards(void* drawer,void* ctx,Text* text,float s,float rowH,cons
                 wchar_t label[40]{};
                 hudtext::WordTo(classes[k],label,_countof(label));
                 const auto used=std::wcslen(roster);
-                wchar_t group[128]{};
-                _snwprintf_s(group,_TRUNCATE,Tr(Tx::composeSquad),label,static_cast<int>(totals[k]));
-                _snwprintf_s(roster+used,_countof(roster)-used,_TRUNCATE,L"  %ls",group);
+                wchar_t classCountText[128]{};
+                _snwprintf_s(classCountText,_TRUNCATE,Tr(Tx::composeSquad),label,static_cast<int>(totals[k]));
+                _snwprintf_s(roster+used,_countof(roster)-used,_TRUNCATE,L"  %ls",classCountText);
             }
             if(roster[0])MapTipSet(c,q.x0,q.y0,q.x1,q.y1,L"%ls%ls",Tr(Tx::seats),roster);
         }
