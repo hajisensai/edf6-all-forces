@@ -578,6 +578,17 @@ void Projection() {
     first.point[0]=project(first.fraction);second=first;second.point[0]+=.004f;
     const float zero[3]{};
     CHECK(!q::CompareRay(ray,first,second,zero,true,{}).accepted);
+    // Small fraction near the start, identical f32 world position.
+    ray.start[0]=-45600.f;ray.finish[0]=45540.f;
+    first.fraction=.005f;first.point[0]=project(first.fraction);second=first;
+    second.fraction=std::nextafter(std::nextafter(first.fraction,1.f),1.f);
+    CHECK(q::CompareRay(ray,first,second,zero,true,{}).accepted);
+    invalid=second;invalid.fraction=std::nextafter(second.fraction,1.f);
+    CHECK(!q::CompareRay(ray,first,invalid,zero,true,{}).accepted);
+    invalid=second;invalid.point[0]=std::nextafter(second.point[0],0.f);
+    CHECK(!q::CompareRay(ray,first,invalid,zero,true,{}).accepted);
+    blocker.fraction=first.fraction;
+    CHECK(!q::CompareRay(ray,first,second,zero,true,blocker).accepted);
     std::printf("projection: 515072m adjacent f32 fractions differ by %.4fmm (bound %.4fmm); earlier faces refused\n",
                 verdict.error*1000.,verdict.limit*1000.);
 }

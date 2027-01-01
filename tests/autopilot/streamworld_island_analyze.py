@@ -453,10 +453,12 @@ def _projection(data):
             or any(data[k]!=1 for k in ('normal','axes','clear','accepted'))):
         raise ValueError('surface identity changed')
     t,u=real(data['t']),real(data['u'])
-    if not 0<=min(t,u)<=max(t,u)<=1 or abs(word(t)-word(u))>1:
+    if not 0<=min(t,u)<=max(t,u)<=1 or abs(word(t)-word(u))>2:
         raise ValueError('fraction not adjacent')
     a,b,base,p,q,normal=(vector(k) for k in ('s','e','b','p','q','n'))
     d=tuple(f32(v-w) for w,v in zip(a,b))
+    if abs(word(t)-word(u))==2 and (p!=q or abs(t-u)*math.hypot(*d)>=.002):
+        raise ValueError('non-adjacent fractions at distinct physical impacts')
     matrix=[real(data['c'+str(i)]) for i in range(9)]
     if not .98<=sum(v*v for v in normal)<=1.02 or not sum(x*y for x,y in zip(d,normal)):
         raise ValueError('invalid normal or direction')
