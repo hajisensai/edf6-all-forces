@@ -13,6 +13,7 @@ const Config& Cfg() noexcept{return config;}
 ULONGLONG GameFrame() noexcept{return tick;}
 ULONGLONG GameMs() noexcept{return tick*16+3600000;}
 void Log(const char*,...) noexcept{}
+void BarrageMissileTerminal(const unsigned char*,std::size_t,bool) noexcept{}
 bool TvSteer(unsigned char*) noexcept{return false;}
 void TvAfter(unsigned char*) noexcept{}
 void ResetTv() noexcept{}
