@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <initializer_list>
 namespace crew {
+namespace worm { bool Carries(const void*) noexcept { return false; } } // no worm in the seat fixture
 VehicleLookInput::VehicleLookInput(unsigned char*) noexcept {}
 VehicleLookInput::~VehicleLookInput() noexcept {}
 DriveGearInput::DriveGearInput(unsigned char*) noexcept {}
