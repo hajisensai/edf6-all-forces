@@ -162,6 +162,9 @@ node node_modules/wrangler/bin/wrangler.js d1 execute edf6-testhub --remote --fi
 node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 ```
 
+`deploy` 前会自动跑 `check-schema.mjs`（`wrangler.toml` 的 `[build]`）：线上库缺 `schema.sql` 里的表、列、索引或触发器时拒绝部署，并列出缺什么。
+按编号执行对应的 `migrations/` 后再部署；读不到线上库也拒绝。先迁移、后部署，迁移前先 `wrangler d1 export` 备份。
+
 一律带 `--config wrangler.toml`（裸 `wrangler deploy` 在没有配置的目录会以目录名新建一个公开 Worker）。
 本地：`.dev.vars` 写 `ACCOUNTS=` 与 `SESSION_SECRET=`，`wrangler d1 execute edf6-testhub --local --file schema.sql`，再 `wrangler dev`。
 `schema.sql` 全是 `IF NOT EXISTS`，加了新表后对线上库再执行一次即可，不动已有数据。

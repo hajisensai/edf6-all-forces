@@ -95,7 +95,7 @@ async function setHandling(id, status, select) {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ report_id: id, status }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-    await load();
+    await refresh();
   } catch (err) {
     alert('没改成：' + err.message);
     select.disabled = false;
@@ -108,16 +108,27 @@ $('reportTable').addEventListener('change', (e) => {
 });
 
 async function load() {
-  const res = await fetch('/api/state', { cache: 'no-store' });
-  if (res.status === 401) { location.href = '/login.html'; return; }
-  state = await res.json();
-  await People.ready;
+  state = await api('/api/state');   // ui.js: an answer that is not 200 throws, so its error never passes for a state
   People.showMe($('me'), state.me);
   $('devNav').classList.toggle('hide', state.me.role !== 'dev');
   renderBuilds(state.builds);
   renderCases(state.cases, state.reports);
   $('reportTable').innerHTML = reportTable(state.reports, state.me.role === 'dev');
   $('reports').innerHTML = state.reports.length ? state.reports.map(reportHtml).join('') : '还没有反馈。';
+}
+
+// load() for the page itself: a failure is told in every part that stays empty, with a button to try again. What was
+// shown before a failed refresh stays; only the notice says it is not the latest.
+async function refresh() {
+  try { await load(); } catch (e) {
+    const why = `读取失败：${e.status >= 500 ? '测试站出错了，不是你的账号问题' : e.message}${e.status ? `（HTTP ${e.status}）` : ''}`;
+    if (state) { toast(why, { label: '重试', fn: refresh }, 'bad'); return; }
+    $('me').textContent = '';   // not known: neither signed in nor a guest
+    for (const id of ['build', 'cases', 'reports']) {
+      $(id).replaceChildren(h('p', { class: 'loadError', role: 'alert' }, why + ' '),
+        h('button', { type: 'button', class: 'btn small', onclick: refresh }, '重试'));
+    }
+  }
 }
 
 // fetch() has no upload progress; XMLHttpRequest does (videos can be tens of MB).
@@ -149,7 +160,7 @@ $('form').addEventListener('submit', async (e) => {
     const r = await send(form);
     $('sendState').textContent = `已提交 #${r.id}，谢谢！`;
     form.reset();
-    await load();
+    await refresh();   // sent is sent: a failed refresh is not a failed submit
   } catch (err) {
     $('sendState').textContent = '提交失败：' + err.message;
   } finally {
@@ -158,4 +169,4 @@ $('form').addEventListener('submit', async (e) => {
   }
 });
 
-load().catch((e) => { $('cases').textContent = '加载失败：' + e.message; });
+refresh();
