@@ -17,7 +17,7 @@ from pathlib import Path
 import struct
 import zipfile
 
-import numpy as np
+from functools import lru_cache
 
 INDEX_NAME = '.edf6-index.json'
 WINDOW = 64                 # bytes the boundary hash looks at
@@ -25,11 +25,19 @@ MASK = (1 << 20) - 1        # ~1 MiB average chunk
 MIN_CHUNK = 256 << 10
 MAX_CHUNK = 4 << 20
 _BLOCK = 64 << 20
-_TABLE = np.random.default_rng(0x6564_6636).integers(0, 1 << 32, 256, dtype=np.uint32)
+
+
+@lru_cache(maxsize=1)
+def _table():
+    # The standalone mirror only reads an existing index. Only chunking needs NumPy.
+    import numpy as np
+    return np.random.default_rng(0x6564_6636).integers(0, 1 << 32, 256, dtype=np.uint32)
 
 
 def _candidates(src, size: int):
     """Offsets (exclusive ends) after which the window sum of the last WINDOW bytes has its low bits clear."""
+    import numpy as np
+    table = _table()
     tail = np.zeros(0, dtype=np.uint8)
     at = 0
     while at < size:
@@ -37,7 +45,7 @@ def _candidates(src, size: int):
         if not len(data):
             raise ValueError('truncated chunk source')
         buf = np.concatenate((tail, data))
-        sums = np.cumsum(_TABLE[buf], dtype=np.uint32)
+        sums = np.cumsum(table[buf], dtype=np.uint32)
         window = sums.copy()
         window[WINDOW:] -= sums[:-WINDOW]
         hits = np.nonzero((window[WINDOW - 1:] & MASK) == 0)[0] + WINDOW  # index into buf of the byte after the window
