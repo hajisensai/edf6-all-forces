@@ -85,9 +85,8 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
           --audible        the run plays its sound (default: silent, checked at the end); ask the user first
           --normal-priority  the game at normal priority, no higher (default: below normal)
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
-                           mission: SECONDS there (its pictures with --shots), quit the same way; the HQ menu as stock
-                           (--ini AutoSortiePrep=0 added: the plugin would open 出击准备 over it), unless
-                           --ini AutoSortiePrep=... is given (=1: to see 出击准备 open by itself)
+                           mission: SECONDS there (its pictures with --shots), quit the same way; the HQ as the player
+                           has it, 整备 over the whole screen
           --cycle N        leave the mission and enter the same one again N times in this one launch (the plugin's
                            `cycle` command: the pause menu's withdraw on the game thread, the result screen skipped,
                            nothing saved; docs/re/mission-cycle-re.md), then quit as soon as the plugin logs
@@ -529,43 +528,56 @@ def _sha(path: str) -> str | None:
         return None
 
 
+CREW_INI = 'plugins/edf6vehiclecrew.ini'
+
+
+def _is_crew_ini(dest: str) -> bool:
+    return dest.replace('\\', '/').lower() == CREW_INI
+
+
 def plugin_written(dest: str, payload: bytes) -> str | None:
-    """Digest of the one automatic edit to a temporary crew ini (npcai.cpp WriteHintShown).
+    """Digest of the one automatic edit to a temporary crew ini (npcai.cpp WriteHintShown)."""
+    if not _is_crew_ini(dest):
+        return None
+    written = rewrite_key(payload, b'CommandHintShown', b'1')
+    return None if written is None else hashlib.sha256(written).hexdigest()
+
+
+def _trim(data: bytes) -> bytes:
+    return data.lstrip(b' \t').rstrip(b' \t\r\n')
+
+
+def rewrite_key(payload: bytes, name: bytes, value: bytes) -> bytes | None:
+    """`name` set in [VehicleCrew] the way the plugin writes its ini (an empty `value` removes it; None: it would not).
 
     Mirror src/ini_text.h Rewrite on raw bytes. Editing from parsed settings instead could
     discard comments, normalize newlines or silently accept someone else's changes.
     """
-    if dest.replace('\\', '/').lower() != 'plugins/edf6vehiclecrew.ini':
-        return None
     if len(payload) >= 2 and payload[0] in (0xfe, 0xff):
         return None  # The plugin refuses UTF-16.
     bom = b'\xef\xbb\xbf' if payload.startswith(b'\xef\xbb\xbf') else b''
     nl = b'\r\n' if b'\r\n' in payload or b'\n' not in payload else b'\n'
-    written = b'CommandHintShown=1'
-
-    def trim(data: bytes) -> bytes:
-        return data.lstrip(b' \t').rstrip(b' \t\r\n')
-
+    written = name + b'=' + value
     lines = []
     insert = None
     crew = found = False
     for raw in io.BytesIO(payload[len(bom):]):  # LF is the only separator, even in binary comments.
-        line = trim(raw)
+        line = _trim(raw)
         if line.startswith(b'['):
             header, close, _ = line[1:].partition(b']')
-            if close and trim(header):
-                crew = trim(header).lower() == b'vehiclecrew'
+            if close and _trim(header):
+                crew = _trim(header).lower() == b'vehiclecrew'
         elif crew and not line.startswith((b'#', b';')):
             key, eq, _ = line.partition(b'=')
-            if eq and trim(key).lower() == b'commandhintshown':
-                if found:
+            if eq and _trim(key).lower() == name.lower():
+                if found or not value:
                     continue
                 raw = written + (nl if raw.endswith(b'\n') else b'')
                 found = True
         lines.append(raw)
         if crew and line:
             insert = len(lines)
-    if not found:
+    if value and not found:
         if insert is None:
             if lines and not lines[-1].endswith(b'\n'):
                 lines[-1] += nl
@@ -574,7 +586,63 @@ def plugin_written(dest: str, payload: bytes) -> str | None:
         elif not lines[insert-1].endswith(b'\n'):
             lines[insert-1] += nl
         lines.insert(insert, written + nl)
-    return hashlib.sha256(bom + b''.join(lines)).hexdigest()
+    return bom + b''.join(lines)
+
+
+def _crew_keys(raw: bytes) -> tuple[dict[bytes, tuple[bytes, bytes]], str] | None:
+    """The [VehicleCrew] settings of an ini, {lower name: (name, value)} (the first of duplicates, as Windows reads
+    them), and the digest of everything else in it, line ends apart. None for UTF-16."""
+    if len(raw) >= 2 and raw[0] in (0xfe, 0xff):
+        return None
+    keys: dict[bytes, tuple[bytes, bytes]] = {}
+    rest = []
+    crew = False
+    for line in map(_trim, io.BytesIO(raw.removeprefix(b'\xef\xbb\xbf'))):
+        if line.startswith(b'['):
+            header, close, _ = line[1:].partition(b']')
+            if close and _trim(header):
+                crew = _trim(header).lower() == b'vehiclecrew'
+        elif crew and not line.startswith((b'#', b';')):
+            name, eq, value = line.partition(b'=')
+            if eq:
+                keys.setdefault(_trim(name).lower(), (_trim(name), _trim(value)))
+                continue
+        rest.append(line)
+    return keys, hashlib.sha256(b'\n'.join(rest)).hexdigest()
+
+
+def _test_settings(dest: str, original: bytes | None, payload: bytes, entry: dict) -> dict:
+    """What tells this run's settings from the player's in a crew ini both wrote (merged_ini): the settings the run
+    changed and the values it gave them, over all the payloads it placed, and what the file holds besides settings."""
+    was = _crew_keys(original) if original is not None and _is_crew_ini(dest) else None
+    now = _crew_keys(payload)
+    if was is None or now is None:
+        return {}
+    placed = {k: list(v) for k, v in entry.get('test_settings', {}).items()}
+    for key in was[0].keys() | now[0].keys():
+        value = now[0].get(key, (b'', b''))[1]
+        if value != was[0].get(key, (b'', b''))[1]:
+            values = placed.setdefault(key.decode('latin-1'), [])
+            if value.decode('latin-1') not in values:
+                values.append(value.decode('latin-1'))
+    return {'test_settings': placed, 'ini_rest': sorted({now[1], *entry.get('ini_rest', [])})}
+
+
+def merged_ini(original: bytes, now: bytes, entry: dict) -> bytes | None:
+    """The player's ini after a run during which the game saved settings into the run's temporary one (整备's presets,
+    the weapon favourites, ...: any save there): the original with those settings, without the run's own. Before, such a
+    file was "changed by someone else" and stayed: the test's settings became the player's (2026-12-30, AutoSortiePrep=0
+    and the stock HQ menu back). None: more than settings changed, or it is not known what the run set."""
+    was, is_ = _crew_keys(original), _crew_keys(now)
+    if was is None or is_ is None or is_[1] not in entry.get('ini_rest', []):
+        return None
+    ours = entry['test_settings']
+    self_written = {s.partition('=')[0].lower().encode() for s in SELF_WRITTEN}
+    for key in [*was[0], *(k for k in is_[0] if k not in was[0])]:
+        name, value = is_[0].get(key, (key, b''))
+        if key not in self_written and value.decode('latin-1') not in ours.get(key.decode('latin-1'), []) and value != was[0].get(key, (b'', b''))[1]:
+            original = rewrite_key(original, name, value)
+    return original
 
 
 def _placement_hashes(dest: str, payload: bytes) -> dict[str, str]:
@@ -618,8 +686,9 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
     staged = os.path.join(os.path.dirname(path), temp)
     hashes = _placement_hashes(dest, payload)
     kept, stamp = _backup(game, path, original) if original is not None else (None, None)
+    settings = _test_settings(dest, modfiles.read(os.path.join(folder, kept)) if kept else None, payload, {})
     entries.append({'dest': dest, 'kept': kept, 'original_sha256': original, 'mtime_ns': stamp,
-                    'made_dirs': made, 'temp': temp, **hashes})
+                    'made_dirs': made, 'temp': temp, **hashes, **settings})
     created = False
     try:
         _write_manifest(game, entries)
@@ -678,6 +747,8 @@ def replace_placed(game: str, dest: str, payload: bytes) -> None:
         previous_plugin = pending.get('plugin_sha256')
     pending.pop('plugin_sha256', None)
     pending.update(_placement_hashes(dest, payload))
+    if entry.get('kept'):
+        pending.update(_test_settings(dest, modfiles.read(os.path.join(placed_dir(game), entry['kept'])), payload, entry))
     pending['previous_sha256'] = previous
     if previous_plugin:
         pending['previous_plugin_sha256'] = previous_plugin
@@ -714,10 +785,20 @@ def place_loadout(game: str, source: str) -> None:
     print('loadout', source, '->', os.path.join(plugins(game), LOADOUT))
 
 
+def _merge(path: str, kept: str | None, entry: dict) -> tuple[bytes, bytes] | None:
+    """(the kept original, merged_ini over it) for a file that is neither ours nor the original; None: not mergeable."""
+    original, now = modfiles.read(kept) if kept else None, modfiles.read(path)
+    if original is None or now is None or hashlib.sha256(original).hexdigest() != entry['original_sha256']:
+        return None
+    merged = merged_ini(original, now, entry)
+    return None if merged is None else (original, merged)
+
+
 def restore_placed(game: str) -> bool:
     """Everything a run placed put back, from the manifest on disk (place_file), last placed first, then the autopilot
     uninstalled (when its session is there): a file still holding the payload gets its original back byte for byte
-    (mtime too) or is removed when there was none; one already holding the original needs nothing; one changed by
+    (mtime too) or is removed when there was none; one already holding the original needs nothing; the plugin's ini the
+    game saved settings into meanwhile gets its original with those settings (merged_ini); one otherwise changed by
     someone else is left as it is, with its original and its manifest entry kept (said so). The game must be closed.
     True when nothing is left. Digest checks cannot cover a write between the final check and replacement (R4)
     or distinguish a later byte-identical install (R5). Losing the manifest of additions only leaves no backups
@@ -762,6 +843,18 @@ def restore_placed(game: str) -> bool:
                 print('restored', path, 'byte for byte')
             if now != e['payload_sha256'] and now in (e.get('plugin_sha256'), e.get('previous_plugin_sha256')):
                 print('recognized the plugin write to CommandHintShown')
+        elif now is not None and now == e.get('merged_sha256'):
+            pass   # a restore cut off after it wrote the merged ini
+        elif now != e['original_sha256'] and (merged := _merge(path, kept, e)) is not None:
+            e['merged_sha256'] = hashlib.sha256(merged[1]).hexdigest()
+            _write_manifest(game, entries)   # before the write: a replay knows the file as done
+            try:
+                modfiles.atomic_write(path, merged[1], expect=now,
+                                      **({'mtime_ns': e['mtime_ns']} if merged[1] == merged[0] and e.get('mtime_ns') else {}))
+            except modfiles.ChangedMeanwhile:
+                print('changed by someone else during restore: left as it is:', path, 'original kept at', kept)
+                continue
+            print('restored', path, 'with the settings the game saved during the run, without the test\'s')
         elif now != e['original_sha256']:
             print('changed by someone else during the run: left as it is:', path,
                   f'(its original kept at {kept})' if kept else '')
@@ -788,7 +881,7 @@ def restore_placed(game: str) -> bool:
             kept = os.path.join(placed_dir(game), e['kept'])
             if os.path.exists(kept):
                 path = os.path.join(game, 'Mods', e['dest'])
-                if _sha(kept) != e['original_sha256'] or _sha(path) != e['original_sha256']:
+                if _sha(kept) != e['original_sha256'] or _sha(path) not in (e['original_sha256'], e.get('merged_sha256', e['original_sha256'])):
                     print('backup or destination differs from the original:', path, 'backup kept at', kept)
                     left.append(e)
                     continue
@@ -1694,8 +1787,6 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     options['extra'] = tuple(extra)
     options['keys'] = tuple(keys)
     options['place'] = tuple(place)
-    if options['hq'] and not any(s.partition('=')[0].strip().lower() == 'autosortieprep' for s in ini):
-        ini.append('AutoSortiePrep=0')   # the HQ menu itself, not the 出击准备 the plugin opens over it
     options['ini'] = tuple(ini)
     if cycle_retry and (cycle_reboot or not cycle_count):
         raise SystemExit('--cycle-retry requires --cycle N without --cycle-reboot')
