@@ -221,14 +221,15 @@ bool Foreground() noexcept {
 }
 // The key / pad combination of 整备's system menu held now.
 bool ToggleHeld() noexcept {
-    if(!Foreground() || MapHoldsKeys())return false;   // the map never opens over the room / HQ: the rule every key reader keeps
+    const bool ours=Foreground() && !MapHoldsKeys();   // the map never opens over the room / HQ: the rule every key reader keeps
+    if(!ours)return false;
     std::uint16_t pad=0;
     if(padOk)__try {
         pad=PadBits([](int slot,std::uint32_t offset) -> const unsigned char* {
             return *reinterpret_cast<const unsigned char* const*>(image+kPadTable+slot*kPadSlotSize+offset);
         });
     } __except(EXCEPTION_EXECUTE_HANDLER){ pad=0; }
-    return ToggleDown(KeyDown(ArmoryHotkey()),pad,static_cast<std::uint16_t>(Cfg().roomLoadoutButton));
+    return ToggleDown(ours,KeyDown(ArmoryHotkey()),pad,static_cast<std::uint16_t>(Cfg().roomLoadoutButton));
 }
 
 // --- Reading the ini (room_menu.h IniRead) ---
