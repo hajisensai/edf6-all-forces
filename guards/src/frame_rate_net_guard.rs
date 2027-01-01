@@ -36,6 +36,7 @@ const PER_FRAME_FILES: &[&str] = &[
 ];
 
 const PLUGIN_SENDERS: &[&str] = &[
+    "mech_worm.cpp", // CombinedArms logic tick: ride transitions reliable, poses paced at 50 ms.
     "airdrop.cpp",            // AirdropTick from the player's pre-update (map.cpp, a logic frame): one AFAD a drop, when the
                               // host's helicopter lets its container go
     "ammo_ballistics.cpp",    // IFFZ: on a press or after kRefreshMs from AmmoBallisticsTick

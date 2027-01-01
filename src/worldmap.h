@@ -94,6 +94,7 @@ bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t 
 // (src/ui_skin_logic.h ThemeOf; the base look when the row or the code is not readable). Any thread, read only.
 uiskin::Theme MissionTheme(int row) noexcept;
 // The current mission row (GameStatus +0x48; -1 not readable). UI thread.
+const wchar_t* CurrentKey() noexcept;
 int CurrentMission() noexcept;
 bool InUnitLab() noexcept;
 // UI thread: the stock HQ's own switch to `row` (0x840A30 its HUiBG layer, 0x8406E0 its BGM faded in), as the HQ menu

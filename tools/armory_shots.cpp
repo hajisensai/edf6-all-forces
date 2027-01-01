@@ -4,6 +4,8 @@
 // 环境变量 EDF6_SHOT_FONTS：放着游戏字体（Root.cpk 的 UI/*.TTF 解出来）的目录，不设就用系统替代字体。
 // 例：armory_shots "D:/.../Mods-AllForces/Plugins" tmp/ui-1222/after 1920 1080
 #include "../src/armory_draw.h"
+#include "../src/worldmap_strategy_logic.h"
+#include "../src/worldmap_tiles.h"
 #include "../src/config.h"
 #include "../src/feedback_box.h"
 #include "../src/ui_chrome.h"
@@ -96,6 +98,10 @@ int wmain(int argc,wchar_t** argv) {
     crew::uigpu::Renderer r;r.SetFit(true);crew::uitext::Labels labels;
     const crew::uigpu::Viewport vp{0,0,static_cast<float>(w),static_cast<float>(h)};
     unsigned frame=0;
+    wchar_t palette[8]{};
+    GetEnvironmentVariableW(L"EDF6_SHOT_SET",palette,8);
+    const int set=crew::uiskin::SetOf(_wtoi(palette));
+    crew::uiskin::Current()=page.view.theme={set,set};
     for(const Scene& s:Scenes()) {
         bool want=argc<=5;
         for(int i=5;i<argc;++i)want=want || ck::Utf8(argv[i])==s.name;
@@ -116,6 +122,50 @@ int wmain(int argc,wchar_t** argv) {
         t.Save(out+L"/"+std::wstring(s.name,s.name+std::strlen(s.name))+L".bmp");
         std::printf("%s quads %d (dropped %d) texts %d (dropped %d)\n",s.name,base.quads.n,base.quads.dropped,base.nt,base.droppedTexts);
         if(base.quads.dropped || base.droppedTexts || page.view.layer[1].droppedTexts)return 1;
+    }
+    for(int rescue=0;rescue<2;++rescue){
+        const char* name=rescue?"worldmap-sos":"worldmap-strategy";
+        bool want=false;
+        for(int i=5;i<argc;++i)want=want || ck::Utf8(argv[i])==name;
+        if(!want)continue;
+        using namespace crew::campaign;
+        crew::strategy::Panel d;
+        auto& state=d.snap.state;
+        SettleMission(state,{M01,true});Upgrade(state,Intel);Upgrade(state,Med);
+        Deploy(state,0);Deploy(state,1);Deploy(state,5);Buff(state,Intel);Buff(state,Med);
+        if(rescue){
+            MissionReport report{M02,false};
+            report.losses[0]={true,false,0,0};SettleMission(state,report);
+        }
+        d.mission=state.selected=Byte(rescue?Rescue:M02);d.focus.id=d.mission;
+        const worldmap::Screen screen{1920,1080,float(w)};
+        const auto v=worldmap::FramePlace(worldmap::Project(35.53f,139.46f),screen,1.6f,{932,514});
+        crew::strategy::Locate(d,v,screen);
+        crew::strategy::Build(d,page.view,12);
+        if(page.view.layer[0].quads.dropped || page.view.layer[0].droppedTexts)Die("strategy overflow");
+        ID3D11RenderTargetView* const rt=t.rtv.Get();
+        t.context->OMSetRenderTargets(1,&rt,nullptr);
+        if(r.Begin(t.context.Get(),vp)!=crew::uigpu::Renderer::Begun::ok)Die(r.Why());
+        CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        worldmap::TileStore tiles;
+        if(!tiles.Open((std::wstring(argv[1])+L"/EDF6VehicleCrew.worldmap.bin").c_str(),worldmap::kTile,worldmap::kTileLevels,worldmap::kTilesFormat))Die(tiles.Why());
+        const int level=worldmap::LevelFor(v,screen);
+        int xy[128];
+        const int n=worldmap::CentreFirst(v,screen,worldmap::Visible(v,screen,level),xy,64);
+        ComPtr<ID3D11ShaderResourceView> textures[64];
+        for(int i=0;i<n;++i){
+            int x=xy[2*i],y=xy[2*i+1];
+            std::vector<std::uint8_t> raw;
+            worldmap::TilePixels pixels;
+            if(!tiles.Read(worldmap::TileIndex(level,x,y),raw) || !worldmap::DecodeJpeg(raw.data(),raw.size(),pixels))Die("tile");
+            auto box=worldmap::TileRect(level,x,y);
+            auto a=worldmap::ToScreenUnwrapped(v,screen,box.u0,box.v0),z=worldmap::ToScreenUnwrapped(v,screen,box.u1,box.v1);
+            textures[i].Attach(crew::uigpu::MakeImage(r.Device(),pixels.bgra.data(),pixels.w,pixels.h,r.Srgb()));
+            r.Image(textures[i].Get(),a.x,a.y,z.x,z.y,0,0,1,1);
+        }
+        ar::Paint(r,labels,page.view,hudtext::InUse(),++frame);r.End();
+        t.Save(out+L"/"+(rescue?L"worldmap-sos.bmp":L"worldmap-strategy.bmp"));
+        CoUninitialize();
     }
     // 游戏内反馈的框（src/feedback_box.h）：刚打开、写了一半、没发出去、发出去了。
     const char* const boxes[]={"feedback-new","feedback-typed","feedback-failed","feedback-sent"};

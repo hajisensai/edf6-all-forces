@@ -90,6 +90,7 @@ using CoRoutineFn=void*(__fastcall*)(void*,const std::wstring*);
 CoRoutineFn realCoRoutine=nullptr;
 volatile LONG missionRow=-1,missionDifficulty=1;
 volatile LONG offlineMeasurement=0;
+volatile LONG campaignProbe=0;
 volatile LONG stayInHq=0;   // "mission ... hq": the pack's mode and row made current, then the HQ menu itself (its pictures)
 volatile LONG rangeContent=-1;   // "mission range": the test range's content id read from the ini (-1: not asked)
 
@@ -981,6 +982,22 @@ void RunningStep() noexcept {
 void __fastcall WorldStep(void* app) {
     realWorldStep(app);
     RunningStep();
+    if(campaignProbe==4){
+        static ULONGLONG since=0;
+        auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
+        auto* mgr=MissionMgr();
+        if(gs && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr)){
+            const int mode=*reinterpret_cast<int*>(gs+kCurrentMode);
+            if(mode>=0 && ModeContent(gs,mode)==68 && ModeField(gs,mode,kItemOnline)==0){
+                if(!since)since=GetTickCount64();
+                if(GetTickCount64()-since>=5000){
+                    InterlockedExchange(&campaignProbe,3);
+                    Log("CAMPAIGN leaving offline range via MissionMgr::End(ABORT)");
+                    reinterpret_cast<MissionEndFn>(image+kMissionEnd)(mgr,kMissionAbort);
+                }
+            }
+        }
+    }
     MushroomStep();
     BenchViewStep();
     CruiseSampleStep();
@@ -1388,6 +1405,9 @@ void RunCommand(const char* text) noexcept {
             if(benchviewRequest)Log("PROBE benchview refused: the last one is still waiting");
             else if(QueueProbeArgs(text,"benchview",benchviewArgs,sizeof(benchviewArgs)))InterlockedExchange(&benchviewRequest,1);
         }
+        else if(named && !std::strcmp(what,"campaign") && stayInHq && HookWorldStep("CAMPAIGN"))
+            InterlockedExchange(&campaignProbe,1);
+        else if(named && !std::strcmp(what,"campaignreload") && stayInHq)InterlockedExchange(&campaignProbe,2);
         else if(named && !std::strcmp(what,"feedback")) {
             char args[480]{};
             if(QueueProbeArgs(text,"feedback",args,sizeof(args)) && feedbackCommands.size()<32)feedbackCommands.emplace_back(args);
@@ -1533,6 +1553,34 @@ DWORD WINAPI Loop(void*) {
 extern "C" __declspec(dllexport) bool __cdecl EDF6Autopilot_OfflineRunV1() noexcept {
     return InterlockedCompareExchange(&offlineMeasurement,0,0)==1 &&
            InterlockedCompareExchange(&missionRow,0,0)>=0 && !InterlockedCompareExchange(&stayInHq,0,0);
+}
+
+// Offline HQ only. One press and release at design coordinates, always through the real focus and hit testing.
+extern "C" __declspec(dllexport) int __cdecl EDF6Autopilot_CampaignV1(bool map,float* x,float* y) noexcept {
+    if(!x || !y){
+        InterlockedCompareExchange(&campaignProbe,4,1);
+        return 0;
+    }
+    if(campaignProbe==2){InterlockedExchange(&campaignProbe,3);return -1;}
+    if(campaignProbe!=1)return 0;
+    constexpr int base[][2]={{230,40},{425,40},{525,40},{200,248},{1550,912},{200,338},{200,412},{200,480},{200,560},
+        {410,114},{200,260},{200,338},{1520,480},{1520,914},{200,414},{200,492},{200,562},{200,632},{1700,40}};
+    constexpr int pins[][2]={{220,868},{220,330},{220,522},{220,688},{1490,455},{1710,455},{1490,520},
+        {1450,720},{1450,780},{1740,923},{1720,42}};
+    static unsigned step=0;
+    static bool pressed=false;
+    static ULONGLONG next=0;
+    const auto now=GetTickCount64();
+    if(!next){next=now+1800;return 1;}
+    if(now<next)return 2;
+    const auto count=sizeof(base)/sizeof(base[0]);
+    if(step>=count+sizeof(pins)/sizeof(pins[0]))return 2;
+    if(map!=(step>=count))return 2;
+    const auto& point=map?pins[step-count]:base[step];
+    *x=float(point[0]);*y=float(point[1]);
+    pressed=!pressed;
+    if(!pressed){Log("CAMPAIGN input %u %d,%d",step,point[0],point[1]);++step;next=now+(step==29?3500:480);}
+    return pressed?3:4;
 }
 
 extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {

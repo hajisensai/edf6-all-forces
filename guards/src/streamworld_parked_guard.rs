@@ -29,11 +29,17 @@ pub fn run(repo: &Repo) -> Res {
                 "heli.cpp: GroundHit must filter parked bodies with StreamWorldParkedBody");
 
     let crew = repo.src("src/crew.cpp")?;
-    let sample = Src::from_code(crew.body_re(re!(r"\bSample\s+SampleUnderground\s*\(")).into());
-    let ready = re!(r"\bStreamWorldRouteReady\s*\(").find(&sample.mask);
-    let ray = re!(r"\bMapGroundRay\s*\(").find(&sample.mask);
-    repo.expect(matches!((ready, ray), (Some(a), Some(b)) if a.start() < b.start()),
-                "crew.cpp: SampleUnderground must call StreamWorldRouteReady before the first MapGroundRay");
+    let probe = Src::from_code(crew.body_re(re!(r"\bvoid\s+ProbeFloors\s*\(")).into());
+    let ray = re!(r"\bMapGroundRay\s*\(");
+    repo.expect(ray.find_iter(&probe.mask).count() == 2, "ProbeFloors must sample above and below");
+    for (name, signature) in [("SampleUnderground", re!(r"\bSample\s+SampleUnderground\s*\(")),
+                              ("WatchUnder", re!(r"\bvoid\s+WatchUnder\s*\("))] {
+        let caller = Src::from_code(crew.body_re(signature).into());
+        let ready = re!(r"\bStreamWorldRouteReady\s*\(").find(&caller.mask);
+        let call = re!(r"\bProbeFloors\s*\(").find(&caller.mask);
+        repo.expect(!ray.is_match(&caller.mask) && matches!((ready, call), (Some(a), Some(b)) if a.start() < b.start()),
+                    format!("crew.cpp: {name} must gate ProbeFloors on route readiness"));
+    }
 
     let ants = repo.src("src/ant_burrow.cpp")?;
     let trace = Src::from_code(ants.body_re(re!(r"\bvoid\s+SurfaceTrace\s*\(")).into());

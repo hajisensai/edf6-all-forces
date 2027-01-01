@@ -99,6 +99,7 @@ static_assert((kFeatures&kStateRoomDig)==0,"the dig state is no build feature");
 inline constexpr std::size_t kVersionMost=24;
 
 struct Word {
+    std::uint64_t strategy[4]{};
     char version[kVersionMost]{};
     std::uint32_t features=0;
     bool vanillaRecruit=false,npcFreeSquadCover=false,commander=false;
@@ -109,13 +110,13 @@ struct Word {
     char packs[roompack::kTextSize]{};   // k= (room_pack_logic.h), "" no pack installed
     std::uint64_t terrain=0;             // g= (terrain_destruct.h TerrainDestructFingerprint), 0 no dig data installed
 };
-inline constexpr std::size_t kWordMost=220+roompack::kTextSize;
+inline constexpr std::size_t kWordMost=287+roompack::kTextSize;
 inline constexpr float kMostPtScale=100.0f;   // plugin.cpp's bound of SupportPtScale (support_points_net.h kMostScale)
-// The longest word FormatWord writes: "7;v=" + version + ";f=" + 8 + ";r=1;c=1;m=1" + ";s=1," + 4 numbers of 6 digits
-// with 3 commas + ";d=" + 16 + ";t=" + 8 followed by both 32-digit preload sets, ";k=" + the packs, ";g=" + 16, and its
+// The longest word FormatWord writes: "8;v=" + version + ";f=" + 8 + ";r=1;c=1;m=1" + ";s=1," + 4 numbers of 6 digits
+// with 3 commas + ";d=" + 16 + ";t=" + 8 followed by both 32-digit preload sets, ";k=" + the packs, ";g=" + 16, ";a=" + 64, and its
 // NUL. room_sync_logic.h reserves kWordMost of Coop's 4096 bytes for it.
 inline constexpr std::size_t kWordLongest=4+(kVersionMost-1)+3+8+12+5+(4*6+3)+3+16+3+8+2*(3+preload::kTextSize-1)+3+(roompack::kTextSize-1)+
-                                          3+16+1;
+                                          3+16+67+1;
 static_assert(kWordLongest<=kWordMost,"the longest word fits its buffer and its share of Coop's budget");
 // A SupportPtScale in the word: the float's bits (exact), and back (false: not a scale plugin.cpp would have taken).
 inline std::uint32_t ScaleBits(float v) noexcept { std::uint32_t b=0;std::memcpy(&b,&v,sizeof(b));return b; }
@@ -139,11 +140,12 @@ inline bool FormatWord(const Word& w,char* out,std::size_t size) noexcept {
     if(!ScaleOfBits(ScaleBits(w.ptScale),scale))return false;
     char needs[preload::kTextSize]{},room[preload::kTextSize]{};
     if(!preload::Format(w.needs,needs,sizeof(needs)) || !preload::Format(w.room,room,sizeof(room)))return false;
-    const int n=std::snprintf(out,size,"7;v=%s;f=%X;r=%d;c=%d;m=%d;s=%d,%d,%d,%d,%d;d=%llX;t=%08X;n=%s;p=%s;k=%s;g=%016llX",w.version,static_cast<unsigned>(w.features),
+    const int n=std::snprintf(out,size,"8;v=%s;f=%X;r=%d;c=%d;m=%d;s=%d,%d,%d,%d,%d;d=%llX;t=%08X;n=%s;p=%s;k=%s;g=%016llX;a=%016llX%016llX%016llX%016llX",w.version,static_cast<unsigned>(w.features),
                               w.vanillaRecruit ? 1 : 0,w.npcFreeSquadCover ? 1 : 0,w.commander ? 1 : 0,w.scope.on ? 1 : 0,
                               static_cast<int>(ScopeToWord(w.scope.sniperHip)),static_cast<int>(ScopeToWord(w.scope.sniperHipMin)),
                               static_cast<int>(ScopeToWord(w.scope.hip)),static_cast<int>(ScopeToWord(w.scope.aim)),static_cast<unsigned long long>(w.supportDisabled),
-                              static_cast<unsigned>(ScaleBits(w.ptScale)),needs,room,w.packs,static_cast<unsigned long long>(w.terrain));
+                              static_cast<unsigned>(ScaleBits(w.ptScale)),needs,room,w.packs,static_cast<unsigned long long>(w.terrain),
+                              w.strategy[0],w.strategy[1],w.strategy[2],w.strategy[3]);
     return n>0 && static_cast<std::size_t>(n)<size;
 }
 namespace detail {
@@ -201,7 +203,7 @@ inline bool Hex(std::string_view v,std::size_t most,std::uint64_t& out) noexcept
 inline bool ParseWord(std::string_view text,Word& out) noexcept {
     Word w;
     std::string_view rest=text,v;
-    if(rest.substr(0,2)!="7;")return false;
+    if(rest.substr(0,2)!="8;")return false;
     rest.remove_prefix(2);
     if(!detail::Field(rest,"v=",v) || v.empty() || v.size()>=kVersionMost)return false;
     std::memcpy(w.version,v.data(),v.size());
@@ -220,7 +222,9 @@ inline bool ParseWord(std::string_view text,Word& out) noexcept {
     if(!detail::Field(rest,"p=",v) || !preload::Parse(v,w.room))return false;
     if(!detail::Field(rest,"k=",v) || v.size()>=roompack::kTextSize || !roompack::Valid(v))return false;
     std::memcpy(w.packs,v.data(),v.size());
-    if(!detail::Field(rest,"g=",v) || v.size()!=16 || !detail::Hex(v,16,w.terrain) || !rest.empty())return false;
+    if(!detail::Field(rest,"g=",v) || v.size()!=16 || !detail::Hex(v,16,w.terrain))return false;
+    if(!detail::Field(rest,"a=",v) || v.size()!=64 || !rest.empty())return false;
+    for(unsigned i=0;i<4;++i)if(!detail::Hex(v.substr(i*16,16),16,w.strategy[i]))return false;
     out=w;
     return true;
 }

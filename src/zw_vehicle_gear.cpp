@@ -24,6 +24,7 @@
 #include "unlock_ported.h"
 #include "weapon_equip.h"
 #include "weapon_records.h"
+#include "campaign_strategy_save.h"
 #include "support_entry.h"
 #include "origin_shift.h"
 #include <cmath>
@@ -76,6 +77,10 @@ int MissionEnded() noexcept {
         if(!mgr || !Readable(mgr,kMgrResult+4) || !Readable(mgr,kMgrImpl+8))return -1;
         const bool running=reinterpret_cast<bool(__fastcall*)(void*)>(image+kIsRunning)(mgr);
         const bool ended=wasRunning && !running;
+        if(running && !wasRunning){
+            campaign::StartBattle();
+            if(campaign::CurrentOrders().token)campaign::ProbeStarted();
+        }
         wasRunning=running;
         return ended ? reinterpret_cast<int(__fastcall*)(void*)>(image+kResult)(mgr) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER){endOk=false;Log("ZW gear: the mission's end read faulted: off");return -1;}
@@ -293,6 +298,8 @@ int GrantZwProgress(unsigned char* gs,int alsoCleared) noexcept {
 }
 
 void ZwVehicleGearTick() noexcept {
+    const int ended=MissionEnded();
+    if(ended>0)campaign::EndBattle(ended==kResultClear);
     if(!ok || !soldier::FactoriesReady())return;
     unsigned char* humans[kLocalMost]{};
     int n=0;
@@ -300,7 +307,6 @@ void ZwVehicleGearTick() noexcept {
     else n=LocalPlayers(humans,kLocalMost);
     if(!n && PlayerHuman()){humans[0]=PlayerHuman();n=1;}
     __try {
-        const int ended=MissionEnded();
         const bool cleared=ended==kResultClear;
         for(int i=0;i<n;++i){CaptureBy(i,humans[i],cleared);HeatBy(humans[i]);}
         Fallout(OnlineHostOnly());
@@ -317,7 +323,17 @@ void ZwVehicleGearTick() noexcept {
     ZwRingGunTick();
 }
 
+// Withdrawal may stop the HUD ticks before the running -> ended edge. Group 2
+// release and the next preload (retry) are terminal boundaries for the old token.
+void FinishCampaignBattle() noexcept {
+    if(!campaign::CurrentOrders().token)return;
+    const int result=MissionEnded();
+    Log("CAMPAIGN lifecycle end result=%d",result);
+    campaign::EndBattle(result==kResultClear);
+    wasRunning=false;
+}
 void ResetZwVehicleGear() noexcept {
+    FinishCampaignBattle();
     for(auto& h:heats)h=HeatRec{};
     for(auto& w:watches)w=Watch{};
     for(auto& z:zones){ZoneEnd(z);z=ZoneRec{};}

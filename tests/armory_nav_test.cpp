@@ -143,9 +143,9 @@ void Opening() {
 
 void Pages() {
     Rig r(nv::kRoom);
-    const int order[]={nv::kWeapons,nv::kLook,nv::kVehicles,nv::kSquads};
+    const int order[]={nv::kWeapons,nv::kLook,nv::kVehicles,nv::kSquads,nv::kBase};
     for(const int k:order){r.Tap(kTabNext);Check(r.h.drawer==k,"E walks the pages in one row");}
-    Check(r.Tap(kTabNext).sortie && !r.h.screen.open,"past the squads: the map (the mission select)");
+    Check(r.Tap(kTabNext).sortie && !r.h.screen.open,"past the base: the map (the mission select)");
     Rig b;
     b.Tap(kTabPrev);
     Check(b.h.drawer==nv::kRoom,"Q: back to the room");
@@ -349,7 +349,7 @@ void Bars() {
     const View& p=r.Built();
     for(int i=0;i<p.chrome.keys;++i)Check(crew::uichrome::Present(p.chrome.key[i].pad[0]) && !crew::uichrome::Present(p.chrome.key[i].kbd[0]),"pad in use: its buttons alone");
     // the bars never overlap each other
-    const skin::Rect top[]={nv::geo::kTopTab[0],nv::geo::kTopTab[1],nv::geo::kTopTab[2],nv::geo::kTopTab[3],nv::geo::kPreset,
+    const skin::Rect top[]={nv::geo::kTopTab[0],nv::geo::kTopTab[1],nv::geo::kTopTab[2],nv::geo::kTopTab[3],nv::geo::kTopTab[4],nv::geo::kPreset,
                             nv::geo::kUndo,nv::geo::kOffer,nv::geo::kMission,nv::geo::kPrimary,nv::geo::kSystem};
     for(std::size_t i=1;i<std::size(top);++i)Check(top[i].x0>=top[i-1].x1 && top[i].x1<=skin::kWidth-ui::kX0,"the top bar's parts in a row");
     Check(nv::geo::ClassTab(0,6).x0>nv::geo::PairTab(1).x1 && nv::geo::ClassTab(5,6).x1<=ui::kX1+0.5f,"the sub-bar's too");

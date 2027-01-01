@@ -37,7 +37,7 @@ void CountPairs(Burst& data,void* stream,const unsigned char* world,const unsign
     __try {
         static postsample::PairCount* bins=nullptr;
         if(!bins)bins=new(std::nothrow) postsample::PairCount[postsample::kTallySlots];
-        if(!bins)return;
+        if(!bins)__leave;
         data.pairs=postsample::TallyPairs(range,bins);
         for(unsigned i=0;i<postsample::kTopPairs && data.pairs.top[i].n;++i) {
             const auto& pair=data.pairs.top[i];

@@ -31,6 +31,9 @@
 #include "ime_window.h"
 #include "ui_chrome.h"
 #include "armory.h"
+#include "armory_draw.h"
+#include "worldmap_strategy_logic.h"
+#include "mission_packs.h"
 #include "armory_presets.h"
 #include "armory_tabs.h"
 #include "weapon_equip.h"
@@ -724,6 +727,7 @@ struct ShotMark { Pixel at; int state; int count; bool chosen,current,spread,mat
 constexpr int kShotMarks=192;
 constexpr int kPackName=64;
 struct Shot {
+    bool strategyOn=false;
     bool on=false;
     unsigned char* select=nullptr;
     View view;
@@ -797,11 +801,12 @@ struct Shot {
 };
 SRWLOCK shotLock=SRWLOCK_INIT;
 Shot shot;
+std::unique_ptr<armory::View> strategyUi,strategyShot,strategyDraw;
 // ...and what the draw hands back: the viewport and the target's size (the pointer's mapping, the sharpness).
 using Geometry=worldmapui::Page;
 Geometry geometry;
-void Publish(const Shot& s) noexcept { AcquireSRWLockExclusive(&shotLock);shot=s;ReleaseSRWLockExclusive(&shotLock); }
-void Read(Shot& s) noexcept { AcquireSRWLockShared(&shotLock);s=shot;ReleaseSRWLockShared(&shotLock); }
+void Publish(const Shot& s) noexcept { AcquireSRWLockExclusive(&shotLock);shot=s;if(s.strategyOn)*strategyShot=*strategyUi;ReleaseSRWLockExclusive(&shotLock); }
+void Read(Shot& s) noexcept { AcquireSRWLockShared(&shotLock);s=shot;if(s.strategyOn)*strategyDraw=*strategyShot;ReleaseSRWLockShared(&shotLock); }
 Geometry ReadGeometry() noexcept { AcquireSRWLockShared(&shotLock);const Geometry g=geometry;ReleaseSRWLockShared(&shotLock);return g; }
 
 // The base map's tiles on the device (render thread, under gpuLock): one immutable B8G8R8A8 texture each (no mip chain:
@@ -881,6 +886,8 @@ void* updateUser=nullptr;
 constexpr int kLineMost=kMaxEntries+ml::kSectionCount;   // a search shows the whole list in its three sections
 enum class WheelTarget { none, globe, list, briefing, stack, packs };
 struct Ui {
+    strategy::Panel panel;
+    strategy::InputFrame input;
     unsigned char* self=nullptr;   // the select followed (its destructor not run)
     bool hidden=false;             // the list's elements hidden by us
     bool started=false;            // the opening move begun (the map drawn once)
@@ -1028,6 +1035,14 @@ void Start(unsigned char* self,const Screen& s) noexcept {
         MoveTo(end,kOpeningSeconds);
         Log("WORLDMAP select %p: opening on %d places (%ls first), zoom %.2f",static_cast<void*>(self),n,
             rows.currentPlace>=0 ? kPlaces[rows.currentPlace].id : L"every place",static_cast<double>(end.zoom));
+    }
+    ui.panel.snap=campaign::Read();
+    ui.panel.active=ui.panel.snap.available && armoryui::LastTab()==armory::tabs::kBase;
+    if(ui.panel.active){
+        ui.panel.mission=ui.panel.snap.state.selected;
+        ui.moving=false;
+        ui.view=FramePlace(Project(35.53f,139.46f),s,1.6f,{932,514});
+        Log("CAMPAIGN map opened mission=%d",ui.panel.mission);
     }
     ui.started=true;
 }
@@ -1362,7 +1377,7 @@ int Buttons(const unsigned char* self,Pressable* out) noexcept {
     using ml::Spot;
     int n=0;
     const auto add=[&](Spot spot,int index,ml::Box b){if(n<kButtonMost)out[n++]=Pressable{ml::On{spot,index},b};};
-    for(int i=0;i<3;++i)add(Spot::tab,i,ml::ShellTab(i));
+    for(int i=0;i<4;++i)add(Spot::tab,i,ml::ShellTab(i));
     add(Spot::medal,0,ml::kMedalToggle);
     if(!Confirmable(self))return n;   // a room guest: the host chooses
     if(ui.packCount>0)add(Spot::packChip,0,ml::kPackChip);
@@ -1488,7 +1503,7 @@ void Act(unsigned char* self,ml::On on,const Screen& s) noexcept {
     using ml::Spot;
     switch(on.spot) {
     case Spot::tab:   // back to [房间] / [装备] / [装配]: the stock Back, then AskOpen
-        ui.leaveTab=on.index==0 ? crew::armory::tabs::kRoom : on.index==1 ? crew::armory::tabs::kPlayer : crew::armory::tabs::kVehicle;
+        ui.leaveTab=on.index==0 ? crew::armory::tabs::kRoom : on.index==1 ? crew::armory::tabs::kPlayer : on.index==2 ? crew::armory::tabs::kVehicle : crew::armory::tabs::kBase;
         ui.leave=1;
         worldmapui::Sound(worldmapui::Se::confirm);
         break;
@@ -1647,6 +1662,16 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Geometry& g,f
     if(!input || !front || !ui.pointerShown)ui.mouse={};
     if(!input)return t;
     if(ui.leave)return t;   // the select closing (UpdateHook)
+    if(ui.panel.active){
+        const auto dir=menupad::Direction(RepeatMask(ctx));
+        ui.panel.pad=ui.pad;
+        ui.input={ui.pointer,ui.pointerShown,lb,lb && !was.lb,
+            !lb && !was.lb && !altEnter && InputPressed(ctx,kConfirmBit),BackPressed(ctx) || (rb && !was.rb),
+            (spaceKey && !was.spaceKey) || (padL3 && !was.padL3),
+            (dir&kLeftBit)?-1:(dir&kRightBit)?1:0,(dir&1u)?-1:(dir&2u)?1:0,
+            ((qKey && !was.qKey) || (padLb && !was.padLb))?-1:((eKey && !was.eKey) || (padRb && !was.padRb))?1:0,delta};
+        return t;
+    }
     if(altEnter)t.used=true;
     const bool host=Confirmable(self);   // 0: a room guest, shown the host's choice (nothing chosen here)
     const int stockBefore=CursorIndex(self);
@@ -1786,7 +1811,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Geometry& g,f
         const int wsStep=(padLb && !was.padLb ? -1 : 0)+(padRb && !was.padRb ? 1 : 0)+
                          (qKey && !was.qKey ? -1 : 0)+(eKey && !was.eKey ? 1 : 0);
         if(wsStep!=0){
-            ui.leaveTab=wsStep<0 ? crew::armory::tabs::kVehicle : crew::armory::tabs::kRoom;
+            ui.leaveTab=wsStep<0 ? crew::armory::tabs::kBase : crew::armory::tabs::kRoom;
             ui.leave=1;
             worldmapui::Sound(worldmapui::Se::confirm);
             t.used=true;
@@ -2169,7 +2194,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         if(!ui.started)Start(self,s);
         FollowStock(self);
         t=TakeInput(self,ctx,g,dt,input);
-        FollowPlace(s);
+        if(!ui.panel.active)FollowPlace(s);
         if(ui.moving) {
             ui.moveT+=dt/ui.moveSeconds;
             ui.view=Blend(ui.from,ui.to,ui.moveT,s);
@@ -2190,6 +2215,21 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
     on=Shot{};
     on.on=true;on.select=self;on.view=ui.view;on.pointer=ui.pointer;on.pointerShown=ui.pointerShown;
     if(ui.started)Describe(on,self,s);
+    if(ui.panel.active){
+        if(!strategyUi){
+            strategyUi.reset(new(std::nothrow) armory::View());
+            strategyShot.reset(new(std::nothrow) armory::View());
+            strategyDraw.reset(new(std::nothrow) armory::View());
+        }
+        if(strategyUi && strategyShot && strategyDraw){
+            on.strategyOn=true;on.view=ui.view;
+            const auto previous=uiskin::Current();
+            uiskin::Current()=strategyUi->theme=on.theme;
+            strategy::Build(ui.panel,*strategyUi,unsigned(GetTickCount64()/16));
+            if(ui.note[0])armory::DrawToast(strategyUi->layer[1],ui.note,ui.noteFailed);
+            uiskin::Current()=previous;
+        }else {ui.panel.active=false;Log("CAMPAIGN map memory unavailable");}
+    }
     Publish(on);
     std::uint64_t result;
     const bool wasUpdatingStock=mapUpdatingStock;
@@ -2626,10 +2666,10 @@ uichrome::Canvas ChromeCanvas() noexcept {
 void DrawTopBar() noexcept {
     const Shot& d=drawn;
     uichrome::DrawTopBar(ChromeCanvas(),nullptr,nullptr,nullptr,uichrome::TopKind::map);
-    const wchar_t* const wsLabels[ml::kShellTabs]={EDF_TR(L"房间"),EDF_TR(L"武器与外观"),EDF_TR(L"支援"),EDF_TR(L"地图")};
+    const wchar_t* const wsLabels[ml::kShellTabs]={EDF_TR(L"房间"),EDF_TR(L"武器与外观"),EDF_TR(L"支援"),EDF_TR(L"基地"),EDF_TR(L"地图")};
     for(int i=0;i<ml::kShellTabs;++i){
         const ml::Box tb=ml::ShellTab(i);
-        const bool active=i==3;
+        const bool active=i==4;
         Pill(tb,active ? uiskin::State::focus : uiskin::State::normal,active);
         Flat(wsLabels[i],(tb.x0+tb.x1)*0.5f,tb.y0+13.f,20.f,active,kInk,uitext::Align::centre,tb.x1-tb.x0-12.f);
     }
@@ -2890,7 +2930,7 @@ void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
     Clamp(v,screen);
     int xy[2*kMostVisible];
     const int n=DrawTiles(v,screen,xy);
-    if(drawHook) {
+    if(drawHook && !drawn.strategyOn) {
         worldmapui::Frame f;
         f.view=v;f.screen=screen;f.viewport=viewport;f.pointer=drawn.pointer;f.pointerShown=drawn.pointerShown;f.select=self;
         drawHook(*renderer,f,drawUser);
@@ -2948,6 +2988,13 @@ bool DrawOver(unsigned char* ctx) noexcept {
     Clamp(v,screen);
     int xy[2*kMostVisible];
     DrawTiles(v,screen,xy);
+    if(drawn.strategyOn && drawHook){
+        renderer->Unclip();
+        worldmapui::Frame f;
+        f.view=v;f.screen=screen;f.viewport=viewport;f.select=drawn.select;
+        drawHook(*renderer,f,drawUser);
+        return true;
+    }
     DrawMarks(v,screen);
     renderer->Unclip();   // the top and bottom bars may extend across the margins
     DrawStack();
@@ -3132,6 +3179,7 @@ int Column7(int row) noexcept {
 
 namespace worldmapui {
 uiskin::Theme MissionTheme(int row) noexcept { return uiskin::ThemeOf(Column7(row)); }
+const wchar_t* CurrentKey() noexcept {return RowKey(CurrentRow());}
 int CurrentMission() noexcept { return CurrentRow(); }
 bool InUnitLab() noexcept {
     const wchar_t* key=RowKey(CurrentRow());
@@ -3190,7 +3238,47 @@ bool CopyStripped(const unsigned char* ctx,unsigned char* out,unsigned strip) no
 
 }  // namespace worldmapui
 
+bool StrategyInput(const worldmapui::Frame& f,bool input,float,void*) noexcept {
+    auto& d=ui.panel;
+    if(!d.active || !input || ui.leave)return false;
+    d.snap=campaign::Read();
+    float px=0,py=0;
+    const int probe=campaign::Probe(true,px,py);
+    if(probe>=3){
+        ui.input.shown=true;ui.input.pointer={px,py};ui.input.press=ui.input.held=probe==3;
+    }
+    const int id=strategy::Act(d,ui.input,ui.view,f.screen);
+    if(probe==4){
+        Log("CAMPAIGN map mission=%d focus=%d action=%d",d.mission,d.focus.id,id);
+        if(id==32)campaign::ProbeResult();
+    }
+    if(id==33){d.active=false;ui.lastPlace=-1;}
+    if(id==31 || (id>=40 && id<44)){
+        constexpr int tab[]={armory::tabs::kRoom,armory::tabs::kPlayer,armory::tabs::kVehicle,armory::tabs::kBase};
+        ui.leaveTab=id==31?armory::tabs::kBase:tab[id-40];ui.leave=1;
+    }
+    if(id==30 && Confirmable(f.select)){
+        for(int i=0;i<rows.n;++i){
+            const auto* key=RowKey(rows.row[i]);
+            if(!key || std::wcscmp(key,campaign::Keys[d.mission]))continue;
+            if(!Enterable(rows.state[i])){d.note=L"任务未开放或资源缺失";return true;}
+            ChooseEntry(f.select,i,"campaign sortie");
+            ui.confirm=i;
+            return true;
+        }
+        for(int i=0;i<ui.packCount;++i)if(ui.packs[i].content==packs::kRange && !ui.packs[i].current){
+            PickPack(f.select,i,"campaign theater");return true;
+        }
+        d.note=L"当前任务包缺少该地点，请由房主选择测试场任务包";
+    }
+    return true;
+}
+void StrategyPaint(uigpu::Painter& p,const worldmapui::Frame&,void*) noexcept {
+    if(drawn.strategyOn)armory::Paint(p,*labels,*strategyDraw,drawn.lang,frame);
+}
 bool InstallWorldMap() noexcept {
+    worldmapui::SetUpdateHook(&StrategyInput,nullptr);
+    worldmapui::SetDrawHook(&StrategyPaint,nullptr);
     for(const Sig& s:kSigs)
         if(!Matches(s.rva,s.bytes,s.size)) {
             Log("HOOK worldmap REFUSED: the code at EDF+0x%X is not as expected: the mission select stays stock (the list)",s.rva);
