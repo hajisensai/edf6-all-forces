@@ -1000,7 +1000,6 @@ src/weapon_view_logic.h	WeaponView	pos_	type	列表光标（栏 / 行），不�
 src/world_text.h	Frame	right,down,forward	vector	屏幕朝向的三条轴
 src/world_text.h	Standee	right,down,normal	vector	立牌的三条轴
 src/world_text.h	Plate	origin,rowX,rowY,normal,away	scratch	一次绘制里现算的牌面原点和行向量
-src/worldmap.cpp	Geometry	vp	local	世界地图界面的视口矩形
 src/zw_heat_logic.h	Zone	pos	moved	辐射区中心持续到区域消失，zw_vehicle_gear.cpp 的钩子在 left 大于 0 时移
 src/zw_heat_logic.h	HazeBall	dx,dy,dz,radius	local	雾团相对区域中心的偏移
 src/zw_hover_logic.h	WaterIn	vel,spin	vector	速度与角速度
