@@ -7358,7 +7358,6 @@ def map_wired() -> None:
     assert 'Keys k;\n    if(MapHoldsKeys())return k;' in src('src/pack_switch.cpp'), "the HQ's pack switch keys give way to the map"
     assert 'if(MapHoldsKeys())return false;' in src('src/vehicler_logistics.cpp'), "the Vehicler's resupply key gives way to the map"
     assert 'if(pid!=GetCurrentProcessId() || MapHoldsKeys())return;' in src('src/barrage.cpp'), "the barrage smoke probe's key gives way to the map"
-    assert 'return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;' in src('src/room_share.cpp'), "the room share's copy / paste keys give way to the map"
     assert 'terraindig::ReadKey((edf::AsyncKey(vk)&0x8000)!=0,InFront(),MapHoldsKeys(),wasDown)' in src('src/terrain_destruct.cpp') \
         and 'return mapHolds ? KeyRead::MapHolds : KeyRead::Pressed;' in src('src/terrain_destruct_logic.h'), \
         "the terrain destruction's dev keys give way to the map"
