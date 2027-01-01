@@ -28,4 +28,4 @@
 
 运行 campaign_strategy_logic、campaign_strategy_save、armory_walk、armory_nav、coop_attr 和 room_sync。出图使用 armory_shots，环境变量 EDF6_SHOT_SET 取 0、1、2，场景名 base、base-roster、worldmap-strategy、worldmap-sos。
 
-实机命令为 `python tests/autopilot/drive.py run range 0 62 build/campaign-live.log --hq --cmd "probe campaign" --shots build/campaign-shots --every 6 --key enter@26:160 --key enter@30:160`。仅在测试笔记本使用。自动驾驶跳过存档选择，使用任务临时目录里的测试存档和构造战损。跨进程存档测试与游戏实机测试分开判定。
+实机命令为 `python tests/autopilot/drive.py run range 0 75 build/campaign-live.log --hq --cmd "probe campaign" --shots build/campaign-shots --every 6 --key enter@26:160 --key enter@30:160`。仅在测试笔记本使用。自动驾驶跳过存档选择，使用任务临时目录里的测试存档和构造战损。在战略出战已确认且游戏进入战斗后，测试插件执行撤退。脚本核对结算，再启动一次游戏，检查出击次数、剩余搜救时间和资源。

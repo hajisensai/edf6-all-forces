@@ -77,7 +77,10 @@ int MissionEnded() noexcept {
         if(!mgr || !Readable(mgr,kMgrResult+4) || !Readable(mgr,kMgrImpl+8))return -1;
         const bool running=reinterpret_cast<bool(__fastcall*)(void*)>(image+kIsRunning)(mgr);
         const bool ended=wasRunning && !running;
-        if(running && !wasRunning)campaign::StartBattle();
+        if(running && !wasRunning){
+            campaign::StartBattle();
+            if(campaign::CurrentOrders().token)campaign::ProbeStarted();
+        }
         wasRunning=running;
         return ended ? reinterpret_cast<int(__fastcall*)(void*)>(image+kResult)(mgr) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER){endOk=false;Log("ZW gear: the mission's end read faulted: off");return -1;}

@@ -13,6 +13,7 @@ Snapshot Read() noexcept;
 bool Store(Snapshot& edited) noexcept;
 int Probe(bool map,float& x,float& y) noexcept;
 void ProbeResult() noexcept;
+void ProbeStarted() noexcept;
 void NewSlot() noexcept;
 void LoadSlot(const wchar_t* path) noexcept;
 void WrittenSlot(const wchar_t* path) noexcept;

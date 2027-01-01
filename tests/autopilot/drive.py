@@ -1375,7 +1375,8 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         if ini:
             place_file(game, 'Plugins/EDF6VehicleCrew.ini', ini_with(game, ini))
         campaign_check = 'probe campaign' in extra and hq
-        if campaign_check:
+        campaign_reload = 'probe campaignreload' in extra and hq
+        if campaign_check or campaign_reload:
             before_campaign = len(crew_rows(game))
         command(game, '\n'.join([f'mission {mission} {difficulty}' + (' hq' if hq else ''), *extra,
                                  *([cycle_command(*cycle)] if cycle else [])]))
@@ -1459,12 +1460,13 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             if not _finish_late_exit(started):
                 print('game left running, no further commands or file changes')
             return 1
-        if campaign_check:
+        if campaign_check or campaign_reload:
             events = [line for line in crew_rows(game)[before_campaign:] if ' CAMPAIGN ' in line or 'campaign sortie' in line]
             for line in events:
                 print(line)
-            if not all(any(marker in line for line in events) for marker in (
-                    'probe PASS', 'map mission=2 ', 'map mission=4 ', 'map mission=6 ', 'CAMPAIGN battle 6 ')):
+            expected = ('CAMPAIGN restart PASS',) if campaign_reload else (
+                'probe PASS', 'map mission=2 ', 'map mission=4 ', 'map mission=6 ', 'CAMPAIGN battle 6 ', 'CAMPAIGN settled 6 win=0')
+            if not all(any(marker in line for line in events) for marker in expected):
                 print('CAMPAIGN missing HQ, save, map or battle evidence')
                 return 1
         return 0 if not cycle or cycled == 'done' else 1
@@ -1908,6 +1910,9 @@ def command_main(argv: list[str]) -> int:
             require_this_build(game, options['place'], installed)
             rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
                      int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
+            if rc == 0 and options.get('hq') and 'probe campaign' in options['extra']:
+                rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty, 9, None,
+                         extra=('probe campaignreload',), place=options['place'], hq=True, calls=0)
         if tour:
             print(f'tour: {result["entered"]} of {tour["count"]} loads ran' +
                   (f'; stopped: {result["error"]}' if result['error'] else ''))
