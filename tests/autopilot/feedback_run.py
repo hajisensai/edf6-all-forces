@@ -4,8 +4,10 @@
 
 A fake feedback site on 127.0.0.1 of the same machine takes the reports: with EDF6Autopilot loaded the plugin refuses the
 real one. Two launches. The mission one: F10 opens the box over a running mission, text typed, closed and opened again in
-another mission (the draft is kept), sent to a 429 (the draft is kept), sent again to a 201, then the game quit while a third
-report is being sent. The HQ one: the box over the HQ. OUT gets a picture of every step, the received picture and logs, and
+another mission (left open over the change: the mouse goes back to that mission's; the draft is kept), sent to a 429 (the draft
+is kept), sent again to a 201, then the game quit while a third report is being sent. The HQ one: the box over the HQ, sent
+too. Send works only once the logs are listed ("FEEDBACK packed"), so the steps wait for that row. A made-up EDF6DirectNet.ini
+and .log (the retired direct-link plugin's: nothing reads them) hold a passphrase and addresses that must not arrive. OUT gets a picture of every step, the received picture and logs, and
 result.json; exit 0 only when every check passed. Look at the pictures once: text cut off, overlaps, the cursor.
 """
 from __future__ import annotations
@@ -33,6 +35,13 @@ import live_place
 
 ROOT = Path(__file__).resolve().parents[2]
 PLACE = tuple(f'{ROOT / "build/Mods/Plugins" / n}=Plugins/{n}' for n in live_place.DRIVE_PLUGINS)
+SECRETS = ('seeded-passphrase', 'seeded-host.example.net', '203.0.113.77', '198.51.100.88', '2001:db8::77')
+SEEDS = {
+    'EDF6DirectNet.ini': f'[DirectNet]\r\nKey={SECRETS[0]}\r\nPublicAddress={SECRETS[1]}\r\nHostAddress={SECRETS[2]}\r\n',
+    'EDF6DirectNet.log': f'[1] ==== EDF6DirectNet test ====\r\nclient {SECRETS[3]}:27015 [{SECRETS[4]}]:27015 {SECRETS[1]}\r\n',
+}
+THUMB = (780, 115, 1113, 302)    # feedback_box.h kThumb at 1280x720
+THUMB_MOST = 24    # summed mean difference of three channels; the transparent thumbnails of 2027-01-01 measured 48.8 and 81.6
 TEXT = '坦克卡在桥上。\n第二行 second line'
 ID = 4711
 
@@ -118,6 +127,15 @@ class Steps:
                 return ''
             time.sleep(0.25)
 
+    def packed(self) -> bool:
+        row = self.row('FEEDBACK packed', 60)
+        return self.check('the picture and the logs are ready', 'packed: ok 1' in row, row)
+
+    def mouse(self) -> str:
+        """The game's own mouse state: 'free/shown', with '(kept)' while the box holds it."""
+        found = re.search(r'mouse (\d+/\d+), mouse wanted \d+/\d+( \(kept\))?', self.state())
+        return found[1] + (found[2] or '') if found else ''
+
     def state(self) -> str:
         self.seen = len(self.log())
         self.ask('state')
@@ -140,7 +158,7 @@ def escaped(text: str) -> str:
     return ''.join('\\n' if c == '\n' else c if ' ' <= c < '\x7f' else f'\\u{ord(c):04x}' for c in text)
 
 
-def judge_report(s: Steps, got: dict, before, boxed) -> None:  # noqa: ANN001
+def judge_report(s: Steps, got: dict, before, boxed, scene: str) -> None:  # noqa: ANN001
     from PIL import Image
     p = got['parts']
     s.check('posted to /api/exe-feedback', got['path'] == '/api/exe-feedback', got['path'])
@@ -148,22 +166,39 @@ def judge_report(s: Steps, got: dict, before, boxed) -> None:  # noqa: ANN001
     note = p.get('note', [(None, b'')])[0][1].decode('utf-8', 'replace').replace('\r\n', '\n')
     s.check('the text arrives whole', TEXT in note, note)
     client = p.get('client', [(None, b'')])[0][1].decode('utf-8', 'replace')
-    s.check('client says in-game and the mission', 'game' in client and 'mission' in client, client)
+    s.check(f'client says in-game and the scene ({scene})', 'in-game' in client and f'scene {scene}' in client, client)
     logs = [f for f in p.get('logs', []) if f[0]]
     s.check('one log zip', len(logs) == 1, [f[0] for f in logs])
     if logs:
-        (s.out / 'received-logs.zip').write_bytes(logs[0][1])
+        (s.out / f'received-{scene}-logs.zip').write_bytes(logs[0][1])
         with zipfile.ZipFile(io.BytesIO(logs[0][1])) as z:
             names = z.namelist()
             s.check('the zip is sound', z.testzip() is None)
+            texts = {n: z.read(n) for n in names}
+        left = [(n, w) for n, data in texts.items() for w in SECRETS if w.encode() in data]
+        s.check('no passphrase and no address in the zip', not left, left)
+        address = re.compile(rb'(?<![\w.])(?!127\.|0\.0\.0\.0)\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}')
+        left = [(n, m[0]) for n, data in texts.items() if n.endswith(('.ini', '.log')) for m in address.finditer(data)]
+        s.check('no other address with a port either', not left, left)
+        seeded = texts.get('Plugins/EDF6DirectNet.ini', b'')
+        s.check('it says they are set', seeded.count(b'=<set>') == 3, seeded)
+        ours = ('edf6vehiclecrew', 'edf6autoturret', 'edf6coop', 'edf6multislot', 'edf6directnet', 'edf6clearloot',
+                'edf6vehicleimpact', 'edf6autopilot')
+        others = [n for n in names if n.startswith('Plugins/') and n[8:].split('.')[0].lower() not in ours]
+        s.check("no other author's file", not others, others)
         s.check('the zip has the log, the ini and versions.txt', all(any(n.endswith(w) for n in names) for w in (
             'EDF6VehicleCrew.log', 'EDF6VehicleCrew.ini', 'versions.txt')), names)
     shots = [f for f in p.get('file', []) if f[0]]
     if s.check('one picture', len(shots) == 1, [f[0] for f in shots]):
-        (s.out / ('received-' + os.path.basename(shots[0][0]))).write_bytes(shots[0][1])
+        (s.out / (f'received-{scene}-' + os.path.basename(shots[0][0]))).write_bytes(shots[0][1])
         sent = Image.open(io.BytesIO(shots[0][1])).resize((1280, 720))
         near, far = panel_difference(sent, before), panel_difference(sent, boxed)
         s.check('the picture is the game without the box', near < far, f'{near:.1f} from the game, {far:.1f} from the box')
+        from PIL import ImageChops, ImageStat
+        small = sent.convert('RGB').resize((THUMB[2] - THUMB[0], THUMB[3] - THUMB[1]))
+        apart = sum(ImageStat.Stat(ImageChops.difference(small, boxed.convert('RGB').crop(THUMB))).mean)
+        print(f'thumbnail difference ({scene}): {apart:.1f}', flush=True)
+        s.check('the thumbnail shows that picture', apart < THUMB_MOST, f'{apart:.1f}')
 
 
 def mission_steps(s: Steps, result: dict):  # noqa: ANN201
@@ -174,19 +209,28 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
             s.ask('url ' + s.site.url)
             s.check('the fake site is set', s.row('FEEDBACK test server 127.0.0.1'))
             s.picture('1-mission')
+            mouse = s.mouse()
+            s.check('the state says how the mouse is', mouse and 'kept' not in mouse, mouse)
             drive.key(s.game, '79', 200, s.gate)
             opened = s.row('FEEDBACK open: a new draft')
             s.check('F10 opens it in the mission', 'scene mission' in opened, opened)
+            s.packed()
             s.ask('text ' + escaped(TEXT))
             time.sleep(2)
             s.picture('2-typed')
             state = s.state()
             s.check('the game gets no input', 'held 1' in state, state)
+            s.check('the mouse is free over the box', 'mouse 1/1' in state and '(kept)' in state, state)
             s.check('nothing is sent before Send', not s.site.got)
             s.ask('cancel')
             s.check('it closes', s.row('FEEDBACK closed'))
             time.sleep(1)
             s.check('the input is given back', 'held 0' in s.state())
+            after = s.mouse()
+            s.check('the mouse is as before', after == mouse, f'{mouse} then {after}')
+            s.ask('open')               # left open over the mission change
+            s.check('the draft is kept', s.row('FEEDBACK open: the kept draft'))
+            s.packed()
             seen = len(drive.rows(s.game))
             drive.command(s.game, drive.next_command('RM015', 1), s.gate)
             end, how = time.time() + 420, None
@@ -196,8 +240,15 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
                 return
             time.sleep(15)
             s.picture('3-next-mission')
+            s.ask('cancel')
+            s.check('it closes in the next mission', s.row('FEEDBACK closed'))
+            time.sleep(1)
+            after = s.mouse()
+            s.check("the mouse is a mission's again", after == mouse, f'{mouse} then {after}')
             s.ask('open')
             s.check('the draft is kept in the next mission', s.row('FEEDBACK open: the kept draft'))
+            state = s.state()
+            s.packed()
             state = s.state()
             s.check('its text too', f'characters {len(TEXT)}' in state, state)
             # the first mission's picture is the kept one: a new draft for the picture's check
@@ -207,7 +258,8 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
             time.sleep(1.5)
             before = s.picture('4-before')
             s.ask('open')
-            s.row('FEEDBACK open')
+            s.check('a new draft after an emptied one', s.row('FEEDBACK open: a new draft'))
+            s.packed()
             s.ask('text ' + escaped(TEXT))
             time.sleep(2)
             boxed = s.picture('5-before-send')
@@ -228,14 +280,15 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
             time.sleep(1)
             s.picture('7-sent')
             if s.check('two posts', len(s.site.got) == 2, len(s.site.got)):
-                judge_report(s, s.site.got[1], before, boxed)
+                judge_report(s, s.site.got[1], before, boxed, 'mission')
             s.ask('cancel')
             s.row('FEEDBACK closed')
             time.sleep(1)
             s.ask('open')
             s.check('a new draft after a sent one', s.row('FEEDBACK open: a new draft'))
+            s.packed()
             s.ask('text quit while sending')
-            time.sleep(3)
+            time.sleep(1)
             s.ask('send')
             end = time.time() + 30
             while time.time() < end and len(s.site.got) < 3:
@@ -253,17 +306,28 @@ def hq_steps(s: Steps, result: dict):  # noqa: ANN201
             time.sleep(12)
             s.seen = len(s.log())
             s.ask('url ' + s.site.url)
-            s.picture('8-hq')
+            before = s.picture('8-hq')
+            mouse = s.mouse()
             drive.key(s.game, '79', 200, s.gate)
             opened = s.row('FEEDBACK open')
             s.check('F10 opens it in the HQ', 'scene hq' in opened, opened)
+            s.packed()
+            s.ask('text ' + escaped(TEXT))
             time.sleep(2)
-            s.picture('9-hq-box')
+            boxed = s.picture('9-hq-box')
+            s.check('nothing is sent before Send', not s.site.got)
+            s.site.plan[:] = [201]
+            s.ask('send')
+            sent = s.row('FEEDBACK result: sent', 60)
+            s.check('sent from the HQ', f'id {ID}' in sent, sent)
+            if s.check('one post', len(s.site.got) == 1, len(s.site.got)):
+                judge_report(s, s.site.got[0], before, boxed, 'hq')
             drive.key(s.game, '79', 200, s.gate)
             s.check('F10 closes it', s.row('FEEDBACK closed'))
             time.sleep(1)
             s.picture('10-hq-after')
-            s.check('nothing was sent', not s.site.got)
+            after = s.mouse()
+            s.check('the mouse is as before', after == mouse, f'{mouse} then {after}')
             result['finished'] = True
         except Exception as e:  # noqa: BLE001
             s.check('no exception', False, repr(e))
@@ -280,9 +344,14 @@ def session(game: str, out: Path, name: str, steps, hq: bool) -> list[dict]:  # 
     site, gate, result = Site(), drive.Gate(), {'finished': False}
     threading.Thread(target=site.serve_forever, daemon=True).start()
     s, said = Steps(game, out, site, gate), Tee()
+    seeds = []
+    for file, text in SEEDS.items():
+        path = out / f'seed-{file}'
+        path.write_bytes(text.encode())
+        seeds.append(f'{path.resolve()}=Plugins/{file}')
     try:
         with contextlib.redirect_stdout(said):
-            rc = drive.run(game, 'RM015', 1, 900, str(out / f'autopilot-{name}.log'), place=PLACE,
+            rc = drive.run(game, 'RM015', 1, 900, str(out / f'autopilot-{name}.log'), place=PLACE + tuple(seeds),
                            ini=('Feedback=1', 'FeedbackKey=0x79'), during=steps(s, result), gate=gate, hq=hq,
                            calls_upload=False)
         s.check('every step ran', result['finished'])

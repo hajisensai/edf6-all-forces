@@ -983,7 +983,6 @@ void __fastcall WorldStep(void* app) {
     RunningStep();
     MushroomStep();
     BenchViewStep();
-    FeedbackStep();
     CruiseSampleStep();
     PlainSampleStep();
     CycleStep();
@@ -1508,6 +1507,7 @@ DWORD WINAPI Loop(void*) {
             nextMemory=now+1000;
         }
         PollCommand();
+        FeedbackStep();              // here, not in WorldStep: that one is hooked only once a mission change is asked for
         if(!padIn)InstallPad();
         PluginInputTick();
         StreamWorldShiftForward();
