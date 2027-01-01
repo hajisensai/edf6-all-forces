@@ -7250,7 +7250,7 @@ def map_wired() -> None:
     # The scene's end (mission.cpp ReleaseGroupHook, FreeResourceGroup(2)): every step stamp stale, the scope wheel let go.
     # (the group's test inline, or named `scene` once: the texture pool's step runs after the original release)
     assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission) or \
-        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*(?:disc::Stop\(\);\s*)?SceneOver\(\);',
+        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*FinishCampaignBattle\(\);\s*disc::Stop\(\);\s*SceneOver\(\);',
                   mission), 'the scene end must reach SceneOver'
     for key in ('Map', 'MapKey', 'MapButton', 'MapViewDistance'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
@@ -7324,7 +7324,7 @@ def map_wired() -> None:
     assert 'SuspendMapCommands();' in close, 'closing invalidates the hover/view without waiting for the stale timer'
     # ...and EDF6AutoTurret's keys too (its LockKey Q is the map's turn): through the link's export.
     held = re.search(r'kInputHeld\[\]="(\w+)"', src('common/edf/aimlink.h')).group(1)
-    assert held.endswith('V1') and f'extern "C" __declspec(dllexport) bool __cdecl {held}() {{ return crew::MapHoldsKeys(); }}' in code
+    assert held.endswith('V1') and f'extern "C" __declspec(dllexport) bool __cdecl {held}() {{ return edf::InputHeld() || crew::MapHoldsKeys(); }}' in code
     design = src('autoturret/src/designate.cpp')
     assert 'link::Resolve(link::kCrewDll,link::kInputHeld,inputHeld,heldTried) && inputHeld()' in design
     assert 'if(vk<=0 || vk>0xFE || MapHolds())return false;' in design.split('bool KeyHeld(int vk)', 1)[1].split('\n}', 1)[0]
@@ -7469,8 +7469,8 @@ def map_hides_stock_hud() -> None:
     assert 'cameraSession.Reset();' in code.split('void ResetMapFor(const char* why) noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'void ResetMap() noexcept { ResetMapFor(' in code
     assert 'maphud::Hides(hudRecord,camera,cameraSession.Generation())' in code
-    assert 'MapHidesStockHud(At<const void*>(hud,0x18))' in sub
-    assert 'if(!hide)draw(hud,viewProj,owner,r9,fifth);' in sub
+    assert sub.index('camera=At<const void*>(hud,0x18);') < sub.index('hide=MapHidesStockHud(camera);')
+    assert 'if(!hide)draw(hud,corrected?shaken:viewProj,owner,r9,fifth);' in sub
     draw = hud.split('void HudDraw(const float* viewProj', 1)[1]
     assert draw.index('if(MapScreen(drawer,ctx,t,viewProj') < draw.index('if(MapOwnsView() && MapHidesStockHud(passCamera)){FreeText(text);return;}') < draw.index('CarrierBars(')
     assert 'inline bool Step(' in h and 'inline bool GameSet(' in h
@@ -7777,7 +7777,7 @@ def npc_ai_wired() -> None:
     # Testhub #31: a boarding soldier's route goes round its vehicle (the map ray sees no unit), not within the
     # boarding circle; a soldier stood against the hull until its order lapsed and was given again.
     board = code.split('bool Board(Soldier& s,unsigned char* h,const float* pos,ULONGLONG ms) noexcept {', 1)[1].split('\n}\n', 1)[0]
-    assert 'MoveTo(h,pos,walkAt,stop,ms,1.0f,BoardHull(v,walkAt,npc::BoardRoom(at[1]-walkAt[1],reach)));' in board, \
+    assert board.index('const float room=npc::BoardingFloor(at,reach,walkAt,') < board.index('MoveTo(h,pos,walkAt,stop,ms,1.0f,BoardHull(v,walkAt,room));'), \
         'Board: the route goes round the vehicle it walks to'
     hull = code.split('bool HullClear(const void*,const float* a,const float* b) noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'ObjectRay(from,b,at,&body)' in hull and 'if(owner && VehicleClassOf(owner)>=0)return false;' in hull, \
@@ -7835,7 +7835,7 @@ def npc_ai_wired() -> None:
     qframe = src('src/qmark.cpp').split('void QMarkFrame() noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'inbox.Point(p,now)' in qframe and 't.slot<0' in qframe, "a teammate's point mark goes unnamed"
     assert re.search(r'inline bool MarkOn\(\) noexcept \{ return Cfg\(\)\.enabled && Cfg\(\)\.npcMarkKey>0; \}', src('src/npc_mark.h'))
-    assert 'QMarkHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);' in hud_src()
+    assert 'QMarkHud(drawer,ctx,t,world,width,height,s,lines,&at);' in hud_src()
     # Decided for the units the orders reach: Tab's sub-selection, else the whole selection (2026-11-27).
     assert 'mapcmd::Decide(active,p,allowed,point,pointOk,NpcMarked())' in mapc
     for key, default in (('NpcMarkKey', '81'), ('NpcMarkCone', '8')):
@@ -8081,7 +8081,7 @@ def soft_edge_wired() -> None:
     visit = combat.split('void VisitTarget(void* ctx,const void* object,const float* p) noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'pick.box=PlayBox();pick.held=j.m.edgeBack ? JetHeldBox(j) : pick.box;' in combat
     assert 'if(k.focus || !airbound::Inside(k.held,p))return;' in visit
-    assert visit.index('if(k.best && score>=k.score)return;') < visit.index('if(HoldFire(k.j->Vehicle(),object))return;') < visit.index('k.best=object;k.score=score;')
+    assert visit.index('comparable=k.best && k.inRangeLock==inRangeLock;') < visit.rindex('if(comparable && score>=k.score)return;') < visit.index('if(HoldFire(k.j->Vehicle(),object))return;') < visit.index('k.best=object;k.score=score;')
     focus = visit.split('if(k.j->focus.Is(object)) {', 1)[1].split('\n    }\n', 1)[0]
     assert 0 <= focus.find('if(!airbound::Inside(k.box,p))return;') < focus.find('k.focus=true;'), \
         'a focus target out past the play area is waited for, not chased'
@@ -8253,11 +8253,13 @@ def air_chase_wired() -> None:
     assert srcscan.has(src('src/ground.cpp'), 'if(HoldFire(p.self,object))return;')
     hook = src('src/damagestats.cpp').split('std::uintptr_t __fastcall DamageHook(', 1)[1].split('\n}\n', 1)[0]
     # Read before stock and again after it: a lethal call can take the enemy's lock points before it returns.
-    before, _, after = hook.partition('damageNext(obj,gdi,r8,r9)')
+    wrapper = src('src/damagestats.cpp').split('std::uintptr_t CampaignDamage(', 1)[1].split('\n}\n', 1)[0]
+    assert 'result=damageNext(obj,gdi,r8,r9);' in wrapper and '__finally {Put<float>(gdi,amount,prior);}' in wrapper
+    before, _, after = hook.partition('CampaignDamage(obj,gdi,r8,r9)')
     assert 'b=Read(obj);' in before and 'const bool observe=b.ok && (!b.dead || on)' in before
     assert 'after=observe ? Read(obj)' in after and 'if(after.ok && ' in after
     assert '\n        NoteWasted(obj,a,b);' in after, 'feedback must run outside the statistics/kill block'
-    assert hook.count('HitTag(a,tag)') == 1 and '!b.dead && a.dead && VehiclerLogisticsWanted()' in hook
+    assert hook.count('HitTag(a,tag)') == 1 and '!b.dead && a.dead && (VehiclerLogisticsWanted() || campaign::FieldActive())' in hook
     assert resets('ResetWastedFire')
     cm = src('CMakeLists.txt')
     assert 'add_executable(air_chase_check EXCLUDE_FROM_ALL tools/air_chase_check.cpp)' in cm
@@ -16921,7 +16923,9 @@ def air_support_arrival_is_the_flight_controls() -> None:
     assert not re.search(r'FlatDistance\([^;]*plan\.target\)\s*<\s*1\d\d\b', dispatch), 'the old 150 m air arrival is back'
     lost = dispatch[dispatch.index('if(!alive && deployed.started) {'):]
     lost = lost[:lost.index('} else if(!alive ||')]
-    assert 'ground || infantry' in lost and lost.count('continue;') == 1, 'an air loss on the way falls through to AirArrival'
+    infantry = dispatch.split('if(!alive && deployed.started && infantry) {', 1)[1].split('} else if', 1)[0]
+    assert 'continue;' not in infantry and 'deployed.lost=true;' in infantry
+    assert 'if(ground) {' in lost and lost.count('continue;') == 1 and lost.index('continue;') < lost.index('if(!deployed.lost)'), 'an air loss on the way falls through to AirArrival'
     jet = src('src/jet_internal.h')
     moving = jet[jet.index('inline bool MapCommandMoving('):]
     moving = moving[:moving.index('\n}\n')]

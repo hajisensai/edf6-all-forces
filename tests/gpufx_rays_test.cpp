@@ -212,21 +212,21 @@ struct Runner {
         // No uninitialized page may be referenced on the first draw.
         auto staged=std::make_shared<Scene>();
         auto stagedLayer=std::make_shared<StaticLayer>();
-        for(unsigned i=0;i<2*kPageWrites;++i) {
+        for(unsigned i=0;i<2*kPageWriteSlots;++i) {
             const float z=3.f+float(i)*.1f;
             auto page=std::make_shared<Page>();
             page->faces.push_back(geo::LocalTriangle({-18,-6,z},{18,-6,z},{18,6,z}));
             page->faces.push_back(geo::LocalTriangle({-18,-6,z},{18,6,z},{-18,6,z}));
-            const float x=i+1==2*kPageWrites ? 0.f : 200.f;
+            const float x=i+1==2*kPageWriteSlots ? 0.f : 200.f;
             page->poses.push_back(geo::ModelPose({{x,0,0},buildingmotion::Orientation({})},{}));
             stagedLayer->Add(page);
         }
         staged->layer=stagedLayer;
-        if(!draw(staged,p) || gpu.Pages().active!=kPageWrites || p[3]>.001f)return false;
-        if(!draw(staged,p) || gpu.Pages().active!=2*kPageWrites || p[3]<.25f)return false;
-        if(staged->confirmed.count.load()!=2*kPageWrites)return false;
+        if(!draw(staged,p) || gpu.Pages().active!=kPageWriteSlots || p[3]>.001f)return false;
+        if(!draw(staged,p) || gpu.Pages().active!=2*kPageWriteSlots || p[3]<.25f)return false;
+        if(staged->confirmed.count.load()!=2*kPageWriteSlots)return false;
         if(!draw(staged,p) || gpu.Pages().built || p[3]<.25f)return false;
-        if(staged->confirmed.count.load()!=4*kPageWrites)return false;
+        if(staged->confirmed.count.load()!=4*kPageWriteSlots)return false;
         // A tilted receiver reflects a wall wholly behind the camera.
         // Compare the same wall through the world and page paths including
         // direct visibility, surface normal, indirect light and specular.

@@ -34,6 +34,6 @@ MissionStart 只要求清理配装事务，不等于房间对象已经析构。`
 
 ## 验证范围
 
-`tests/room_native_menu_contract_test.py` 对实际 DLL 完整函数散列、参数寄存器、引用消费、原版调用点、父子列表/命名表、RTTI、文字链做只读检查。`room_ui_test` 覆盖单次请求、遮挡/关闭/析构失效、地址复用不继承状态和确认键不穿透。`room_layout_test.py` 验证两份原布局去掉新增内容后逐字节相同，vcLoad 定义不出现在树中。
+`tests/room_native_test.cpp` 用模拟房间和成员面板验证按成员身份打开菜单、定位并移出成员。`room_ui_test` 覆盖单次请求、遮挡、关闭、析构失效、地址复用和确认键防穿透。
 
 未做游戏鼠标/手柄手感、不同房间状态及双机联机验收。
