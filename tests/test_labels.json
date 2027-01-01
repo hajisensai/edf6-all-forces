@@ -585,6 +585,7 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/battle_feedback_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/dxr_residency_audit.py",
     "tests/autopilot/gunpunch_analyze.py",
     "tests/autopilot/gunpunch_run.py",
     "tests/autopilot/launch_log.py",
@@ -21384,12 +21385,14 @@
     "pylib-model",
     "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tools/selftest.py"
+    "tools/selftest.py",
+    "tools/terrain_check.py"
    ],
    "uses": [
     "_game_read",

@@ -883,6 +883,18 @@ void StaticPages() {
         CHECK(cache.Select(many));
         CHECK(cache.info.built==rt::kPageWrites && cache.info.active==n+rt::kPageWrites);
     }
+    for(unsigned lag:{0u,1u,2u,20u}) {
+        rt::PageCache burst;
+        const unsigned limit=lag==0 ? 16 : lag==1 ? 8 : 4;
+        CHECK(burst.Select(many,lag) && burst.info.built==limit);
+        CHECK(!rt::PageQuota::Streaming(burst,lag).remaining);
+        while(burst.info.active<burst.info.planned) {
+            CHECK(burst.Select(many,lag) && burst.info.built==limit);
+            CHECK(!rt::PageQuota::Streaming(burst,lag).remaining);
+        }
+        CHECK(burst.Select(many,lag) && !burst.info.built);
+        CHECK(rt::PageQuota::Streaming(burst,lag).remaining==limit*rt::kPageFaces);
+    }
     rt::PageReceipt earlier,later;
     auto previous=std::make_shared<rt::Scene>();
     previous->layer=many;
@@ -1409,6 +1421,10 @@ void ResidencyReviewAndIdentity() {
     CHECK(review.Due(350,109,63));
     CHECK(!review.Due(351,66,63));
     CHECK(!review.Due(351,109,111));
+    review.Arm(100,320,true);
+    CHECK(!review.Due(350,345,341) && !review.Due(420,341,341));
+    CHECK(!review.Due(450,345,341) && !review.Due(549,345,341));
+    CHECK(review.Due(550,345,341));
     review.Arm(400,109,false);
     CHECK(!review.Due(2399,400,63) && review.Due(2400,400,63));
 

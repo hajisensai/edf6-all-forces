@@ -160,6 +160,7 @@ struct PagePool {
         if(wider)lastWide=now;
         else if(upper && now-lastWide>=6000)upper.reset();
         if(!demand) {
+            review.overflowing=false;
             if(now-lastActive>=2000 && current)Reset();
             if(!poses) {
                 if(pending && now-lastActive>=2000)Reset();

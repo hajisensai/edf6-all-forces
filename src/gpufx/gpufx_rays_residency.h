@@ -104,15 +104,23 @@ constexpr unsigned GrowthTarget(unsigned demand) noexcept {
 struct ResidencyReview {
     std::uint64_t periodic=0,earliest=0;
     unsigned lastRequest=0;
+    std::uint64_t overflowAt=0;
+    bool overflowing=false;
     void Arm(std::uint64_t now,unsigned demand,bool funded) noexcept {
         periodic=now+2000;
         earliest=funded ? now+250 : periodic;
-        lastRequest=demand;
+        lastRequest=demand;overflowing=false;
     }
-    bool Due(std::uint64_t now,unsigned demand,unsigned resident) const noexcept {
+    bool Due(std::uint64_t now,unsigned demand,unsigned resident) noexcept {
         if(now>=periodic)return true;
         const auto high=(std::max)(lastRequest,resident);
-        return now>=earliest && demand>high && demand-high>=(std::max)(kPageWrites,high/8);
+        // A fully funded bank may miss the next view by a few pages.
+        // Ignore momentary overflow, but do not strand it for two seconds.
+        // Backoff after budget denial still takes precedence.
+        if(demand<=resident){overflowing=false;return false;}
+        if(!overflowing){overflowing=true;overflowAt=now;}
+        return now>=earliest && ((demand>high && demand-high>=(std::max)(kPageWrites,high/8)) ||
+                                 now-overflowAt>=100);
     }
 };
 
@@ -174,11 +182,12 @@ struct PageQuota {
     // GPU is behind. Core work is always charged first.
     static constexpr unsigned burstFaces=maxWrites*kPageFaces;
     static PageQuota Streaming(const PageCache& core,std::uint64_t behind) noexcept {
-        if(behind>=2 || core.info.active!=core.info.planned)return After(core,!behind);
-        const auto limit=behind ? maxWrites/2 : maxWrites;
+        const auto limit=PageCache::WriteLimit(behind);
+        if(core.info.active!=core.info.planned || core.info.built>=limit)return {};
         return {(limit-core.info.built)*kPageFaces,kPageFaces};
     }
     static PageQuota After(const PageCache& core,bool idle) noexcept {
+        if(!idle && core.info.built>=kPageWrites)return {};
         if(!idle)return Legacy(core.info.active==core.info.planned ? kPageWrites-core.info.built : 0);
         PageQuota quota{faces,minimum};
         for(unsigned i=0;i<core.info.built;++i) {
@@ -189,7 +198,7 @@ struct PageQuota {
     }
 };
 struct PageStaging {
-    std::array<unsigned,kPageWrites> primary{};
+    std::array<unsigned,PageQuota::maxWrites> primary{};
     std::array<unsigned,PageQuota::maxWrites> extra{};
     unsigned used=0;
     bool Add(unsigned count,unsigned& offset) noexcept {

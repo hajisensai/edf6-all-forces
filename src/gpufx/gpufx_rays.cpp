@@ -213,6 +213,12 @@ struct Bridge::Impl {
     static void Retire(std::unique_ptr<Impl> state) noexcept {
         if(!state)return;
         state->Drain();
+#ifdef EDF6VehicleCrew_EXPORTS
+        // There may be no next render after the final submission. Only
+        // report fences actually observed by the existing drain.
+        const auto completed=state->Completed();
+        for(auto& slot:state->slots)slot.ObserveFence(completed);
+#endif
         if(state->Idle())return;
         state->retiredNext=retired;
         retired=state.release();
@@ -606,7 +612,7 @@ struct Bridge::Impl {
         // instance. Compare owned bytes (the caller may reuse an address).
         const auto next=pageBlas && snapshot ? snapshot->layer : Layer{};
         if(next!=pages.layer)validExtra=next && ExtraCache::Valid(*next);
-        if(!pages.Select(next))return false;
+        if(!pages.Select(next,queuedFrames))return false;
         const auto extra=validExtra && next ? next->extra : ExtraSnapshot{};
         s.observations.reset();s.observed.reset();
         OwnerMask live;
