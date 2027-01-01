@@ -5,6 +5,7 @@
 // developers; when the group has an outline open to every account (src/outline.js `open`), any account adds and edits
 // its entries too, though deleting stays with the group. Every edit names the version it was made from (409 when stale).
 import { Plan, anonymous, canWrite, clean, int, pick, readable, scope } from './plan.js';
+import { nameOf } from './profile.js';
 import { HttpError, body } from './http.js';
 import { mainFirst, openGroup, openScope } from './outline.js';
 
@@ -76,7 +77,7 @@ export async function designRoute(request, env, me, missions, groups, path, url)
       WHERE id = ?1 AND version = ?2 RETURNING version`).bind(row.id, int(b.version), ...fields, now, me.user).first();
     if (!saved) {
       const cur = await db.prepare('SELECT updated_by FROM story_designs WHERE id = ?1').bind(row.id).first();
-      throw new HttpError(409, `这条设定刚被 ${cur?.updated_by || '别人'} 改过，你的改动没有存上`);
+      throw new HttpError(409, `这条设定刚被 ${await nameOf(db, cur?.updated_by)} 改过，你的改动没有存上`);
     }
     return { id: row.id, version: saved.version };
   }

@@ -138,7 +138,7 @@ function status() {
   $('redo').disabled = !future.length;
   $('saved').classList.toggle('bad', d);
   $('saved').textContent = busy ? t('保存中…', 'Saving…') : d ? (drafts.ok ? t('有改动还没保存 · 草稿已存在本机 · Ctrl+S 保存', 'Unsaved changes · Local draft saved · Ctrl+S to save') : t('有改动还没保存 · Ctrl+S 保存', 'Unsaved changes · Ctrl+S to save'))
-    : state?.updated_at ? (state.author ? t(`创建者：${state.author} · `, `Created by ${state.author} · `) : '') + t(`第 ${state.version} 版 · 最后由 ${state.updated_by} 于 ${when(state.updated_at)} 保存`, `Version ${state.version} · Last saved by ${state.updated_by} on ${when(state.updated_at)}`) : '';
+    : state?.updated_at ? (state.author ? t(`创建者：${People.name(state.author)} · `, `Created by ${People.name(state.author)} · `) : '') + t(`第 ${state.version} 版 · 最后由 ${People.name(state.updated_by)} 于 ${when(state.updated_at)} 保存`, `Version ${state.version} · Last saved by ${People.name(state.updated_by)} on ${when(state.updated_at)}`) : '';
   $('edit').classList.toggle('hide', !canEdit);
 }
 
@@ -950,7 +950,7 @@ async function mergeLatest() {
   merging = { mine: data, origin: JSON.parse(origin), fresh };
   applyMerge('mine');
   historyRows = null;
-  if (!problem) { toast(t(`${fresh.updated_by} 刚保存过；已合并他们的改动，没有冲突，正在保存`, `${fresh.updated_by} saved meanwhile. Their changes were merged without conflicts; saving.`)); await save(); }
+  if (!problem) { toast(t(`${People.name(fresh.updated_by)} 刚保存过；已合并他们的改动，没有冲突，正在保存`, `${People.name(fresh.updated_by)} saved meanwhile. Their changes were merged without conflicts; saving.`)); await save(); }
 }
 
 function applyMerge(prefer) {
@@ -964,8 +964,8 @@ function applyMerge(prefer) {
   version = fresh.version;
   stash();
   problem = r.conflicts.length ? { kind: 'conflict', prefer, list: r.conflicts,
-    text: t(`${fresh.updated_by} 在你编辑时保存了第 ${fresh.version} 版。他们的改动已经合并进来；下面 ${r.conflicts.length} 处你们都改了，现在用的是${prefer === 'mine' ? '你的' : '对方的'}。检查后再保存：`,
-      `${fresh.updated_by} saved version ${fresh.version} while you were editing. Their changes are merged in; you both changed the ${countEn(r.conflicts.length, 'item')} below, now showing ${prefer === 'mine' ? 'yours' : 'theirs'}. Check, then save:`) } : null;
+    text: t(`${People.name(fresh.updated_by)} 在你编辑时保存了第 ${fresh.version} 版。他们的改动已经合并进来；下面 ${r.conflicts.length} 处你们都改了，现在用的是${prefer === 'mine' ? '你的' : '对方的'}。检查后再保存：`,
+      `${People.name(fresh.updated_by)} saved version ${fresh.version} while you were editing. Their changes are merged in; you both changed the ${countEn(r.conflicts.length, 'item')} below, now showing ${prefer === 'mine' ? 'yours' : 'theirs'}. Check, then save:`) } : null;
   render();
 }
 
@@ -1036,7 +1036,7 @@ function renderHistory() {
     }) : null;
     return h('li', { class: 'olRev' + (now ? ' now' : '') },
       h('div', { class: 'row' }, h('b', {}, t(`第 ${r.version} 版`, `Version ${r.version}`)), now ? h('span', { class: 'badge' }, t('当前', 'Current')) : null,
-        h('span', { class: 'muted small' }, `${r.saved_by || '?'} · ${r.saved_at ? when(r.saved_at) : t('时间不详', 'unknown time')} · ` + t(`${r.lanes} 条线 ${r.steps} 步`, `${countEn(r.lanes, 'line')}, ${countEn(r.steps, 'step')}`)),
+        h('span', { class: 'muted small' }, r.saved_by ? People.chip(r.saved_by) : '?', ` · ${r.saved_at ? when(r.saved_at) : t('时间不详', 'unknown time')} · ` + t(`${r.lanes} 条线 ${r.steps} 步`, `${countEn(r.lanes, 'line')}, ${countEn(r.steps, 'step')}`)),
         h('span', { class: 'grow' }), look, compare, restore),
       r.note ? h('p', { class: 'olRevNote' }, r.note) : null, detail);
   })));
@@ -1087,7 +1087,7 @@ async function load() {
   const d = state.editable ? drafts.get(draftKey()) : null;
   offer = d?.data && JSON.stringify(d.data) !== base ? d : null;
   if (d && !offer) drafts.drop(draftKey());
-  $('me').textContent = meText(state.me);
+  People.showMe($('me'), state.me);
   $('auth').textContent = state.me ? t('退出', 'Sign out') : t('登录', 'Sign in');
   $('auth').href = state.me ? '/logout' : '/login.html';
   $('groupBar').classList.toggle('hide', groupButtons($('group'), state.groups, group, switchGroup) < 2);

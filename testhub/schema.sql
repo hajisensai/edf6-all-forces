@@ -275,6 +275,15 @@ CREATE TABLE IF NOT EXISTS mission_maps (
   at INTEGER NOT NULL
 );
 
+-- Nicknames and avatars (src/profile.js): what the pages show for an account; the other tables keep its login name.
+CREATE TABLE IF NOT EXISTS profiles (
+  user TEXT PRIMARY KEY,              -- the account's login name
+  name TEXT NOT NULL DEFAULT '',      -- '': the login name is shown
+  name_key TEXT UNIQUE,               -- the name without width, case and spaces: no two accounts look the same
+  avatar TEXT NOT NULL DEFAULT '',    -- R2 avatars/<avatar>; '': none
+  updated_at INTEGER NOT NULL
+);
+
 -- A revision read costs one row even when the board has hundreds of items.
 CREATE TABLE IF NOT EXISTS decision_revision (
   id INTEGER PRIMARY KEY CHECK (id = 1),

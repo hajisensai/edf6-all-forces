@@ -82,7 +82,7 @@ async function load() {
   state = answer;
   designs = design && design.group === state.group ? design.rows : [];
   group = state.group;
-  $('me').textContent = meText(state.me);
+  People.showMe($('me'), state.me);
   $('auth').textContent = state.me ? stT('退出', 'Sign out') : stT('登录', 'Sign in');
   $('auth').href = state.me ? '/logout' : '/login.html';
   $('add').classList.toggle('hide', !state.editable);
@@ -354,7 +354,7 @@ function reader(r) {
     !r.goal && !r.enemies && !r.body && !r.handoff ? h('p', { class: 'muted' }, stT('还没有写内容。', 'No mission details yet.')) : null,
     designs.some((d) => d.missions.includes(r.id)) ? usedDesigns(r.id) : null,
     h('p', { class: 'muted' }, info ? [LABEL.link, stT('：', ': '), stepText(info)] : null, info && r.mission ? ' · ' : null, r.mission ? [LABEL.mission, stT('：', ': '), mapLabel(r.mission)] : null),
-    r.updated_by ? h('p', { class: 'muted' }, stT(`最后修改：${r.updated_by}`, `Last edited by ${r.updated_by}`)) : null);
+    r.updated_by ? h('p', { class: 'muted' }, stT(`最后修改：${People.name(r.updated_by)}`, `Last edited by ${People.name(r.updated_by)}`)) : null);
 }
 
 // ---- the editor ----
@@ -374,7 +374,7 @@ function openMission(id, { focus = false, editOriginal = false } = {}) {
   const base = fieldsOf(r);
   const d = drafts.get(draftKey(id));
   edit = { id, version: r.version, after: null, base, cur: d?.cur ? { ...base, ...d.cur } : { ...base }, problem: null };
-  if (d?.cur && d.version !== r.version && !same(d.cur, base)) edit.problem = { kind: 'stale', text: stT(`你上次在这一关写的草稿（${ago(d.at)}）之后，${r.updated_by || '别人'}又保存过它。`, `${r.updated_by || "Another editor"} saved changes after your local draft (${ago(d.at)}).`) };
+  if (d?.cur && d.version !== r.version && !same(d.cur, base)) edit.problem = { kind: 'stale', text: stT(`你上次在这一关写的草稿（${ago(d.at)}）之后，${People.name(r.updated_by) || '别人'}又保存过它。`, `${People.name(r.updated_by) || "Another editor"} saved changes after your local draft (${ago(d.at)}).`) };
   else if (d?.cur && !same(d.cur, base)) edit.problem = { kind: 'restored', text: stT(`已恢复你上次没保存的改动（${ago(d.at)}）。`, `Restored your unsaved changes (${ago(d.at)}).`) };
   if (d?.cur && same(d.cur, base)) drafts.drop(draftKey(id));
   build(focus);
@@ -524,7 +524,7 @@ function build(focus) {
       isNew ? null : usedDesigns(e.id),
       h('div', { class: 'stField' }, h('label', { for: 'f-link' }, LABEL.link), link, outlineLink),
       h('div', { class: 'stField' }, h('label', { for: 'f-mission' }, LABEL.mission), h('div', { class: 'row tight' }, series, map), mapNote),
-      !isNew && edit.id != null && rowOf(e.id)?.updated_by ? h('p', { class: 'muted small' }, stT(`最后修改：${rowOf(e.id).updated_by}`, `Last edited by ${rowOf(e.id).updated_by}`)) : null)),
+      !isNew && edit.id != null && rowOf(e.id)?.updated_by ? h('p', { class: 'muted small' }, stT(`最后修改：${People.name(rowOf(e.id).updated_by)}`, `Last edited by ${People.name(rowOf(e.id).updated_by)}`)) : null)),
   h('div', { class: 'stBar' }, saveBtn, stateText, h('button', { type: 'button', class: 'btn ghost small', onclick: closeEditor, title: 'Esc' }, stT('收起', 'Collapse')),
     h('span', { class: 'grow' }), tools));
   e.refs = { problem, saveBtn, stateText };

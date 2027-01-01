@@ -7,6 +7,7 @@
 // level plan, the story list and the story outline, so what the groups write can be shown to anyone.
 import { loadAccounts, checkLogin, makeSession, readSession, basicUser, secretMatches } from './auth.js';
 import { mapsRoute } from './maps.js';
+import { listProfiles, profileRoute } from './profile.js';
 import { HttpError, json, body } from './http.js';
 import { clean, planRoute } from './plan.js';
 import { storyRoute } from './story.js';
@@ -43,7 +44,7 @@ export const REPORT_STATUSES = ['open', 'doing', 'verify', 'done', 'closed'];
 // And the external review page (/rate.html, src/review.js): anyone reads and scores the published outlines.
 const PUBLIC_ASSETS = new Set(['/login.html', '/login.js', '/style.css', '/download.html', '/download.js', '/chunked-download.mjs', '/pack-download.mjs',
   '/plan.html', '/plan.js', '/story.html', '/story.js', '/outline.html', '/outline.js', '/outline-versions.js', '/groups.js',
-  '/rate.html', '/rate.js', '/doc-language.js', '/doc-errors.js', '/ui.js', '/design.html', '/design.js']);
+  '/rate.html', '/rate.js', '/doc-language.js', '/doc-errors.js', '/ui.js', '/people.js', '/design.html', '/design.js']);
 const SESSION_DAYS = 60;
 // Developers only (src/decisions.js, src/devreports.js): anyone else asking for them goes back to the test page.
 const DEV_PAGES = new Map([['/decisions', '/decisions.html'], ['/decisions.html', '/decisions.html'], ['/decisions.js', '/decisions.js'],
@@ -180,6 +181,7 @@ async function route(request, env) {
   // Named document reads use the same visibility rules for visitors and account holders.
   // Invalid Basic credentials must still get a 401.
   if (method === 'GET' && (me || !request.headers.get('authorization'))) {
+    if (path === '/api/profiles') return json(await listProfiles(env, me));
     if (path === '/api/missions') return json({ me, missions: MISSIONS });
     const read = { '/api/plan': planRoute, '/api/story': storyRoute, '/api/outline': outlineRoute, '/api/design': designRoute };
     if (Object.hasOwn(read, path)) {
@@ -197,6 +199,11 @@ async function route(request, env) {
   if (DEV_PAGES.has(path) && method === 'GET') {
     if (!dev) return redirect('/');
     return env.ASSETS.fetch(new Request(new URL(DEV_PAGES.get(path), url), request));
+  }
+  if (path === '/api/profile' || path === '/api/profile/avatar' || path.startsWith('/avatar/')) {
+    const out = await profileRoute(request, env, me, accounts, path);
+    if (out) return out;
+    throw new HttpError(404, 'not found');
   }
   if (path === '/api/maps' || path.startsWith('/api/maps/')) return mapsRoute(request, env, me, path);
   if (path === '/api/decisions' || path.startsWith('/api/decisions/')) {
