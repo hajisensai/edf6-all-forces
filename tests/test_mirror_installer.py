@@ -24,6 +24,12 @@ def release_zip(path: Path) -> int:
 
 
 class StableMirrorTest(unittest.TestCase):
+    def test_standalone_entry_uses_only_stdlib(self):
+        import subprocess
+        import sys
+        subprocess.run([sys.executable, '-E', '-S', mirror.__file__, '--help'],
+                       stdout=subprocess.DEVNULL, check=True)
+
     tag = 'v2.10.3'
     version = '2.10.3'
 
