@@ -124,6 +124,21 @@ struct Layer {
         return Wrap(nullptr,s,0,0,size,0,maxW,0,maxLines,false);
     }
 private:
+    static bool Wide(wchar_t c) noexcept { return c>=0x2E80; }
+    static bool Latin(wchar_t c) noexcept { return (c>=L'0' && c<=L'9') || (c>=L'A' && c<=L'Z') || (c>=L'a' && c<=L'z') || (c>=0xC0 && c<0x250); }
+    static bool NoStart(wchar_t c) noexcept { return c && std::wcschr(L"\x3001\x3002\xFF0C\xFF0E\xFF1A\xFF1B\xFF01\xFF1F\xFF09\x300D\x300F\x3011\x300B\x3009\x201D\x2019\x2026\x00B7\x30FB\x30FC,.:;!?)]%",c)!=nullptr; }
+    static bool NoEnd(wchar_t c) noexcept { return c && std::wcschr(L"\xFF08\x300C\x300E\x3010\x300A\x3008\x201C\x2018([",c)!=nullptr; }
+    // May a row end before s[at]? 2: at a word or list mark (a space, 、 , \x00B7); 1: between two characters of CJK text;
+    // 0: no. A Latin word is never parted from the CJK one after it ("IP 地址", "Steam 编号", "IPアドレス").
+    static int BreakBefore(const wchar_t* from,const wchar_t* at) noexcept {
+        const wchar_t* a=at-1;
+        const wchar_t* b=at;
+        while(*b==L' ')++b;
+        while(a>from && *a==L' ')--a;
+        if(NoStart(*b) || NoEnd(*a) || (Latin(*a) && Wide(*b)))return 0;
+        if(at[-1]==L' ' || *at==L' ' || *a==L'\x3001' || *a==L',' || *a==L'\x00B7')return 2;
+        return Wide(*a) && !(*b>=0xDC00 && *b<0xE000) ? 1 : 0;
+    }
     static int Wrap(Layer* to,const wchar_t* s,float x,float y,float size,std::uint32_t argb,float maxW,float lineStep,
                     int maxLines,bool bold) noexcept {
         if(!s || !*s || !(maxW>0.f) || maxLines<=0)return 0;
@@ -140,15 +155,23 @@ private:
             if(*p==L'\n'){++p;++rows;continue;}
             float w=0.f;
             const wchar_t* end=p;
-            const wchar_t* lastSpace=nullptr;
+            const wchar_t* mark=nullptr;
+            const wchar_t* any=nullptr;
+            float markAt=0.f;
             while(*end && *end!=L'\n'){
+                const int may=end>p ? BreakBefore(p,end) : 0;
+                if(may==2){mark=end;markAt=w;}
+                else if(may==1)any=end;
                 const float cw=advance(*end);
                 if(w+cw>maxW && end>p)break;
-                if(*end==L' ' || *end==L'\x3001' || *end==L',' || *end==L'\x00B7')lastSpace=end+1;
                 w+=cw;
                 ++end;
             }
-            if(*end && *end!=L'\n' && lastSpace && lastSpace>p && rows+1<maxLines)end=lastSpace;
+            // at a mark, unless that leaves the row half empty and CJK text can be parted further on
+            if(*end && *end!=L'\n' && rows+1<maxLines) {
+                if(mark && (markAt*2.f>=maxW || !any || any<mark))end=mark;
+                else if(any)end=any;
+            }
             if(to){
                 wchar_t line[armory::kTextMost]{};
                 std::size_t len=static_cast<std::size_t>(end-p);

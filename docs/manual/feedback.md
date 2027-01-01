@@ -32,7 +32,7 @@
 上面的文件合计按安装器的上限裁剪。**发出前打码**，游戏内和安装器用同一套规则（`src/feedback_redact.h`、`tools/testhub.py` `Redactor`）：
 
 - `[DirectNet]` 的 `Key`（直连暗号）、`PublicAddress`、`HostAddress` 只写 `<set>` / `<not set>`，注释掉的旧值也一样。别的段的 `Key` 是热键，照发。
-- 日志和 ini 里的 IPv4 / IPv6 地址、「域名:端口」、上面两个键里的域名换成 `<addr1>`、`<addr2>`……，同一个地址在一份反馈里是同一个代号，端口保留。
+- 日志和 ini 里的 IPv4 / IPv6 地址、域名换成 `<addr1>`、`<addr2>`……，同一个地址在一份反馈里是同一个代号，端口保留。域名先从整个包里学（上面两个键、「域名:端口」、「host '……'」），学到的在每一份里出现都换；「host '……'」引号里的不论是什么都换。
   `127.*`、`0.0.0.0`、`::1`、版本号和时间不动。
 
 其余**原样发送**：可能有玩家名、Steam 编号、房间信息和文件夹路径。截图不打码。安装器另外发的崩溃转储是内存片段，没法打码，里面可能有这些内容。
@@ -54,6 +54,6 @@
 
 F10 是系统菜单键，窗口过程把它吞掉，否则窗口会进菜单状态、游戏停住。
 
-测试：`feedback_core`、`feedback_send`（本机假服务器）、`feedback_box`、`feedback_installer`（与 Python 版机器号、zip、打码对照）。实机：
+测试：`feedback_core`、`feedback_send`（本机假服务器）、`feedback_box`、`feedback_run`（验收脚本的等待）、`feedback_installer`（与 Python 版机器号、zip、打码对照）。实机：
 `python tests/autopilot/feedback_run.py OUT`，自动转到笔记本，假测试站和游戏在同一台机器上。载入了 EDF6Autopilot 时插件拒绝向正式测试站发送；
 地址只能由它的 `probe feedback url` 设成 `http://127.0.0.1:端口`，ini 没有这个键。

@@ -68,6 +68,27 @@ struct Rig {
     void Menu(int current) { ps.current=current;s.popup=Popup::actions;popup::Check(s,ps); }
 };
 
+// A text over several rows: where they end (src/armory_logic.h Layer::SayWrapped).
+void Wrapping() {
+    static Layer l;
+    const auto rows=[](const wchar_t* s,float chars,int most) {
+        Reset(l);
+        const int n=l.SayWrapped(s,0,0,10,0,chars*10.f,10,most);
+        Check(n==l.nt && n==Layer::WrappedRows(s,10,chars*10.f,most),"as many rows as WrappedRows says");
+        std::wstring all;
+        for(int i=0;i<l.nt;++i)all+=(i ? L"|" : L"")+std::wstring(l.texts[i].s);
+        return all;
+    };
+    Check(rows(L"直连地址只写有没有设置，IP 地址换成代号",14,4)==L"直连地址只写有没有设置，|IP 地址换成代号","IP 地址 stays whole");
+    Check(rows(L"可能有玩家名、Steam 编号、房间信息",11,4)==L"可能有玩家名、|Steam 编号、房间信息","Steam 编号 stays whole");
+    Check(rows(L"部屋の設定でIPアドレスを記号に",9,4)==L"部屋の設定で|IPアドレスを記号に","nor is IPアドレス parted");
+    Check(rows(L"一二三四五六七八。九十",8,4)==L"一二三四五六七|八。九十","no row starts with a full stop");
+    Check(rows(L"一二三四五六「七八九」",7,4)==L"一二三四五六|「七八九」","or ends with an opening quote");
+    Check(rows(L"地、二三四五六七八九十",8,4)==L"地、二三四五六七|八九十","a mark at its start does not leave a row empty");
+    Check(rows(L"alpha beta gamma delta",7,4)==L"alpha beta|gamma delta","Latin text at its spaces");
+    Check(rows(L"困难 \x00B7 任务编号 \x00B7 联机房间",12,4)==L"困难 \x00B7 任务编号 \x00B7|联机房间","a list at its marks");
+}
+
 void Opening() {
     // the key that opened the screen (still held) does not fire; released and pressed again it does
     State s;
@@ -329,6 +350,7 @@ void StockPictures() {
 
 int main() {
     i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts
+    Wrapping();
     Opening();
     Popups();
     Drawing();

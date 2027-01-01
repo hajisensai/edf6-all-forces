@@ -62,4 +62,20 @@ private:
     bool held_=false,wantFree_=false,wantShow_=false;
 };
 
+// 框占着键鼠手柄：从打开起，到关框那一刻按着的键都松开（最多再等五秒）为止。鼠标和输入一起还：先还了鼠标，
+// 等松键的这段时间里游戏锁着光标却收不到位移，攒下来的会在还回输入时变成一次猛转。
+struct Hold {
+    bool open=false,draining=false;
+    ULONGLONG drainSince=0;
+    bool Mine() const noexcept { return open || draining; }
+    void Take() noexcept { open=true;draining=false; }
+    void Shut(ULONGLONG now) noexcept { open=false;draining=true;drainSince=now; }
+    // 该还了（只说一次）。keys：关框时按着的还有没松的。
+    bool Over(bool keys,ULONGLONG now) noexcept {
+        if(!draining || (keys && now-drainSince<5000))return false;
+        draining=false;
+        return true;
+    }
+};
+
 }  // namespace crew::feedback

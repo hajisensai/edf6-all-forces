@@ -138,6 +138,19 @@ static void Mouse() {
     m.Frame(true);focusByte=0;m.Lock(true);m.Frame(false);
     CHECK(!m.Held() && !freeByte && !showByte && centred==3);
     focusByte=1;
+    // 关框时还按着键：输入没还，鼠标也还扣着；松开时一起还，只居中一次（feedback.cpp GiveBack、Frame 的次序）
+    fb::Hold h;
+    const auto frame=[&](bool keys,ULONGLONG now){const bool over=h.Over(keys,now);if(over)m.Frame(false);m.Frame(h.Mine());return over;};
+    CHECK(!frame(true,0) && !m.Held());
+    h.Take();frame(false,1000);m.Lock(true);
+    h.Shut(1000);
+    for(ULONGLONG t=1016;t<2000;t+=16){CHECK(!frame(true,t) && m.Held() && freeByte && showByte && centred==3);m.Lock(true);}
+    CHECK(frame(false,2000) && !m.Held() && !freeByte && !showByte && centred==4 && freeWhenCentred);
+    CHECK(!frame(false,2016) && centred==4);
+    h.Take();frame(false,3000);h.Shut(3000);
+    CHECK(!frame(true,7999) && m.Held() && frame(true,8000) && !m.Held());   // 一直不松的键最多等五秒
+    h.Take();frame(false,9000);h.Shut(9000);frame(true,9016);h.Take();        // 还没还完又打开：一直扣着
+    CHECK(!frame(false,9032) && m.Held());
 }
 static void Redacted() {
     CHECK(fb::OurFile("EDF6Coop.ini") && fb::OurFile("edf6vehiclecrew.packs.ini") && !fb::OurFile("EDF6CoopX.ini") && !fb::OurFile("EDF6VR.log"));
@@ -145,6 +158,12 @@ static void Redacted() {
     const std::string wide="\xFF\xFE"+[]{const std::wstring w=L"[DirectNet]\r\nKey = \x6697\x53F7 1\r\nHostAddress=Play.Example.net:27015\r\n[CopyArmor]\r\nKey=F6\r\n";
         return std::string(reinterpret_cast<const char*>(w.data()),w.size()*2);}();
     CHECK(r.Ini(wide)=="[DirectNet]\r\nKey =<set>\r\nHostAddress=<set>\r\n[CopyArmor]\r\nKey=F6\r\n");
+    r.Learn("Key = 1\nlink to late.example.com:27015: refused",false);          // 后面才露出端口的域名，前面的也换
+    CHECK(r.Log("late.example.com, xlate.example.com")=="<addr1>, xlate.example.com");
+    CHECK(r.Log("cannot resolve host 'nas'; host '127.0.0.1' host 'open\n")=="cannot resolve host '<addr2>'; host '127.0.0.1' host 'open\n");
+    r=fb::Redactor{};
+    CHECK(r.Ini(";[DirectNet]\n;Key=old\nKey=live\n[CopyArmor]\nKey=F6\n")==";[DirectNet]\n;Key=<set>\nKey=<set>\n[CopyArmor]\nKey=F6\n");
+    CHECK(r.Ini(wide).size());
     CHECK(r.Log("connect to play.example.net:27015 at 203.0.113.9:27015")=="connect to <addr1>:27015 at <addr2>:27015");
     CHECK(r.Log("again 203.0.113.9")=="again <addr2>");      // 同一个地址同一个代号
 }
@@ -157,10 +176,12 @@ int main(int argc,char** argv) {
         for(std::size_t n=0;(n=std::fread(part,1,sizeof(part),f))>0;)all.append(part,n);
         std::fclose(f);
         fb::Redactor r;
-        for(std::size_t at=0;at<all.size();) {
+        for(const bool learn:{true,false})for(std::size_t at=0;at<all.size();) {
             const std::size_t end=(std::min)(all.find('\x1E',at),all.size());
             const std::string_view one=std::string_view(all).substr(at,end-at);
-            out+=(one.substr(0,1)=="I" ? r.Ini(one.substr(1)) : r.Log(one.substr(1)))+'\x1E';
+            const bool ini=one.substr(0,1)=="I";
+            if(learn)r.Learn(one.substr(1),ini);
+            else out+=(ini ? r.Ini(one.substr(1)) : r.Log(one.substr(1)))+'\x1E';
             at=end+1;
         }
         if(fopen_s(&f,argv[2],"wb") || !f)return 2;

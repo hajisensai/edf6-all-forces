@@ -278,10 +278,10 @@ struct HeldKeys {
 
 // --- 渲染线程的状态 ---
 void LogLine(const char* s) noexcept { Log("%s",s); }
-struct State {
+struct State : Hold {
     Courier courier{&LogLine};
     box::Box box;
-    bool open=false,draining=false,keyWas=true,escaped=false;
+    bool keyWas=true,escaped=false;
     std::unique_ptr<armory::View> view;
     uigpu::Renderer renderer;
     uitext::Labels labels;
@@ -301,7 +301,7 @@ struct State {
     Where where;
     wchar_t toast[armory::kTextMost]{};
     bool toastBad=false;
-    ULONGLONG toastUntil=0,drainSince=0;
+    ULONGLONG toastUntil=0;
     stepfresh::Step frameSeen=0;
     ULONGLONG frameAt=0;        // 任务上一次走一步是什么时候，0 不在任务里
 };
@@ -408,7 +408,8 @@ void ReadShot(State& s,ID3D11DeviceContext* context) {
 
 void Open(State& s,IDXGISwapChain* chain,ID3D11Device* device,ID3D11DeviceContext* context) {
     if(s.open)return;
-    s.open=true;s.draining=false;s.undrawn=0;
+    s.Take();
+    s.undrawn=0;
     edf::HoldInput(true);
     AcquireSRWLockExclusive(&eventLock);events.clear();ReleaseSRWLockExclusive(&eventLock);
     taking.store(true,std::memory_order_release);
@@ -427,14 +428,14 @@ void Open(State& s,IDXGISwapChain* chain,ID3D11Device* device,ID3D11DeviceContex
 }
 void Close(State& s) noexcept {
     if(!s.open)return;
-    s.open=false;s.draining=true;s.drainSince=GetTickCount64();
+    s.Shut(GetTickCount64());
     s.held.Take();
     textInput.Open(window,false);
     Log("FEEDBACK closed: %zu characters kept, phase %d",s.box.editor.Text().size(),static_cast<int>(s.box.draft.phase));
 }
 void GiveBack(State& s) noexcept {
-    if(!s.draining || (s.held.Any() && GetTickCount64()-s.drainSince<5000))return;
-    s.draining=false;
+    if(!s.Over(s.draining && s.held.Any(),GetTickCount64()))return;
+    mouse.Frame(false);         // 先居中再给输入
     taking.store(false,std::memory_order_release);
     edf::HoldInput(false);
 }
@@ -608,7 +609,7 @@ void Frame(State& s,IDXGISwapChain* chain) {
     }
     Subclass(chain);
     GiveBack(s);                // 这两件不等画面：画不成的时候输入和鼠标也要还得回去
-    mouse.Frame(s.open);
+    mouse.Frame(s.Mine());
     const Config& c=Cfg();
     const int key=c.feedbackKey;
     const bool down=key>0 && InFront() && Down(key) && !Down(VK_MENU),edge=down && !s.keyWas;

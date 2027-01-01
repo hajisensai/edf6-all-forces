@@ -42,7 +42,9 @@ struct Ready {
 class Courier {
 public:
     using LogFn=void(*)(const char*) noexcept;
-    explicit Courier(LogFn log) noexcept : log_(log) {}
+    using StartFn=HANDLE(*)(LPTHREAD_START_ROUTINE,void*) noexcept;     // 起后台线程；测试换成起不来的
+    static HANDLE Start(LPTHREAD_START_ROUTINE run,void* self) noexcept { return CreateThread(nullptr,0,run,self,0,nullptr); }
+    explicit Courier(LogFn log,StartFn start=&Start) noexcept : log_(log),start_(start) {}
     ~Courier() { Stop(2000); }
     Courier(const Courier&)=delete;
     Courier& operator=(const Courier&)=delete;
@@ -66,6 +68,7 @@ private:
     Outcome Post(const std::string& machine,const std::string& boundary,const std::string& body) noexcept;
     bool Aborted() const noexcept { return stop_.load() || cancel_.load(); }
     LogFn log_;
+    StartFn start_;
     std::mutex lock_;
     std::condition_variable wake_;
     std::deque<Job> jobs_;

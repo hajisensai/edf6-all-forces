@@ -238,7 +238,7 @@ Shot Shrink(const Shot& shot,unsigned w,unsigned h) {
 
 Logs Collect(const Folders& from,bool (*stop)(void*),void* ctx) {
     Logs out;
-    std::vector<Source> in,settings;
+    std::vector<Source> in;
     Redactor redact;
     const auto stopped=[&]{return stop(ctx);};
     // 读到并收下了：true。mark：日志里一次运行的第一行，空的整个要；*started：找到了那一行。
@@ -250,16 +250,9 @@ Logs Collect(const Folders& from,bool (*stop)(void*),void* ctx) {
         const std::wstring path=folder+L"\\"+name;
         if(!(log ? ReadRun(path,mark,&s.data,&s.modified,&found) : ReadTail(path,4u<<20,&s.data,&s.modified)))return false;
         if(started)*started=found;
-        if(log)s.data=redact.Log(s.data);
         in.push_back(std::move(s));
         return true;
     };
-    // ini 在前：日志里要找的域名从它来。包里排在日志后面。
-    for(const Found& f:List(from.plugins,L"*.ini")) {
-        if(!OurFile(Utf8(f.name)) || !add(from.plugins,f.name,"Plugins/",false))continue;
-        in.back().data=redact.Ini(in.back().data);
-    }
-    settings.swap(in);
     for(const Found& f:List(from.plugins,L"*.log")) {
         if(stopped())return out;
         const std::string name=Utf8(f.name);
@@ -269,9 +262,13 @@ Logs Collect(const Folders& from,bool (*stop)(void*),void* ctx) {
         if(!add(from.plugins,f.name,"Plugins/",true,kRunMarks[ours ? 0 : 1],&started) || started)continue;
         add(from.plugins,f.name+L".1","Plugins/",true,kRunMarks[ours ? 0 : 1]);   // 轮换过：本次运行的开头在上一段里
     }
-    std::move(settings.begin(),settings.end(),std::back_inserter(in));
+    for(const Found& f:List(from.plugins,L"*.ini"))if(OurFile(Utf8(f.name)))add(from.plugins,f.name,"Plugins/",false);
     for(const Found& f:List(from.game,L"*.log"))add(from.game,f.name,"game/",true);
-    for(const Found& f:List(from.game,L"ModLoader.ini"))if(add(from.game,f.name,"game/",false))in.back().data=redact.Ini(in.back().data);
+    for(const Found& f:List(from.game,L"ModLoader.ini"))add(from.game,f.name,"game/",false);
+    // 都读进来了再打码：一份里学到的域名，每一份里都换
+    const auto ini=[](const Source& s){return !s.log;};
+    for(const Source& s:in){if(stopped())return out;redact.Learn(s.data,ini(s));}
+    for(Source& s:in){if(stopped())return out;s.data=ini(s) ? redact.Ini(s.data) : redact.Log(s.data);}
     const std::wstring mods=from.plugins.substr(0,from.plugins.find_last_of(L'\\'));
     for(const Found& f:List(mods,L".edf6*.json"))if(f.size<(4u<<20))add(mods,f.name,"Mods/",false);
     std::string versions=from.versions+"os: "+WindowsName()+"\r\ntime: "+Stamp(std::time(nullptr))+"\r\n\r\n";
@@ -294,10 +291,17 @@ Logs Collect(const Folders& from,bool (*stop)(void*),void* ctx) {
 void Courier::Push(Job job) {
     std::lock_guard<std::mutex> hold(lock_);
     if(stop_.load())return;
-    if(!job.letter){++packing_;job.draft=draft_.load();}
+    if(!thread_)thread_=start_(&Thread,this);
+    if(!thread_) {              // 没有人做：当场算失败，不留在队里；下次再交时重新起线程
+        if(log_)log_("FEEDBACK the worker thread could not be started");
+        if(job.letter){outcome_=Outcome{};outcome_.result=Result::packFailed;done_=true;}
+        else {ready_=Ready{};shot_.reset();zip_.reset();}
+        return;
+    }
+    const bool pack=!job.letter;
+    if(pack)job.draft=draft_.load();
     jobs_.push_back(std::move(job));
-    if(!thread_)thread_=CreateThread(nullptr,0,&Thread,this,0,nullptr);
-    if(!thread_ && log_)log_("FEEDBACK the worker thread could not be started");
+    if(pack)++packing_;
     wake_.notify_one();
 }
 void Courier::Pack(std::unique_ptr<Shot> shot,bool logs,Folders from) {

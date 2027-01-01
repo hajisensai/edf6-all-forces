@@ -97,7 +97,7 @@ class Steps:
     def __init__(self, game: str, out: Path, site: Site, gate: drive.Gate) -> None:
         self.game, self.out, self.site, self.gate = game, out, site, gate
         self.checks: list[dict] = []
-        self.seen = len(self.log())
+        self.since = len(self.log())
 
     def log(self) -> list[str]:
         return [r for r in drive.crew_rows(self.game) if 'FEEDBACK' in r]
@@ -107,28 +107,39 @@ class Steps:
         print('ok  ' if ok else 'FAIL', name, '' if ok else detail, flush=True)
         return bool(ok)
 
+    def act(self, what, *args) -> None:  # noqa: ANN001, ANN002
+        """Something done to the game: what row() waits for comes after it."""
+        self.since = len(self.log())
+        what(*args)
+
     def ask(self, text: str) -> None:
+        self.act(self._ask, text)
+
+    def press(self, key: str) -> None:
+        self.act(drive.key, self.game, key, 200, self.gate)
+
+    def _ask(self, text: str) -> None:
         drive.command(self.game, 'probe feedback ' + text, self.gate)
         end = time.time() + 15
         path = os.path.join(drive.plugins(self.game), drive.NAME + '.cmd')
         while time.time() < end and os.path.exists(path) and os.path.getsize(path):    # one command file at a time
             time.sleep(0.1)
 
-    def row(self, pattern: str, seconds: float = 20) -> str:
-        """The next of the plugin's FEEDBACK rows matching `pattern`, '' when none came."""
+    def row(self, pattern: str, seconds: float = 20, since: int | None = None) -> str:
+        """The first of the plugin's FEEDBACK rows after the last act (or row number `since`) matching `pattern`, '' when
+        none came. Looking uses no row up: what was asked or waited for before does not matter."""
         end = time.time() + seconds
+        since = self.since if since is None else since
         while True:
-            rows = self.log()
-            for i in range(self.seen, len(rows)):
-                if re.search(pattern, rows[i]):
-                    self.seen = i + 1
-                    return rows[i]
-            if time.time() >= end:
-                return ''
+            found = next((r for r in self.log()[since:] if re.search(pattern, r)), '')
+            if found or time.time() >= end:
+                return found
             time.sleep(0.25)
 
     def packed(self) -> bool:
-        row = self.row('FEEDBACK packed', 60)
+        """The picture and logs of the box now open: packed since its open row, however long ago that was."""
+        opened = [i for i, r in enumerate(self.log()) if 'FEEDBACK open:' in r]
+        row = self.row('FEEDBACK packed', 60, opened[-1] if opened else self.since)
         return self.check('the picture and the logs are ready', 'packed: ok 1' in row, row)
 
     def mouse(self) -> str:
@@ -137,9 +148,9 @@ class Steps:
         return found[1] + (found[2] or '') if found else ''
 
     def state(self) -> str:
-        self.seen = len(self.log())
-        self.ask('state')
-        return self.row('FEEDBACK state:')
+        since = len(self.log())
+        self._ask('state')
+        return self.row('FEEDBACK state:', since=since)
 
     def picture(self, name: str):  # noqa: ANN201 - PIL.Image
         img = drive.capture(self.gate.started.hwnd)
@@ -205,13 +216,12 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
     def go() -> None:
         try:
             time.sleep(12)
-            s.seen = len(s.log())
             s.ask('url ' + s.site.url)
             s.check('the fake site is set', s.row('FEEDBACK test server 127.0.0.1'))
             s.picture('1-mission')
             mouse = s.mouse()
             s.check('the state says how the mouse is', mouse and 'kept' not in mouse, mouse)
-            drive.key(s.game, '79', 200, s.gate)
+            s.press('79')
             opened = s.row('FEEDBACK open: a new draft')
             s.check('F10 opens it in the mission', 'scene mission' in opened, opened)
             s.packed()
@@ -247,7 +257,6 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
             s.check("the mouse is a mission's again", after == mouse, f'{mouse} then {after}')
             s.ask('open')
             s.check('the draft is kept in the next mission', s.row('FEEDBACK open: the kept draft'))
-            state = s.state()
             s.packed()
             state = s.state()
             s.check('its text too', f'characters {len(TEXT)}' in state, state)
@@ -304,11 +313,10 @@ def hq_steps(s: Steps, result: dict):  # noqa: ANN201
     def go() -> None:
         try:
             time.sleep(12)
-            s.seen = len(s.log())
             s.ask('url ' + s.site.url)
             before = s.picture('8-hq')
             mouse = s.mouse()
-            drive.key(s.game, '79', 200, s.gate)
+            s.press('79')
             opened = s.row('FEEDBACK open')
             s.check('F10 opens it in the HQ', 'scene hq' in opened, opened)
             s.packed()
@@ -322,7 +330,7 @@ def hq_steps(s: Steps, result: dict):  # noqa: ANN201
             s.check('sent from the HQ', f'id {ID}' in sent, sent)
             if s.check('one post', len(s.site.got) == 1, len(s.site.got)):
                 judge_report(s, s.site.got[0], before, boxed, 'hq')
-            drive.key(s.game, '79', 200, s.gate)
+            s.press('79')
             s.check('F10 closes it', s.row('FEEDBACK closed'))
             time.sleep(1)
             s.picture('10-hq-after')
