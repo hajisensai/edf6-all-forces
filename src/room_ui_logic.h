@@ -73,7 +73,7 @@ inline bool HomeOpenDue(bool hasInput,bool seen,bool packAsked) noexcept {
 // Two screen objects of the hooked classes can run OnUpdate in the same frames: the HQ's pack switch (pack_switch.cpp)
 // closes the HQ and the script builds the next HQ at once, and the old one keeps updating through its close (the
 // 2026-11-27 run: ~0.27 s of frames from both after every switch). The menu follows one object; a newer one replaces it
-// and the replaced one is retired: its frames pass straight through (nothing of the menu run on it)
+// and the replaced one is retired: its frames are the stock update alone (nothing of the menu run on it)
 // until its destructor runs (Unretire). Without that every frame alternated between the two, forgetting the menu on each. When the followed
 // object itself ends first (its destructor), every retired one may be followed again (ClearRetired): an older object
 // still alive is then the only screen.

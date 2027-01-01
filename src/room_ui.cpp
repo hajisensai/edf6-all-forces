@@ -309,12 +309,23 @@ void Opened() noexcept {
     for(int i=0;i<st.menu.unitCount;++i)refused+=st.menu.unit[i].refused+st.menu.unit[i].crewRefused;
     Log("ROOMUI support units read: %d (%d values the parsers refused, shown as the default)",st.menu.unitCount,refused);
 }
+// The screen object 整备 was opened on already (KeepArmory), cleared by that object's destructor (HqGoneHook / RoomGoneHook): a new screen at its
+// address is a new screen (every return from a mission builds a new HQ: docs/re/worldmap-hq-open-re.md §1; every room
+// created / joined a new HUiRoom).
+std::atomic<unsigned char*> autoTried{nullptr};
+// 整备 dropped, nothing committed. Its screen object may run on (a room kept through a mission): not seen yet then, so
+// 整备 opens on its next frame, input or not (else neither it nor the stock layout would be drawn until the input came).
+void DropArmory() noexcept {
+    armoryui::Forget();st.armoryTake=false;
+    autoTried.store(nullptr);
+}
+
 // --- The screen object changed (another room, the HQ, a new instance, one ended by its destructor): its menu goes ---
 // The old object is never touched (it may be gone): nothing drawn is taken back from it.
 // MissionStart drops it too, but does not prove the screen object died (online rooms can be retained): the screen stays
 // followed until Follow sees another object or its destructor ran.
 void ForgetMenu() noexcept {
-    armoryui::Forget();st.armoryTake=false;
+    DropArmory();
     HidePreview();
     if(LeaveOnForget(st.switches))roomsync::LeaveRoomSync();
 }
@@ -325,7 +336,7 @@ void Forget() noexcept {
     followedGone.store(false);
 }
 // True: `self` is the screen followed (its frame runs the menu); false: one the menu left for a newer object, still
-// running (the old HQ through its close after a pack switch): its frame passes straight through.
+// running (the old HQ through its close after a pack switch): its frame is the stock update alone.
 bool Follow(unsigned char* self,bool room) noexcept {
     if(followedGone.exchange(false) && st.self) {
         Log("ROOMUI screen %p (%s) ended (its destructor ran): forgotten",st.self,st.room ? "room" : "HQ");
@@ -338,7 +349,7 @@ bool Follow(unsigned char* self,bool room) noexcept {
         staleFrames.fetch_add(1);
         return false;
     case Track::Replaced:
-        Log("ROOMUI screen %p (%s) replaced by %p (%s): the old one's frames pass through until it ends",
+        Log("ROOMUI screen %p (%s) replaced by %p (%s): the old one's frames run without the menu until it ends",
             st.self,st.room ? "room" : "HQ",self,room ? "room" : "HQ");
         staleFrames.store(0);
         break;
@@ -374,10 +385,6 @@ void OpenArmory(unsigned char* self,armoryui::Where where,int tab=-1,bool waitIn
 armoryui::Where Here() noexcept { return st.room ? armoryui::Where::room : armoryui::Where::hq; }
 
 // --- 整备 kept open on the screen (room_ui_logic.h HomeOpenDue) ---
-// The screen object it was opened on, cleared by that object's destructor (HqGoneHook / RoomGoneHook): a new screen at its
-// address is a new screen (every return from a mission builds a new HQ: docs/re/worldmap-hq-open-re.md §1; every room
-// created / joined a new HUiRoom).
-std::atomic<unsigned char*> autoTried{nullptr};
 Shared* __fastcall ApplyInfoTarget(ApplyInfo* info) noexcept { return info->target; }
 void* const kApplyInfoVtable[]={reinterpret_cast<void*>(&ApplyInfoTarget)};
 // `button` pressed by the stock ButtonApply (kAutoMissionSigs); nullptr when done, else why not.
@@ -433,11 +440,18 @@ void KeepArmory(unsigned char* self,bool hasInput) noexcept {
 // the preview put back.
 std::uint64_t Off(Screen& screen,unsigned char* self,void* ctx) noexcept {
     if(armoryui::IsOpen())Log("ROOMUI 整备 closed: Enabled turned off");
-    armoryui::Forget();st.armoryTake=false;
+    DropArmory();
     PublishHome();
     HidePreview();
     roompreview::TickPreview(false);
     return screen.next(self,ctx);
+}
+// The screen's own update with its input taken out of a copy of its ctx (`input` in its place: none, or the keyless one).
+std::uint64_t NextWithInput(Screen& screen,unsigned char* self,const void* ctx,void* input) noexcept {
+    alignas(16) unsigned char copy[kCtxSize];
+    std::memcpy(copy,ctx,kCtxSize);
+    std::memcpy(copy+kCtxInput,&input,sizeof(input));
+    return screen.next(self,copy);
 }
 std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     UseTextLanguage();   // every frame of the room / HQ screens (the menus draw from here; no mission tick runs in them)
@@ -445,7 +459,8 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
         Log("ROOMUI a mission started since the last screen frame: the room is left, the menu dropped");
         ForgetMenu();
     }
-    if(!Follow(self,screen.room))return screen.next(self,ctx);   // a replaced object finishing: nothing of the menu
+    // A replaced object finishing: nothing of the menu, and under 整备 no key for its buttons either (they are not drawn).
+    if(!Follow(self,screen.room))return ctx && HomeOn(screen) ? NextWithInput(screen,self,ctx,nullptr) : screen.next(self,ctx);
     PvpRoomTick();       // capability advertisement only; native team changes stay on the game-thread PvpFrame
     RoomPvpTick();       // this member's faction pick, the host's settings and start lock (room_pvp.cpp)
     Outfit41RoomTick();   // the EDF4.1 outfit told to the room (outfit41.cpp)
@@ -485,12 +500,9 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     const bool take=st.armoryTake || mapAsked || (home && !pack);
     std::uint64_t result;
     if((take || pack) && ctx) {
-        alignas(16) unsigned char copy[kCtxSize];
         alignas(16) static unsigned char keyless[worldmapui::kInputCopy];   // UI thread only
         void* const input=pack && worldmapui::CopyStripped(static_cast<const unsigned char*>(ctx),keyless,0xFFFFFFFFu) ? keyless : nullptr;
-        std::memcpy(copy,ctx,kCtxSize);
-        std::memcpy(copy+kCtxInput,&input,sizeof(input));
-        result=screen.next(self,copy);
+        result=NextWithInput(screen,self,ctx,input);
     } else result=screen.next(self,ctx);
     if(mapAsked)armoryui::MapPressed(OpenMissionSelect(self));
     if(hasInput && (armoryui::IsOpen() || !st.armoryTake)) {

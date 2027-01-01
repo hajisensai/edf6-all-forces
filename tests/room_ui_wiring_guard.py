@@ -81,16 +81,16 @@ check(src.count('roomsync::LeaveRoomSync()') == 2 and re.search(r'if\(sw\.leave\
 off = body(src, 'std::uint64_t Off(Screen& screen,unsigned char* self,void* ctx) noexcept')
 for call in ('ToggleHeld(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'OpenArmory(', 'ShowPreview', 'memset'):
     check(call not in off, f'an off frame does not call {call}')
-check('screen.next(self,ctx)' in off and 'armoryui::Forget();' in off,
+check('screen.next(self,ctx)' in off and 'DropArmory();' in off and 'armoryui::Forget();' in body(src, 'void DropArmory() noexcept'),
       'an off frame chains with the real ctx and closes 整备 (nothing committed)')
 # 整备 (armory.h): its screen identity follows the destructors and the forgetting.
 check(frame.find('st.armoryTake=armoryui::Frame(self,hasInput,ToggleHeld());') < frame.find('const bool take=') and
       'const bool take=st.armoryTake || mapAsked || (home && !pack);' in frame and 'const bool pack=home && PackSwitchAsked()' in frame,
       "整备's frame before the input decision; its claim, the select's press and home take the screen's input")
-check(frame.find('const bool take=') < frame.find('screen.next(self,copy)'), 'the input decided before the screen updates')
+check(frame.find('const bool take=') < frame.find('result=NextWithInput('), 'the input decided before the screen updates')
 for hook in ('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)', 'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags)'):
     check('armoryui::ScreenGone(self);' in body(src, hook), f'{hook}: 整备 never draws on a destroyed screen')
-check('armoryui::Forget();' in body(src, 'void ForgetMenu() noexcept'), 'a forgotten screen closes 整备')
+check('DropArmory();' in body(src, 'void ForgetMenu() noexcept'), 'a forgotten screen closes 整备')
 check('if(!press || !armoryui::Install())' in install, '整备 only with the button press its ways out need: both screens whole stock else')
 check('roomdialog::Build(' not in src and 'roomdialog::Apply(' not in src and 'OpenMenu' not in src and 'DrawMenu' not in src,
       'the loadout dialog chain and the layout overlay are gone (整备 replaces them)')
@@ -103,9 +103,9 @@ check('followed.store(self);' in follow, 'the followed screen published for the 
 # pass straight through (room_ui_logic.h ScreenTrack) instead of alternating "replaced by".
 check(re.search(r'case Track::Stale:[^}]*?return false;', follow) is not None and 'ClearRetired(track);' in follow,
       'a retired screen is not followed again (until the followed one ends)')
-follow_at = frame.find('if(!Follow(self,screen.room))return screen.next(self,ctx);')
+follow_at = frame.find('if(!Follow(self,screen.room))return ctx && HomeOn(screen) ? NextWithInput(screen,self,ctx,nullptr) : screen.next(self,ctx);')
 check(follow_at >= 0 and all(follow_at < frame.find(c) for c in ('PvpRoomTick();', 'PlanSwitches(', 'PublishHome();')),
-      "a retired screen's frame chains straight to its own update before anything of the menu")
+      "a retired screen's frame is its own update alone, without input under 整备, before anything of the menu")
 auto_at = frame.find('KeepArmory(self,hasInput);')
 check(0 <= follow_at < frame.find('armoryui::TakeOpenAsk()') < auto_at < frame.find('st.armoryTake=armoryui::Frame('),
       "a retired screen never opens 出击准备 by itself; it opens after the map's ask, before 整备's frame")
@@ -123,7 +123,7 @@ pending_coop = body(src, 'bool CoopStillToLoad() noexcept')
 check('!HasDllExport(path,"EDF6CoopGetMemberAttributeApi")' in pending_coop and
       '!GetModuleHandleW(L"EDF6Coop.dll")' in pending_coop,
       'reverse load order: new Coop ABI allowed, only unloaded old/unknown Coop refused')
-check('s.next=reinterpret_cast<UpdateFn>(current);' in chain and 'screen.next(self,copy)' in frame,
+check('s.next=reinterpret_cast<UpdateFn>(current);' in chain and 'screen.next(self,copy)' in body(src, 'std::uint64_t NextWithInput('),
       'the room chains the current slot, including a Coop already loaded')
 
 # A menu save is one write and one reload (not one per key on the UI thread), all lines or none.

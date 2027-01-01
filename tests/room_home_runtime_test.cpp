@@ -190,16 +190,26 @@ void EveryWayIn() {
         resetAsked.store(true);armoryOpen=false;   // a mission started; the room object outlived it
         RoomFrame(screen,p.self,p.ctx);
         Check(opens==3 && !lastInput,"back from a mission on the same object");
+        // the same object kept through a mission, its input not back yet: nothing stock is drawn, so 整备 must be there
+        Input(p,false);RoomFrame(screen,p.self,p.ctx);
+        resetAsked.store(true);
+        RoomFrame(screen,p.self,p.ctx);
+        Check(opens==4 && openWaiting && !lastInput,"a kept screen without its input after a mission: 整备 opened, waiting (never an empty screen)");
         // that object destroyed, another at its address
         (which ? HqGoneHook : RoomGoneHook)(p.self,1);
         Input(p,false);RoomFrame(screen,p.self,p.ctx);
-        Check(opens==4 && openWaiting && !lastInput,"a new screen at a dead one's address is opened on from its first frame");
+        Check(opens==5 && openWaiting && !lastInput,"a new screen at a dead one's address is opened on from its first frame");
         // the next screen while the old one finishes
         Page next;Input(next,true);
         armoryOpen=false;RoomFrame(screen,next.self,next.ctx);
-        Check(opens==5 && !lastInput,"the next screen");
+        Check(opens==6 && !lastInput,"the next screen");
+        Input(p,true);
+        const int before=updates;
+        Check(RoomFrame(screen,p.self,p.ctx)==7 && updates==before+1 && opens==6 && !lastInput,
+              "the replaced one finishing: its update runs without input (its buttons are not seen), nothing opened");
+        testConfig.enabled=false;
         RoomFrame(screen,p.self,p.ctx);
-        Check(opens==5 && lastCtx==p.ctx,"the replaced one finishing: passed through, nothing opened");
+        Check(lastCtx==p.ctx,"the plugin off: the replaced one with its own input");
     }
 }
 void PackSwitch() {
@@ -229,6 +239,9 @@ void EnabledOff() {
     testConfig.enabled=false;
     RoomFrame(screens[0],p.self,p.ctx);
     Check(!homeHq && !homeRoom && !armoryOpen && lastCtx==p.ctx && syncLeaves==1,"Enabled=0: the plugin off, the screen its own");
+    testConfig.enabled=true;Input(p,false);opens=0;
+    RoomFrame(screens[0],p.self,p.ctx);
+    Check(opens==1 && openWaiting,"on again without the input: 整备 is there");
 }
 void Member() {
     Reset();
