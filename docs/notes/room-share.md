@@ -1,19 +1,19 @@
 # 房间一键分享 / 一键加入
 
 - 代码：`src/room_share.cpp` 是游戏侧，`src/room_share_logic.h` 是纯逻辑（测试 `tests/room_share_test.cpp`）。
-- 入口只有两处，都在 `src/room_ui.cpp`：Frame 里的一行 `roomshare::RoomShareTick`，InstallRoomUi 里的 `InstallRoomShare`。所以只在 `RoomLoadout=1` 时可用。
+- 入口只有两处，都在 `src/room_ui.cpp`：Frame 里的一行 `roomshare::RoomShareTick`，InstallRoomUi 里的 `InstallRoomShare`。复制和粘贴由整备调用 `CopyInviteDirect` / `PasteInviteDirect`（`src/armory.cpp`，按钮和快捷键同一条路），结果写在整备的提示条里。
 - 用户原话见 `docs/feedback/feedback-1129-room-share.md`。
 
 ## 按键
 
-- **Ctrl+Shift+C**（房间画面）：复制邀请。
+- **Ctrl+Shift+C**（整备的房间页，同「复制邀请」按钮）：复制邀请。
   - 邀请包括房间码、Steam 链接、加入方法和所需房间协议，按 HUD 语言写。
-  - 不在联机房间（Steam 会话里没有 lobby）时只弹提示，不复制。
+  - 不在联机房间（Steam 会话里没有 lobby）时只提示，不复制。
 - **Ctrl+Shift+V**（总部 / 房间画面）：从剪贴板加入。
   - 依次识别房间码、`steam://joinlobby/2291060/...` 链接、18 位 lobby 号。
   - 房间码的协议和本机不同就拒绝，并说明房间需要的协议。
-  - 确认后交给游戏。
-- 生效条件：画面可输入、整备 / 对战菜单都没开、游戏在前台。按住不放只算一次。
+  - 认出房间就交给游戏，不再另问。
+- `+connect_lobby`（好友列表里点「加入游戏」启动游戏时 Steam 给的命令行）：本部画面第一次有输入、游戏在前台时加入，每次运行只看一次。
 
 ## 直连（EDF6Coop DirectNet）
 

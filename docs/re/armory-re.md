@@ -24,15 +24,17 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
 
 ## 3. 输入所有权与生命周期
 
-- 打开：F2（`RoomLoadoutKey`）/ L3+R3（`RoomLoadoutButton`，经游戏的手柄表读取）或画面菜单里的原生按钮。原生按钮的文字是 `Tx::roomTitle`，改为「整备」（英文 ARMORY）。H（按钮机制见 `docs/re/room-native-menu-re.md`）
+- 打开：`room_ui.cpp KeepArmory`，没有玩家可见的入口或开关。F2（`RoomLoadoutKey`）/ L3+R3（`RoomLoadoutButton`，经游戏的手柄表读取）等同首层返回：开 / 关系统菜单。2026-10-19 到 2027-01-01 之间画面菜单里有过一个原生「整备」按钮，已删（见 `docs/re/room-native-menu-re.md`）。H
 - 打开期间，以及关闭后关闭键仍按住时，`room_ui.cpp` 用把 `ctx+8`（有效的 `UiInput*`）置空的 ctx 副本调用画面的 OnUpdate：游戏自己的「不是输入所有者」状态，网络、成员、聊天照常运行。H（与旧菜单相同的机制，已实机用过）
 - 整备自己读输入：键盘（`edf::AsyncKey`，游戏在前台且地图没占用按键时）、鼠标（窗口子类化拿滚轮和字符，只在需要输入文字时）、第一个 XInput 手柄。M（未实机）
 - 关闭时机：
   - 自己的键（Esc / B / 关闭键）；
   - 画面失去输入（`GetInput 0x8DAD00` 用真实 ctx 返回空：游戏弹窗、子画面、过场）——此时各页 `Commit` 后关闭；M
   - 画面对象换了或其析构函数跑了（`RoomGoneHook` / `HqGoneHook` 调 `armoryui::ScreenGone`，Draw 侧立刻不再画在它上面，并释放 GPU 资源）；H（析构钩子本身见 `docs/re/room-ui-re.md`）
-  - 任务开始（`ResetRoomUi` → 下一帧 `ForgetMenu` → `armoryui::Forget`，不提交）；`Enabled` / `RoomLoadout` 运行中改成 0（`Off`）。H（代码路径）
-- 整备是本部和房间自己的画面（`AutoSortiePrep=1`，2026-12-22 取代「每个画面对象自动打开一次」）：玩家反馈「这个页面还是会出现。」，原因是旧做法只开一次，地图按普通返回、关掉整备之后就露出原版本部。现在 `room_ui.cpp KeepArmory` 从画面第一帧起保持打开，原版布局不画（`armory.cpp` 的 Draw 链）也收不到输入；首层返回开系统菜单，由插件替玩家按下原版按钮；弹窗和子画面盖上来时整备在下面等。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
+  - 任务开始（`ResetRoomUi` → 下一帧 `ForgetMenu` → `armoryui::Forget`，不提交）；`Enabled` 运行中改成 0（`Off`）；显卡画不出整备（`gpuBroken`，原版画面和它的输入一起还回去）。H（代码路径）
+- 整备是本部和房间自己的画面（2026-12-22 取代「每个画面对象自动打开一次」）：玩家反馈「这个页面还是会出现。」，原因是旧做法只开一次，地图按普通返回、关掉整备之后就露出原版本部。现在 `room_ui.cpp KeepArmory` 从画面第一帧起保持打开，原版布局不画（`armory.cpp` 的 Draw 链）也收不到输入；首层返回开系统菜单，由插件替玩家按下原版按钮；弹窗和子画面盖上来时整备在下面等。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
+- 2027-01-01 又有「我又回到原版的房间页面了」：ini 里留下了 `AutoSortiePrep=0`（很可能是测试放的临时 ini 没有还原；那个漏洞已补，具体哪一刻写进去的没有查到）。两个开关 `AutoSortiePrep` / `RoomLoadout` 退役，原版菜单只剩两种情况会出现，且都是整个画面原样：本版地址核对不上（日志 `REFUSED`），或显卡画不出整备。接管按画面分别判断（`armoryui::SetHome(hq,room)`）：某个画面的 OnUpdate 没接上（旧版 EDF6Coop 还没加载时的房间）就只有它保持原版，不会出现既不画原版也没有整备的空画面。安装结束就先设一次，第一次 Draw 早于第一次 OnUpdate 也不露原版布局。H（`tests/room_home_runtime_test.cpp`）；实机 L
+- 切任务包的那一帧，本部的 OnUpdate 要读到自己的输入（`pack_switch.cpp HqUpdate`），给它的是按键全部去掉的输入副本（`worldmapui::CopyStripped`），看不见的焦点按钮不会被还按着的键触发。H（代码路径）
 - 原版整备页（`lyt_HUiHQSoldierSelect.sgo`）的创建处只有三类：本部布局 `LYT_HUIHQMAIN` 的 `ButtonGotoSelectArmy` 与分屏的 `ButtonGotoSelectArmy2P_1/_2`；`HUiRoom::OnRequest_Equipment` `0x8FC020`（注册处 lea `0x8F2F9B`）；`HUiLobby::OnRequest_Equip` `0x8EC020`（lea `0x8E3C9A`）。`lyt_HUiHQWeaponSelect.sgo` 只从兵种页里面进。本部的按钮不画不响应，房间和大厅的两处 lea 改指整备。任务失败、重试、暂停的布局里没有整备入口。H（静态）
 
 ## 4. 整备方案：写玩家装备与支援配置

@@ -18,7 +18,7 @@ EDF.dll Steam 版 TimeDateStamp `0x678CCB46`（`bytes.py` 读 PE 头核对过）
 5. 每个组件的局部 4×4 矩阵在 **+0x170..+0x1AF**（平移在 +0x1A0/+0x1A4，缩放在对角线 +0x170/+0x184），area 在 **+0x1B0..+0x1BC**。绘制函数 `0x7EC790` 每帧都重新读这个矩阵；游戏自己运行时改按钮大小用的是 `0x7E7FA0 HUiButton::SetArea`。
    所以构建完以后用代码改每行的平移 / 缩放 / area，再隐藏或挪动子元素，就能做出紧凑行。不需要改布局文件。【证实（读取方式与 setter）/ 推断（子元素跟着父矩阵一起变换）】
 6. 阵营色块：最稳的做法是在每个面板下面用 `0x8456D0 CreateByName` 新建一个原版定义里已有的 TextField（`_pl_Name`），写字、写字色 +0x2B0。代码里没有任何地方按字符串查 `_pl_*`（.rdata 里没有这些宽字符串），所以多出来一个同名元素不会被原版逻辑误用。【证实（无引用）/ 推断（新建元素的序号与位置，需要核）】
-   要实心色块就得往布局里加定义，而 `Mods/UI/LYT_HUIONLINEROOM.SGO` 归 EDF6VehicleCrew（`tools/room_layout.py`，账本 owner `roomui`）。Coop **不能另外装一份**，只能和本仓库协调，在 room_layout.py 里加一条不进 layout_tree 的定义（像 `vcLoad` 那样）。
+   要实心色块就得往布局里加定义，而 `Mods/UI/LYT_HUIONLINEROOM.SGO` 2027-01-01 起 EDF6VehicleCrew 不再安装（安装器收回旧版装下的那份）。
 
 ---
 
@@ -109,6 +109,7 @@ setter：
 - `0x7E7FA0 HUiButton::SetArea(Button*, const float4* area)`：写 +0x1B0，再把按钮内部的 TextField（+0x220/+0x228 弱引用）按边距 `0x7EB770` 缩放。游戏自己在 `0x80F588` 运行时用它改按钮宽度（先把 +0x1B0 读出来，改 w，再写回）。【证实】面板是 Button（ButtonMasterBase 的类型是 "Button"），**改面板的 area 要用它**。
 - 平移 / 缩放：没有独立的 setter（没找到写 +0x1A0 的通用函数，只有 Init 一次性拷贝），直接写 `+0x1A0/+0x1A4`（x, y）和 `+0x170/+0x184`（sx, sy）。【证实（没有 setter）/ 推断（直接写是安全的：绘制每帧都读）】
 - TextField 字色 `+0x2B0..+0x2BC`（RGBA float），每帧乘进去。这一条已在本仓库 room_ui.cpp 实际用过。【证实（room-ui-re §7）】
+- **成员菜单**（转让房主、加好友、语音静音、踢人）是 `HUiRoom::OnRequest_Profile` `0x8FC790`，只读 `this`：`FindIndex 0x839600(room, "PlayersGroup")` → `0x89FB80` 取该下标的组 → `0x7F0010(组+0x228)` 取列表当前子项（`+8` weak_ptr 数组、`+0x18` 个数、`int +0x20` 当前下标）→ 子项 `+0x200` 的 UserPayload 经 `__RTDynamicCast` 转 `HUiRoom::MemberInfo`。选项回调捕获的是成员的弱引用，不再回读当前下标。所以按成员 id 找到子项、临时把当前下标指过去、调用、再还原，就能从别的界面打开它（`src/room_native.cpp OpenNativeMember`）。【证实（反汇编）/ 未实机】
 - 本仓库插件**从来不用代码改位置**：room_ui.cpp / room_layout.py 都是改布局数据，只用 +0x1F8、+0x2B0、贴图、文字。所以「用代码改矩阵」在本项目里没有先例，需要实机验证。
 
 ---
@@ -203,7 +204,7 @@ for i, panel:
 2. 用 `0x7F8BB0(tf, L"■ 红队", nullptr)` 写字（和原版填充用的是同一个函数），`tf+0x2B0` 写阵营色 RGBA；位置写 `+0x1A0/+0x1A4`（OneLine 放在 x≈356..412，即护甲和语音图标之间）。
 3. 阵营从哪里来：Coop 已有成员属性接口（`EDF6CoopGetMemberAttributeApi`）；按面板 +0x200 绑定的 MemberInfo 对应到成员，读阵营属性。
 - 证据 / 风险：.rdata 里没有任何 `_pl_*` 宽字符串，原版只按序号 +0x110 找子项【证实】。`0x8456D0` 给新元素的 +0x110 是多少还没核【推断】：如果恰好等于某个原版序号，`0x8E1950` 取的是链表里第一个匹配的，原版子项排在前面，所以仍会取到原版的那个【推断】。实现时应当记住新元素的指针，不要按序号去找。「■」字形字体里有没有也没核（没有就退回「[红]」这样的文字）。
-方案 B（实心色块）：需要一个 HUDIconTexture_skin 的 Layout 定义，配合本仓库的白贴图 + Skin_Texture 染色（room-ui-re §7/§8）。这要在本仓库 `tools/room_layout.py` 里加一条不进 layout_tree 的定义，因为 LYT_HUIONLINEROOM 的覆盖文件归 EDF6VehicleCrew。Coop 的代码要在定义不存在时不显示色块（`0x8456D0` 名字缺失时会消费 parent 并返回空）。
+方案 B（实心色块）：需要一个 HUDIconTexture_skin 的 Layout 定义，配合本仓库的白贴图 + Skin_Texture 染色（room-ui-re §7/§8）。这要在本仓库 `tools/room_layout.py` 里加一条不进 layout_tree 的定义，因为当时 LYT_HUIONLINEROOM 的覆盖文件归 EDF6VehicleCrew（2027-01-01 起已不安装）。Coop 的代码要在定义不存在时不显示色块（`0x8456D0` 名字缺失时会消费 parent 并返回空）。
 
 ---
 
