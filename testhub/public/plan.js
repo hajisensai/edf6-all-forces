@@ -114,7 +114,7 @@ function rowsHtml() {
       if (needle && !`${seq} ${title}`.toLowerCase().includes(needle)) continue;
       el = h('li', { class: 'new' },
         h('span', { class: 'seq' }, seq), h('span', { class: 'tag new' }, '新关卡'), h('b', {}, ' ', title),
-        p?.author ? h('span', { class: 'muted' }, ' · ', p.author) : null,
+        p?.author ? h('span', { class: 'muted' }, ' · ', People.chip(p.author)) : null,
         h('span', { class: 'acts' }, p ? button('看意见', () => showOnly('#' + p.id)) : null,
           w ? [moveButton(r, '新关卡「' + title + '」'), removeButton(r)] : null));
     }
@@ -217,11 +217,11 @@ function proposalCard(p, m, replies) {
     h('div', { class: 'row' },
       h('span', { class: `tag ${p.kind}` }, KIND[p.kind]), m ? h('span', { class: 'muted' }, missionName(m)) : null,
       m && state.digests.includes(m.key) ? button('看脚本', () => openDigest(m)) : null, status,
-      h('span', { class: 'muted' }, `#${p.id}${p.author ? ' · ' + p.author : ''} · ${when(p.created_at)}`, p.updated_at !== p.created_at ? ` · 改于 ${when(p.updated_at)}` : '')),
+      h('span', { class: 'muted' }, `#${p.id} · `, p.author ? [People.chip(p.author), ' · '] : null, when(p.created_at), p.updated_at !== p.created_at ? ` · 改于 ${when(p.updated_at)}` : '')),
     h('h3', {}, p.title),
     p.body ? h('pre', {}, p.body) : null,
     replies.map((r) => h('div', { class: 'reply' },
-      h('span', { class: 'muted' }, `${r.author ? r.author + ' · ' : ''}${when(r.at)}`),
+      h('span', { class: 'muted' }, r.author ? [People.chip(r.author), ' · '] : null, when(r.at)),
       w && (r.author === state.me.user || dev) ? button('删除', () => {
         if (confirm('删掉这条回复？')) act('/api/plan/reply-delete', { id: r.id }).catch(() => {});
       }) : null,
@@ -346,10 +346,11 @@ $('addNew').addEventListener('click', () => {
 
 async function load() {
   state = await api('/api/plan' + (group == null ? '' : '?group=' + encodeURIComponent(group)));
+  await People.ready;
   group = state.group;
   if (!state.editable) { pending = null; stopEdit(); }
   const me = state.me;
-  $('me').textContent = !me ? '未登录（只能查看）' : me.user + (me.role === 'dev' ? '（开发者）' : me.group ? `（${me.group} 组）` : '');
+  People.showMe($('me'), me);
   $('auth').textContent = me ? '退出' : '登录';
   $('auth').href = me ? '/logout' : '/login.html';
   $('groupBar').classList.toggle('hide', groupButtons($('group'), state.groups, state.group, (g) => {

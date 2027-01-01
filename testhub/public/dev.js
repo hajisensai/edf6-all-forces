@@ -66,7 +66,7 @@ function row(r) {
     resultBadge(r.result), statusBadge(r.status),
     h('span', { class: 'fbCase' }, r.case_title || `测试项 ${r.case_id}`),
     h('span', { class: 'fbSnip' }, (r.snippet || '').replace(/\s+/g, ' ')),
-    h('span', { class: 'fbMeta muted' }, r.author, r.machine_id ? ` · 机器 ${r.machine_id.slice(0, 8)}` : '',
+    h('span', { class: 'fbMeta muted' }, People.chip(r.author), r.machine_id ? ` · 机器 ${r.machine_id.slice(0, 8)}` : '',
       r.version ? ` · ${r.version}` : '', r.source === 'exe' ? ' · 安装器' : '',
       r.files ? ` · 附件 ${r.files}` : '', r.messages ? ` · 消息 ${r.messages}` : '',
       ' · ', h('time', { title: fmtTime(r.at) }, ago(r.last_at || r.at)))));
@@ -111,7 +111,7 @@ function statusSelect(current, withKeep) {
 }
 
 function timelineItem(m) {
-  const who = m.kind === 'withdraw' ? '提交者' : m.author;
+  const who = m.kind === 'withdraw' ? '提交者' : People.chip(m.author);
   return h('li', { class: 'tl tl-' + m.kind },
     h('div', { class: 'tlHead' }, h('b', {}, who), ' ', h('span', { class: 'badge' }, KIND[m.kind] || m.kind),
       m.status ? [' → ', statusBadge(m.status)] : null, ' ', h('span', { class: 'muted' }, fmtTime(m.at))),
@@ -144,7 +144,7 @@ function detail(d) {
       d.prev ? h('a', { href: '/dev?id=' + d.prev, class: 'btn small ghost', 'data-id': d.prev }, '上一条 #' + d.prev) : null,
       d.next ? h('a', { href: '/dev?id=' + d.next, class: 'btn small ghost', 'data-id': d.next }, '下一条 #' + d.next) : null),
     h('h2', {}, `#${r.id} `, resultBadge(r.result), ' ', statusBadge(r.status), ' ', r.case_title || `测试项 ${r.case_id}`),
-    h('p', { class: 'muted' }, `${r.author} · ${fmtTime(r.at)}`, r.version ? ` · 版本 ${r.version}` : '', r.source ? ` · 来源 ${r.source}` : ''),
+    h('p', { class: 'muted' }, People.chip(r.author), ` · ${fmtTime(r.at)}`, r.version ? ` · 版本 ${r.version}` : '', r.source ? ` · 来源 ${r.source}` : ''),
     r.machine_id ? h('p', { class: 'muted' }, `机器 ID ${r.machine_id}`, r.client ? ` · ${r.client}` : '') : null,
     h('div', { class: 'body fbNote' }, r.note || '（没写正文）'),
     d.files.length ? h('p', {}, '附件：', d.files.map((f, i) => [i ? '、' : '', h('a', { href: '/file/' + f.id }, f.name), ` (${fmtSize(f.size)})`])) : null,
@@ -206,5 +206,5 @@ function route() {
 }
 
 window.addEventListener('popstate', route);
-api('/api/missions').then((d) => { $('me').textContent = meText(d.me); }).catch(() => {});
+api('/api/missions').then((d) => { People.showMe($('me'), d.me); }).catch(() => {});
 route();

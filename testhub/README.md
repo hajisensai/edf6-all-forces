@@ -123,6 +123,15 @@ secret `ACCOUNTS = "user:password:role[:组名],..."`（role `tester` / `dev`；
 独立配置中的重名账号不会覆盖原有账号（包括密码、角色、分组和现有会话）；不同独立配置重名时按配置名排序，第一份生效。
 这些配置仅由 Cloudflare 管理员维护，不读取请求中的账号配置；密码不得写入源码或普通 vars。删除对应 secret 即撤销该账号。
 
+### 昵称和头像（/profile.html）
+
+点右上角自己的名字就能改。头像在浏览器里裁成 256×256 再上传（PNG / JPEG / WebP，服务器按文件内容判断类型，最大 512 KB），存 R2 `avatars/<随机编号>`，换掉后旧图即删。
+昵称最多 24 个字，留空恢复显示登录名；不分大小写、全半角和空格都不能与别人的昵称或登录名相同。
+
+只改页面上的显示：登录、权限、数据表、接口和 `testhub.py` 仍用登录名，鼠标停在昵称上能看到它。游客看不到作者，`GET /api/profiles` 对他们返回空列表。
+网页由 `public/people.js` 统一换成昵称和头像，新页面显示账号时用 `People.chip()` / `People.name()`。
+已有库先执行一次 `migrations/0017-profiles.sql`（可重复执行），再部署。测试 `test/profile.test.mjs`。
+
 ## 拍板台与反馈处理台（/decisions、/dev，只给开发者）
 
 照 fushi 的拍板台和 `/dev` 处理台搬来；代理的用法见 [docs/agent/decision-board.md](../docs/agent/decision-board.md)。

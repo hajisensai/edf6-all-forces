@@ -47,7 +47,7 @@ function error(text) {
 async function load() {
   state = await api('/api/design' + (group == null ? '' : '?group=' + encodeURIComponent(group)));
   group = state.group;
-  $('me').textContent = meText(state.me);
+  People.showMe($('me'), state.me);
   $('auth').textContent = state.me ? tr('退出', 'Log out') : tr('登录', 'Log in');
   $('auth').href = state.me ? '/logout' : '/login.html';
   $('add').classList.toggle('hide', !state.editable);
@@ -180,8 +180,8 @@ function reader(r) {
     part('side', r.side), part('look', r.look), part('body', r.body), part('refs', r.refs),
     stepLinks.length ? h('div', { class: 'stPart' }, h('h4', {}, LABEL.steps), h('ul', { class: 'dsLinks' }, stepLinks)) : null,
     missionLinks.length ? h('div', { class: 'stPart' }, h('h4', {}, LABEL.missions), h('ul', { class: 'dsLinks' }, missionLinks)) : null,
-    r.updated_by ? h('p', { class: 'muted small' }, tr(`最后由 ${r.updated_by} 于 ${ago(r.updated_at)} 修改`,
-      `Last edited by ${r.updated_by} · ${ago(r.updated_at)}`)) : null,
+    r.updated_by ? h('p', { class: 'muted small' }, tr(`最后由 ${People.name(r.updated_by)} 于 ${ago(r.updated_at)} 修改`,
+      `Last edited by ${People.name(r.updated_by)} · ${ago(r.updated_at)}`)) : null,
     state.editable ? h('button', { class: 'btn ghost small', type: 'button', onclick: () => openEntry(r.id, { focus: true, editOriginal: true }) }, tr('编辑原文', 'Edit original')) : null);
 }
 
@@ -197,8 +197,8 @@ function openEntry(id, { focus = false, editOriginal = false } = {}) {
   const restored = d && (d.version !== r.version || !same(d.cur, r)) ? d : null;
   edit = { id, version: restored ? d.version : r.version, base: fieldsOf(r), cur: fieldsOf(restored ? d.cur : r), problem: null };
   if (restored) edit.problem = d.version !== r.version
-    ? { kind: 'stale', text: tr(`恢复了你没保存的草稿；但这条设定在那之后被 ${r.updated_by || '别人'} 改过了。`,
-      `Your draft was restored. ${r.updated_by || 'Another editor'} has changed this entry since then.`) }
+    ? { kind: 'stale', text: tr(`恢复了你没保存的草稿；但这条设定在那之后被 ${People.name(r.updated_by) || '别人'} 改过了。`,
+      `Your draft was restored. ${People.name(r.updated_by) || 'Another editor'} has changed this entry since then.`) }
     : { kind: 'restored', text: tr(`恢复了你 ${ago(d.at)} 没保存的草稿。`, `Restored your draft · ${ago(d.at)}`) };
   build(focus);
   render();

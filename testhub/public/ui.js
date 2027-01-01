@@ -29,14 +29,8 @@ async function api(path, data) {
     throw Object.assign(new Error(docEn ? DocErrorEnglish(message, res.status) : message), { status: res.status });
   }
   if (docEn && out.translations) DocLang.add(out.translations);
+  if (data === undefined) await People.ready;
   return out;
-}
-
-function meText(me) {
-  if (typeof DocLang !== 'undefined' && DocLang.en) {
-    return !me ? 'Guest (read only)' : me.user + (me.role === 'dev' ? ' (developer)' : me.group ? ` (group: ${me.group})` : '');
-  }
-  return !me ? '未登录（只能查看）' : me.user + (me.role === 'dev' ? '（开发者）' : me.group ? `（${me.group} 组）` : '');
 }
 
 // A notice at the bottom of the page, read out by screen readers; `action` = {label, fn} adds a button (撤销).

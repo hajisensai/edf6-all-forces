@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>昵称和头像 · EDF 全军出击</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <h1>EDF 全军出击 · 昵称和头像</h1>
+    <nav aria-label="页面"><a href="/">测试</a> · <a href="/outline.html">剧情大纲</a> · <a href="/story.html">关卡策划</a> · <a href="/design.html">设定集</a></nav>
+    <span class="me"><span id="me"></span> · <a href="/logout">退出</a></span>
+  </header>
+  <section>
+    <h2>头像</h2>
+    <div class="row">
+      <span id="picture" class="profilePicture"></span>
+      <div>
+        <label for="file">选一张图片（自动裁成正方形）</label>
+        <input type="file" id="file" accept="image/*">
+        <p class="row"><button class="btn ghost" type="button" id="removePicture" disabled>去掉头像</button></p>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>昵称</h2>
+    <form id="form">
+      <label for="name">别人看到的名字（最多 24 个字，留空就显示登录名）</label>
+      <input type="text" id="name" autocomplete="nickname" disabled>
+      <p class="muted">登录名 <b id="login"></b> 不变，登录、安装器回传还是用它。</p>
+      <p class="row"><button class="btn" type="submit" id="save" disabled>保存昵称</button></p>
+    </form>
+  </section>
+  <p id="state" role="status" aria-live="polite"></p>
+</main>
+<script src="/people.js"></script>
+<script src="/profile.js"></script>
+</body>
+</html>

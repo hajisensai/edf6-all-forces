@@ -41,7 +41,7 @@ function reportHtml(r) {
   const files = r.files.map((f) => `<a href="/file/${f.id}">${esc(f.name)}</a><span class="muted">${size(f.size)}</span>`).join(' ');
   return `<div class="report" id="r${r.id}">
     <div class="row"><span class="badge r-${esc(r.result)}">${RESULT[r.result] || esc(r.result)}</span>${handling(r)}
-      <span class="muted">#${r.id} · ${esc(r.author)} · ${when(r.at)}${r.version ? ' · ' + esc(r.version) : ''}${r.source === 'exe' ? ' · 安装器回传' : ''}${r.machine_id ? ' · 机器 ' + esc(r.machine_id.slice(0, 12)) : ''}</span></div>
+      <span class="muted">#${r.id} · ${People.chip(r.author).outerHTML} · ${when(r.at)}${r.version ? ' · ' + esc(r.version) : ''}${r.source === 'exe' ? ' · 安装器回传' : ''}${r.machine_id ? ' · 机器 ' + esc(r.machine_id.slice(0, 12)) : ''}</span></div>
     ${r.client ? `<div class="muted">${esc(r.client)}</div>` : ''}
     ${r.note ? `<pre>${esc(r.note)}</pre>` : ''}
     ${files ? `<div class="files">${files}</div>` : ''}
@@ -80,7 +80,7 @@ function reportTable(reports, dev) {
     return `<tr class="${s === 'done' || s === 'closed' ? 'finished' : ''}"><td><a href="#r${r.id}">#${r.id}</a></td>
       <td><span class="badge r-${esc(r.result)}">${RESULT[r.result] || esc(r.result)}</span></td><td>${cell}</td>
       <td class="noteCell">${esc(note.length > 60 ? note.slice(0, 60) + '…' : note) || '<span class="muted">（只有附件）</span>'}</td>
-      <td class="muted">${esc(r.author)}</td><td class="muted">${when(r.at)}</td><td>${r.reply ? '✓' : ''}</td></tr>`;
+      <td class="muted">${People.chip(r.author).outerHTML}</td><td class="muted">${when(r.at)}</td><td>${r.reply ? '✓' : ''}</td></tr>`;
   }).join('');
   const done = reports.filter((r) => r.status === 'done').length;
   return `<p class="muted">共 ${reports.length} 条，已完成 ${done} 条。</p>
@@ -111,7 +111,8 @@ async function load() {
   const res = await fetch('/api/state', { cache: 'no-store' });
   if (res.status === 401) { location.href = '/login.html'; return; }
   state = await res.json();
-  $('me').textContent = state.me.user + (state.me.role === 'dev' ? '（开发者）' : '');
+  await People.ready;
+  People.showMe($('me'), state.me);
   $('devNav').classList.toggle('hide', state.me.role !== 'dev');
   renderBuilds(state.builds);
   renderCases(state.cases, state.reports);

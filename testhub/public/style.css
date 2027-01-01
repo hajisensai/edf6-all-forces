@@ -501,3 +501,9 @@ body.dragActive .olSteps { min-height: 40px; }
 .fbForm textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .fbForm select { width: auto; }
 @media (max-width: 640px) { .fbRow a { flex-wrap: wrap; } .fbSnip { flex-basis: 100%; white-space: normal; } }
+
+/* People (people.js): an account's avatar and name; /profile.html shows the avatar large. */
+.person { display: inline-flex; align-items: center; gap: 5px; vertical-align: bottom; max-width: 100%; overflow-wrap: anywhere; word-break: normal; }
+.avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; object-fit: cover;
+  background: var(--code); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; box-shadow: 0 0 0 1px var(--line); }
+.profilePicture .avatar { width: 96px; height: 96px; font-size: 40px; }
