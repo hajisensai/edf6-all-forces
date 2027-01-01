@@ -237,6 +237,17 @@ void Stalls() {
     const float b[3]={0.4f,0,0.3f};
     Check(!Stalled(p,b,1000+kStallMs-1),"half a metre in under the stall time: not yet");
     Check(Stalled(p,b,1000+kStallMs),"under a metre in the stall time: stalled");
+    // A valid upstairs destination is not an arrival downstairs. The
+    // agent can report a reachable path but provide no lateral direction.
+    const Corner upstairs[]={{0,0,0,0},{0,8,0,0}};
+    const float goal[]={0.f,8.f,0.f};
+    Progress stopped{};
+    for(std::uint64_t ms=1000;ms<=1000+kStallMs;ms+=100) {
+        float direction[3]{};
+        Check(Classify(upstairs,2,goal,nullptr,false,ms)==Path::reach,"vertical route remains a reach");
+        Check(!Heading(a,upstairs,2,1,a,direction),"same XZ on separate floors has no horizontal steer");
+        Check(Stalled(stopped,a,ms)==(ms==1000+kStallMs),"no heading still counts toward a stalled route");
+    }
     Progress q{};
     Stalled(q,a,1000);
     const float c[3]={1.2f,0,0};

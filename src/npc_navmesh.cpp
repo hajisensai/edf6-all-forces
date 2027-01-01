@@ -341,7 +341,10 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     }
     t.path=path;
     if(router==Router::grid){Restart(t.progress);return Outcome::grid;}
-    if(!Heading(steer,n>=2 ? corners : nullptr,n,k,pos,out.dir)){Restart(t.progress);return Outcome::stand;}
+    // A coincident corner on a different floor can have no horizontal
+    // heading for many ticks. This is still a walk request. Restarting its
+    // progress here prevented Stalled from ever handing it to the grid.
+    if(!Heading(steer,n>=2 ? corners : nullptr,n,k,pos,out.dir))return Outcome::stand;
     out.left=left;
     out.path=path;
     if(n>=2) {
