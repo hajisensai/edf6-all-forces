@@ -4292,6 +4292,7 @@
     "misc",
     "native-codec",
     "plugin-enemy",
+    "plugin-ports",
     "pylib-model",
     "test-data",
     "worldmap"
@@ -7548,6 +7549,7 @@
   },
   "map_dig_perf": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -7555,7 +7557,11 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -7638,6 +7644,7 @@
   },
   "map_resources": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -7645,7 +7652,9 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -25986,6 +25995,7 @@
   },
   "play_edge_margin_is_the_big_maps": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -25996,7 +26006,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"

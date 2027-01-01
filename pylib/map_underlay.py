@@ -1653,11 +1653,14 @@ def dispatch_problems(tf: hkfile.Tagfile) -> list[str]:
 def verify(mad: bytes) -> tuple[list[str], dict]:
     """(problems, stats) of a MAD's underlay bodies: every one static, filter info FILTER_INFO, orientation identity,
     position 0, a compound of one instance (`field_of`) of a height field whose fields, sizes and tree are consistent (hkheightfield.problems), the run-time memory of them
-    all under MEMORY_LIMIT; and no shape of the file that would assert once merged into a compound
+    added by this writer under MEMORY_LIMIT. A mounted stream pool survives strip and has its own fixed slot
+    budget. Include its bytes in the total and validate each field, without charging those bytes twice.
+    Check for shapes that would assert once merged into a compound
     (dispatch_problems)."""
     tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
     problems: list[str] = dispatch_problems(tf)
-    stats = dict(bodies=0, underlay_bodies=0, samples=0, memory=0)
+    stats = dict(bodies=0, underlay_bodies=0, samples=0, memory=0, pool_memory=0)
+    streamed: set[str] = set()
     for b in hkfile.Physics(tf).bodies():
         stats['bodies'] += 1
         if TAG not in b.name:
@@ -1684,7 +1687,20 @@ def verify(mad: bytes) -> tuple[list[str], dict]:
             problems.append(f'{b.name}: {msg}')
         r = hkheightfield.read(sh)
         stats['samples'] += r.res_x * r.res_z
-        stats['memory'] += hkheightfield.memory(sh)
-    if stats['memory'] > MEMORY_LIMIT:
-        problems.append(f"run-time memory {stats['memory']} bytes over {MEMORY_LIMIT}")
+        size = hkheightfield.memory(sh)
+        stats['memory'] += size
+        if b.name.lower().startswith(STREAM_PREFIX):
+            import streamworld as sw
+            if (b.name in streamed or (r.res_x, r.res_z, r.sx, r.sz) != (sw.SAMPLES, sw.SAMPLES, sw.CELL, sw.CELL)
+                    or size != hkheightfield.memory_of(sw.SAMPLES, sw.SAMPLES)):
+                problems.append(f'{b.name}: duplicate or invalid stream field')
+            else:
+                streamed.add(b.name)
+                stats['pool_memory'] += size
+    if streamed and (len(streamed) not in (sw.POOL, sw.STEEL_POOL) or
+                     streamed != {sw.body_name(i) for i in range(len(streamed))}):
+        problems.append('invalid stream field roster')
+    added = stats['memory'] - stats['pool_memory']
+    if added > MEMORY_LIMIT:
+        problems.append(f"run-time memory {added} bytes over {MEMORY_LIMIT}")
     return problems, stats
