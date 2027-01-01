@@ -3349,7 +3349,7 @@ K('RoomLoadoutButton', 'roomLoadoutButton', INT, '192',
   lo='0', hi='0xFFFF',
   note=('...and pad combination (XInput button bits, all held: 0xC0 L3 + R3; 0 none)',),
   ini=(
-      '; 手柄打开 / 关闭整备的系统菜单的组合键（XInput 按键位，加在一起 = 同时按下；按位含义同上面的 MapButton）：默认 192 = L3 + R3；0 = 不用手柄。')),
+      '; 手柄打开 / 关闭整备的系统菜单的组合键（XInput 按键位，加在一起 = 同时按下；按位含义同上面的 MapButton）：默认 192 = L3 + R3；0 = 不用手柄。',)),
 K('SupportDisabled', None, TEXT, '',
   read='src/support_config.cpp',
   ini=(

@@ -1,27 +1,21 @@
-// The room / HQ support loadout menu's screen: room_ui.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is
-// docs/re/room-ui-re.md (input, sub-screens, icons, layout) and docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 4.
+// The room's and the HQ's screen frame: room_ui.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is docs/re/room-ui-re.md
+// (input, sub-screens) and docs/re/armory-re.md.
 //
+// 整备 (armory.h) is the picture of both screens. There is no switch back to the stock menus (2027-01-01, the user: 「不是
+// 删了那个页面了吗」: AutoSortiePrep=0 left in an ini had them back); they show only where this build's addresses do not
+// check out (REFUSED in the log: that screen wholly as it is) or the GPU cannot draw 整备 (armory.h Installed).
 // Each frame of HUiRoom::OnUpdate (slot EDF+0x180AC48) / HUiHQMain::OnUpdate (slot EDF+0x1804DE0), on the UI thread:
-//   1. the toggle (keyboard VK + a pad combination read from the game's own pad table, room_ui_logic.h KeysDown /
-//      PadBits) opens 整备 (armory.h) over the menu model (room_menu.h, loaded from the ini), and armory.h Frame steps
-//      it. With AutoSortiePrep (the default) 整备 is the screen's own picture (armory.h SetHome): open from the screen's
-//      first frame to its last, waiting while something of the game's is over it, and the screen's stock layout is never
-//      drawn nor read. Without, it opens and closes over the stock menu;
-//   2. while open (and after closing until the closing key is up) the screen's update runs on a copy of its ctx with
-//      +8 (the effective UiInput*) null: the game's own "not the input owner" state (network, members, chat run on);
-//   3. after it: the room's pre-sync ticked (room_sync.h); 整备 itself is painted by armory.cpp from the screen's Draw slot.
+//   1. 整备 kept open on the screen (KeepArmory), from its first frame to its last, waiting while something of the game's is
+//      over it; armory.h Frame steps it. The screen's stock layout is never drawn;
+//   2. the screen's update runs on a copy of its ctx with +8 (the effective UiInput*) null: the game's own "not the input
+//      owner" state (network, members, chat run on), so its buttons, which nobody sees, take no key;
+//   3. after it: what 整备 asked of the screen (its mission select, one of its buttons, a member's menu), done the stock way,
+//      and the room's pre-sync ticked (room_sync.h). 整备 itself is painted by armory.cpp from the screen's Draw slot.
 // The stock loadout page (lyt_HUiHQSoldierSelect.sgo, the weapon select under it) is made in three places only: the HQ
-// layout's ButtonGotoSelectArmy (and split screen's ButtonGotoSelectArmy2P_1 / _2), HUiRoom::OnRequest_Equipment 0x8FC020
-// and HUiLobby::OnRequest_Equip 0x8EC020. The buttons are taken off (HideStockEntries), the two handlers' registrations
-// go to 整备 instead (RedirectEquip).
-// 2026-11-24 (docs/plans/plan-2026-11-24-ui-rewrite.md 阶段 2): the loadout menu is the 整备 screen (armory.h), drawn by the
-// plugin over the whole screen; the dialog chain (room_dialog_logic.h loadout pages) and the layout overlay are gone. This
-// file keeps what the screen frame owns: the toggle, the native 整备 button, the input taken away while 整备 is up, the
-// room's pre-sync.
-// The closed page draws nothing of ours (2026-10-25: the entry line it used to draw sat in HUiMainFrame's guide band,
-// over EDF6Coop's label): the entry is the native button.
-// Nothing is patched unless every address checks out (REFUSED in the log: both screens as they are). The slots are read
-// and chained, never assumed stock: EDF6Coop chains the room's too.
+// layout's buttons (never pressed: 2.), HUiRoom::OnRequest_Equipment 0x8FC020 and HUiLobby::OnRequest_Equip 0x8EC020, whose
+// registrations go to 整备 instead (RedirectEquip).
+// Nothing is patched unless every address checks out. The slots are read and chained, never assumed stock: EDF6Coop
+// chains the room's too.
 #include "keyconfig.h"
 #include "room_ui.h"
 #include "armory.h"
@@ -69,65 +63,16 @@ constexpr unsigned kHqSlot=0x1804DE0,kHqUpdate=0x89F740;       // HUiHQMain vtab
 constexpr unsigned kRoomGoneSlot=0x180AC68,kRoomGone=0x8F7510;  // calls ~HUiRoom 0x8F5950, then delete 0xCA0 bytes
 constexpr unsigned kHqGoneSlot=0x1804E00,kHqGone=0x89F480;      // ~HUiHQMain inline, then delete 0x810 bytes
 constexpr unsigned kGetInput=0x8DAD00;      // HUiBase::GetInput(this, ctx): ctx+8, nullptr while covered / in a transition
-constexpr unsigned kFindIndex=0x839600;     // HUiLayout: (this, const std::wstring* name) -> the first index or -1
-constexpr unsigned kComponentAt=0x839560;   // HUiLayout: (this, shared_ptr<ui::Component>* out, index), no cast
-constexpr unsigned kTextAt=0x8859C0;        // HUiLayout: (this, shared_ptr<HUiTextField>* out, index), null if no TextField
-constexpr unsigned kSetText=0x863690;       // HUiTextField::SetText(this, const wchar_t*): the literal text
 constexpr unsigned kFind=0x839FD0;          // HUiLayout: (this, shared_ptr<ui::Component>* out, const std::wstring* name)
-constexpr std::size_t kShown=0x1F8;         // a Component's shown flag (its constructor sets 1: 0x7E999C)
-constexpr std::size_t kTextFont=0x228;      // HUiTextField: SetText returns at once while it is null (0x863690)
-constexpr std::size_t kFontColour=0x2B0;    // HUiTextField: font colour RGBA float4 (0x8BC68C; drawn by 0x7F890C)
 constexpr std::size_t kCtxSize=0x18,kCtxInput=0x8;
-// The stock HQ appends menu buttons through this exact AddByName path; the new definition is not in layout_tree.
-constexpr unsigned kCreateButton=0x8456D0,kScreenWeak=0x811FC0,kMakeClick=0x8FB930,kAddAction=0x7EAA40,kSetButtonText=0x7F8BB0;
-constexpr unsigned kRoomActionTable=0x180AD10,kHqActionTable=0x1804E88;
-constexpr unsigned kHqActionDestroy=0x89F3F0,kHqActionInvoke=0x89F690;
-constexpr unsigned kEnableComponent=0x7EE280,kHasFocus=0x7EBDB0,kFocusComponent=0x7EB360;
 constexpr std::size_t kComponentEnabled=0x70; // native nav's current state; +71 is the public setter's pending state
-constexpr std::size_t kButtonLabel=0x220;   // HUiButton's native weak_ptr<ui::TextField> (0x83B96A / 0x83B97C)
-constexpr const wchar_t* kNativeEntryName=L"vcLoad";
 constexpr unsigned kPadTable=0x2136530;     // two slots of a pointer per pad channel (0x1188315)
 
 struct Sig { unsigned rva; const unsigned char* bytes; std::size_t size; };
 // The functions called, by their first bytes, and the instructions the offsets above come from.
 const unsigned char kGetInputSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x83,0xB9,0xD8,0x00,0x00};
-const unsigned char kFindIndexSig[]={0x40,0x53,0x48,0x83,0xEC,0x40,0x4C,0x8B,0xC2,0x48,0x8D,0x54,0x24,0x20,0xE8,0x1D};
-const unsigned char kComponentAtSig[]={0x40,0x57,0x48,0x83,0xEC,0x30,0x48,0x8B,0xFA,0x48,0x8D,0x54,0x24,0x20,0xE8,0x8D};
-const unsigned char kTextAtSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x30,0x48};
-const unsigned char kSetTextSig[]={0x48,0x83,0xB9,0x28,0x02,0x00,0x00,0x00,0x74,0x11,0x48,0x85,0xD2,0x75,0x07,0x48};
 const unsigned char kFindSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x40,0x48};
-const unsigned char kFontColourSig[]={0x89,0x81,0xB0,0x02,0x00,0x00};                       // 0x8BC68C: mov [rcx+2B0h],eax
-const unsigned char kFontDrawSig[]={0xF3,0x0F,0x10,0x9B,0xBC,0x02,0x00,0x00};               // 0x7F890C: movss xmm3,[rbx+2BCh]
-const unsigned char kShowSig[]={0xC6,0x87,0xF8,0x01,0x00,0x00,0x01};                        // 0x7E999C: mov byte [rdi+1F8h],1
-const Sig kDrawSigs[]={{kGetInput,kGetInputSig,sizeof(kGetInputSig)},{kFindIndex,kFindIndexSig,sizeof(kFindIndexSig)},
-    {kComponentAt,kComponentAtSig,sizeof(kComponentAtSig)},{kTextAt,kTextAtSig,sizeof(kTextAtSig)},
-    {kSetText,kSetTextSig,sizeof(kSetTextSig)},{kFind,kFindSig,sizeof(kFindSig)},{0x8BC68C,kFontColourSig,sizeof(kFontColourSig)},
-    {0x7F890C,kFontDrawSig,sizeof(kFontDrawSig)},{0x7E999C,kShowSig,sizeof(kShowSig)}};
-// These contracts are independent of the hotkey overlay: a refused native entry keeps the existing menu usable.
-const unsigned char kCreateButtonSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C};
-const unsigned char kScreenWeakSig[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x4C,0x8B,0x41,0x10,0x48,0x8B};
-const unsigned char kMakeClickSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x6C,0x24,0x20,0x48,0x89,0x54,0x24,0x10,0x56};
-const unsigned char kAddActionSig[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x05};
-const unsigned char kSetButtonTextSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x55,0x57,0x41,0x54,0x41,0x56};
-const unsigned char kEnableComponentSig[]={0x88,0x51,0x71,0xC3};
-const unsigned char kHasFocusSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0x8B,0x89,0x88,0x00,0x00,0x00};
-const unsigned char kFocusComponentSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x55,0x57,0x41,0x56,0x48,0x8D};
-const unsigned char kFocusEnabledSig[]={0x41,0x80,0x79,0x70,0x00}; // 0x7F02D9: native next-focus candidate eligibility
-const unsigned char kButtonLabelControlSig[]={0x4C,0x8B,0x81,0x28,0x02,0x00,0x00};
-const unsigned char kButtonLabelObjectSig[]={0x48,0x8B,0xB9,0x20,0x02,0x00,0x00};
-const unsigned char kClickInvokeSig[]={0x48,0x63,0x4D,0x20,0x49,0x8B,0xD6,0x48,0x03,0xCE,0xFF,0x55,0x18};
-const unsigned char kHqActionDestroySig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x8B,0xFA,0x48,0x8B,0x49,0x10};
-const unsigned char kHqActionInvokeSig[]={0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x41,0x56,0x48,0x83,0xEC,0x30};
-const Sig kNativeMenuSigs[]={{kCreateButton,kCreateButtonSig,sizeof(kCreateButtonSig)},
-    {kScreenWeak,kScreenWeakSig,sizeof(kScreenWeakSig)},{kMakeClick,kMakeClickSig,sizeof(kMakeClickSig)},
-    {kAddAction,kAddActionSig,sizeof(kAddActionSig)},
-    {kSetButtonText,kSetButtonTextSig,sizeof(kSetButtonTextSig)},
-    {kEnableComponent,kEnableComponentSig,sizeof(kEnableComponentSig)},{kHasFocus,kHasFocusSig,sizeof(kHasFocusSig)},
-    {kFocusComponent,kFocusComponentSig,sizeof(kFocusComponentSig)},{0x7F02D9,kFocusEnabledSig,sizeof(kFocusEnabledSig)},
-    {0x83B96A,kButtonLabelControlSig,sizeof(kButtonLabelControlSig)},
-    {0x83B97C,kButtonLabelObjectSig,sizeof(kButtonLabelObjectSig)},{0x8F8AC9,kClickInvokeSig,sizeof(kClickInvokeSig)},
-    {0x89F719,kClickInvokeSig,sizeof(kClickInvokeSig)},{kHqActionDestroy,kHqActionDestroySig,sizeof(kHqActionDestroySig)},
-    {kHqActionInvoke,kHqActionInvokeSig,sizeof(kHqActionInvokeSig)}};
+const Sig kCallSigs[]={{kGetInput,kGetInputSig,sizeof(kGetInputSig)},{kFind,kFindSig,sizeof(kFindSig)}};
 // The screens' own OnUpdates (whatever their slots hold now, these are what the game put there).
 const unsigned char kRoomUpdateSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56};
 // push rbx; sub rsp,30h; mov rbx,rcx; call 0x84B490 (HUiLayout's update: focus, cancel, buttons)
@@ -151,7 +96,7 @@ const unsigned char kPadAbSig[]={0x0F,0xB7,0x44,0x24,0x64,0x66,0xC1,0xE8,0x0C,0x
     0x01,0x74,0x05,0x0F,0x28,0xCF,0xEB,0x03,0x0F,0x28,0xCE,0x4A,0x8B,0x4C,0x2B,0x78};
 const Sig kPadSigs[]={{0x1182A00,kPadWriterSig,sizeof(kPadWriterSig)},{0x1188315,kPadBaseSig,sizeof(kPadBaseSig)},
     {0x1188A4D,kPadAbSig,sizeof(kPadAbSig)}};
-// The HQ's own mission select opened by itself (docs/re/worldmap-hq-open-re.md §5.1): the HQ's ButtonGotoSelectMission
+// A button of the screen's own layout pressed for 整备 (docs/re/worldmap-hq-open-re.md §5.1): the HQ's ButtonGotoSelectMission
 // "pressed" the way the stock HUiLayout action ButtonApply (0x84EB40, the action table 0x847990 names it at 0x848247)
 // presses a button, by calling ButtonApply itself: (window, Callback* info), info's slot 0 giving {Component*, control}
 // (0x84EB6F); it casts that to HUiButton (__RTDynamicCast 0x84EBA3), returns unless it has a "Click" action (HasAction
@@ -206,19 +151,6 @@ void Release(Shared& p) noexcept {
         if(InterlockedDecrement(&c->weaks)==0)reinterpret_cast<void(__fastcall*)(ControlBlock*)>(c->vtable[1])(c);   // _Delete_this
     }
 }
-Shared LockButtonLabel(const void* button) noexcept {
-    const auto& weak=*reinterpret_cast<const Shared*>(static_cast<const unsigned char*>(button)+kButtonLabel);
-    if(!weak.object || !weak.control)return {};
-    // The button already owns a typed weak_ptr<ui::TextField>. The layout-cast helper rejects this base type.
-    volatile LONG* const uses=&weak.control->uses;
-    LONG count=InterlockedCompareExchange(uses,0,0);
-    while(count>0 && count<LONG_MAX) {
-        const LONG observed=InterlockedCompareExchange(uses,count+1,count);
-        if(observed==count)return weak;
-        count=observed;
-    }
-    return {};
-}
 // std::wstring: at most 7 characters in place, else a pointer (capacity > 7: the callees only read it).
 struct WideString { union { wchar_t text[8]; const wchar_t* ptr; }; std::uint64_t size,capacity; };
 WideString Wide(const wchar_t* s) noexcept {
@@ -232,21 +164,7 @@ WideString Wide(const wchar_t* s) noexcept {
 using UpdateFn=std::uint64_t(__fastcall*)(unsigned char*,void*);
 using GoneFn=void*(__fastcall*)(unsigned char*,unsigned);
 using GetInputFn=void*(__fastcall*)(unsigned char*,void*);
-using FindIndexFn=int(__fastcall*)(unsigned char*,const WideString*);
-using AtFn=Shared*(__fastcall*)(unsigned char*,Shared*,int);
-using SetTextFn=void(__fastcall*)(void*,const wchar_t*);
 using FindFn=Shared*(__fastcall*)(unsigned char*,Shared*,const WideString*);
-using CreateButtonFn=Shared*(__fastcall*)(unsigned char*,Shared*,Shared*,const wchar_t*);
-using ScreenWeakFn=Shared*(__fastcall*)(unsigned char*,Shared*);
-using NativeClickFn=void(__fastcall*)(unsigned char*,void*);
-struct MemberClick { NativeClickFn call; std::int32_t adjust; std::uint32_t padding; };
-static_assert(sizeof(MemberClick)==16,"the native callback copies one MSVC member function pointer");
-using MakeClickFn=Shared*(__fastcall*)(Shared*,Shared*,const MemberClick*);
-using AddActionFn=void(__fastcall*)(void*,const wchar_t*,const Shared*);
-using SetButtonTextFn=void(__fastcall*)(void*,const wchar_t*,const void*);
-using EnableComponentFn=void(__fastcall*)(void*,bool);
-using HasFocusFn=bool(__fastcall*)(void*);
-using FocusComponentFn=void(__fastcall*)(void*,bool);
 using DynamicCastFn=void*(__cdecl*)(void*,long,void*,void*,int);
 using HasActionFn=bool(__fastcall*)(void*,const wchar_t*);
 // ButtonApply's info: a ui::Callback whose slot 0 gives the {Component*, control} it presses (it takes and drops one use).
@@ -258,30 +176,14 @@ constexpr unsigned kLobbySlot=0x1809B90,kLobbyUpdate=0x8ECBB0,kLobbyGoneSlot=0x1
 Screen screens[3]={{"room",kRoomSlot,kRoomUpdate,kRoomGoneSlot,kRoomGone,true,nullptr,nullptr,false},
                    {"hq",kHqSlot,kHqUpdate,kHqGoneSlot,kHqGone,false,nullptr,nullptr,false},
                    {"lobby",kLobbySlot,kLobbyUpdate,kLobbyGoneSlot,kLobbyGone,false,nullptr,nullptr,false}};
-bool nativeEntryOk=false;
 bool previewOk=false;   // room_preview.h InstallPreviewHooks: the 整备 pages' 3D viewport
-bool pressOk=false;         // kAutoMissionSigs checked (the stock ButtonApply press: 整备's 任务 tab opens the world map)
 bool padOk=false;   // the game's pad table checked (else the keyboard alone)
-
-// What was last written into the screen's texts (re-laid only when it changes): the native button's description,
-// written afresh each time the button takes the focus (NativeEntryFocused forgets its key).
-enum Slot : int { kSlotNativeDesc, kSlotCount };
-struct Written {
-    std::uint64_t key[kSlotCount];     // texts and shown flags: Hash
-};
 
 // --- The menu's state: the UI thread's alone ---
 struct State {
     unsigned char* self=nullptr;   // the screen object the menu belongs to now
     bool room=false;
     rm::Menu menu{};
-    rm::Keys held{};
-    NativeEntry nativeEntry{};
-    Shared nativeButton{};
-    const wchar_t* nativeLabel=nullptr;
-    bool nativeFocused=false;
-    bool stockHidden=false;        // the stock class / weapon select entries hidden on this screen (logged once)
-    Gate gate{};
     bool previewShown=false;
     roompreview::PreviewSpec previewSpec{};   // what was asked of the preview last (asked again only on a change)
     roompreview::SquadSpec squad{};           // the squad side by side asked last (count 0: none)
@@ -289,8 +191,7 @@ struct State {
     roompreview::ViewRect placedRect{};
     roompreview::ViewCamera placedView{};
     Switches switches{};
-    Written written{};
-    bool armoryTake=false;         // armory.h Frame this frame: 整备 open, or its closing key still held
+    bool armoryTake=false;         // armory.h Frame this frame: 整备 takes the screen's input (waiting under something of the game's: no)
 };
 State st;
 // MissionStart (room_ui.h ResetRoomUi) asks; the next screen frame (the UI thread: room_sync.h's and room_preview.h's
@@ -304,8 +205,6 @@ std::atomic<bool> followedGone{false};
 // frames were passed through since the last retirement (logged when one ends: the next run's evidence of the overlap).
 ScreenTrack track;
 std::atomic<int> staleFrames{0};
-// The thread the screens' frames run on (the UI thread): a destructor hook running there may touch the menu's state.
-std::atomic<DWORD> uiThread{0};
 
 // --- Input ---
 bool KeyDown(int vk) noexcept { return vk>0 && (edf::AsyncKey(vk)&0x8000)!=0; }
@@ -319,34 +218,16 @@ bool Foreground() noexcept {
     if(w)GetWindowThreadProcessId(w,&pid);
     return pid==GetCurrentProcessId();
 }
-Raw ReadRaw() noexcept {
-    Raw r;
-    r.foreground=Foreground() && !MapHoldsKeys();   // the map never opens over the room / HQ: the rule every key reader keeps
-    if(!r.foreground)return r;
-    r.toggleKey=KeyDown(ArmoryHotkey());
-    r.up=KeyDown(VK_UP);r.down=KeyDown(VK_DOWN);r.left=KeyDown(VK_LEFT);r.right=KeyDown(VK_RIGHT);
-    r.enter=KeyDown(VK_RETURN);r.escape=KeyDown(VK_ESCAPE);r.insert=KeyDown(VK_INSERT);r.del=KeyDown(VK_DELETE);
-    r.home=KeyDown(VK_HOME);
-    r.padOk=padOk;
+// The key / pad combination of 整备's system menu held now.
+bool ToggleHeld() noexcept {
+    if(!Foreground() || MapHoldsKeys())return false;   // the map never opens over the room / HQ: the rule every key reader keeps
+    std::uint16_t pad=0;
     if(padOk)__try {
-        r.pad=PadBits([](int slot,std::uint32_t offset) -> const unsigned char* {
+        pad=PadBits([](int slot,std::uint32_t offset) -> const unsigned char* {
             return *reinterpret_cast<const unsigned char* const*>(image+kPadTable+slot*kPadSlotSize+offset);
         });
-    } __except(EXCEPTION_EXECUTE_HANDLER){ r.padOk=false;r.pad=0; }
-    return r;
-}
-void ToggleName(wchar_t* out,int size) noexcept {
-    const int vk=ArmoryHotkey();
-    out[0]=0;
-    if(vk>=VK_F1 && vk<=VK_F24)_snwprintf_s(out,static_cast<std::size_t>(size),_TRUNCATE,L"F%d",vk-VK_F1+1);
-    else if(vk>0) {
-        const UINT scan=MapVirtualKeyW(static_cast<UINT>(vk),MAPVK_VK_TO_VSC);
-        if(!scan || GetKeyNameTextW(static_cast<LONG>(scan<<16),out,size)<=0)_snwprintf_s(out,static_cast<std::size_t>(size),_TRUNCATE,L"0x%X",vk);
-    }
-    wchar_t pad[96];
-    const auto combo=static_cast<std::uint16_t>(Cfg().roomLoadoutButton);
-    PadComboName(PadToggleAvailable(padOk,combo) ? combo : 0,pad,std::size(pad));
-    if(pad[0]){const std::size_t used=std::wcslen(out);_snwprintf_s(out+used,static_cast<std::size_t>(size)-used,_TRUNCATE,L"%ls%ls",used ? L" / " : L"",pad);}
+    } __except(EXCEPTION_EXECUTE_HANDLER){ pad=0; }
+    return ToggleDown(KeyDown(ArmoryHotkey()),pad,static_cast<std::uint16_t>(Cfg().roomLoadoutButton));
 }
 
 // --- Reading the ini (room_menu.h IniRead) ---
@@ -428,19 +309,16 @@ void Opened() noexcept {
 }
 // --- The screen object changed (another room, the HQ, a new instance, one ended by its destructor): its menu goes ---
 // The old object is never touched (it may be gone): nothing drawn is taken back from it.
-// MissionStart drops mission/menu state but does not prove the native room object died: online rooms can be retained.
-// Keep its native button/action identity until Follow observes a different object or its chained destructor.
+// MissionStart drops it too, but does not prove the screen object died (online rooms can be retained): the screen stays
+// followed until Follow sees another object or its destructor ran.
 void ForgetMenu() noexcept {
     armoryui::Forget();st.armoryTake=false;
     HidePreview();
     if(LeaveOnForget(st.switches))roomsync::LeaveRoomSync();
-    NativeEntryInput(st.nativeEntry,false);
-    st.gate=Gate{};
 }
 void Forget() noexcept {
     ForgetMenu();
-    Release(st.nativeButton);
-    st.self=nullptr;st.nativeEntry=NativeEntry{};st.nativeLabel=nullptr;st.nativeFocused=false;st.stockHidden=false;
+    st.self=nullptr;
     followed.store(nullptr);
     followedGone.store(false);
 }
@@ -476,23 +354,6 @@ void NoteGone(unsigned char* self) noexcept {
         Log("ROOMUI screen %p ended after it was replaced (%d of its frames passed through)",self,staleFrames.exchange(0));
     if(!self || followed.load()!=self)return;
     followedGone.store(true);
-    if(GetCurrentThreadId()!=uiThread.load())return;
-    Release(st.nativeButton);
-}
-
-// --- Drawing ---
-std::uint64_t Hash(const wchar_t* text,std::uint32_t colour,bool shown) noexcept {
-    std::uint64_t h=0xCBF29CE484222325ull;
-    const auto mix=[&](std::uint64_t v){h^=v;h*=0x100000001B3ull;};
-    for(const wchar_t* t=text ? text : L"";*t;++t)mix(static_cast<std::uint64_t>(*t));
-    mix(colour);mix(shown ? 0x5A : 0xA5);
-    return h;
-}
-// True (and remembered) when `key` is not what slot `i` was last given.
-bool Changed(int i,std::uint64_t key) noexcept {
-    if(st.written.key[i]==key)return false;
-    st.written.key[i]=key;
-    return true;
 }
 
 // The component `name` (a reference held: Release it).
@@ -733,7 +594,6 @@ std::uint64_t Off(Screen& screen,unsigned char* self,void* ctx) noexcept {
     return screen.next(self,ctx);
 }
 std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
-    uiThread.store(GetCurrentThreadId());
     UseTextLanguage();   // every frame of the room / HQ screens (the menus draw from here; no mission tick runs in them)
     if(resetAsked.exchange(false)) {
         Log("ROOMUI a mission started since the last screen frame: the room is left, the menu dropped");
@@ -840,7 +700,6 @@ std::uint64_t LobbyFrame(Screen& screen,unsigned char* self,void* ctx) noexcept 
     static unsigned char* on=nullptr;   // the lobby 整备 was opened on
     const bool asked=lobbyAsked.load()==self;
     if(!asked && on!=self)return screen.next(self,ctx);
-    uiThread.store(GetCurrentThreadId());
     bool hasInput=false;
     __try { hasInput=reinterpret_cast<GetInputFn>(image+kGetInput)(self,ctx)!=nullptr; } __except(EXCEPTION_EXECUTE_HANDLER){ hasInput=false; }
     if(asked) {
