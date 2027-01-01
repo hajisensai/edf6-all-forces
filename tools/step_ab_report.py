@@ -8,11 +8,12 @@ NAME=MS@WINDOW[+WINDOW] says, before the launch, that the item can only save in 
 windows then tell how fast the machine ran in each segment, and the verdict is on the item's windows at the speed of its
 neighbours: other programs' load moves a whole step by more than most items save. A cost the item adds to the other windows
 would read as a slow machine, so the whole step's interval must not lie under the stop line either.
-Exit code: 0 every stop line passed, 1 one failed, 2 a fault was logged, 3 one is unclear.
+Exit code: 0 every stop line passed, 1 one failed or the run was invalid, 2 a fault was logged, 3 one is unclear.
 """
 from __future__ import annotations
 
 import _paths  # noqa: F401
+import perf_standard
 
 import argparse
 import json
@@ -221,20 +222,38 @@ def parse_stop(text):
     return name, stop
 
 
+def report_run(lines, stops, run):
+    """Use the same launch checks during --rotate and when reading its log later."""
+    text, code = report(lines, stops, pauses_of(run))
+    why = perf_standard.unfit(run)
+    if not why:
+        return text, code
+    # Preserve the diagnostics and measured numbers, but the launch
+    # cannot pass even if all observed segments beat their stop lines.
+    held = run.get('population')
+    if held and not held.get('held') and not (run.get('key_error') or run.get('drive_rc')):
+        notice = f'本局判定作废，敌人数没保持住: mean {held.get("mean", 0):.0f} of {held.get("want")}'
+        if run.get('error'):
+            text += f'the run failed: {run["error"]}\n'
+    else:
+        notice = '本局判定作废：' + ('the run failed: ' if run.get('error') else '') + why
+    return notice + '\n\n' + text, 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('log', type=Path)
     parser.add_argument('--stop', action='append', default=[], metavar='NAME=MS')
-    parser.add_argument('--run', type=Path, help='perfrun\'s run.json with the busy pauses (default: the one beside the log)')
+    parser.add_argument('--run', type=Path, help='perfrun\'s run.json with pauses and launch status (default: the one beside the log)')
     args = parser.parse_args(argv)
     try:
         stops = dict(map(parse_stop, args.stop))
     except ValueError as e:
         parser.error(str(e))
     run = args.run or args.log.with_name('run.json')
-    pauses = pauses_of(json.loads(run.read_text(encoding='utf-8'))) if args.run or run.is_file() else ()
+    metadata = json.loads(run.read_text(encoding='utf-8')) if args.run or run.is_file() else {}
     with args.log.open(encoding='utf-8', errors='replace') as log:
-        text, code = report(log, stops, pauses)
+        text, code = report_run(log, stops, metadata)
     print(text, end='')
     return code
 

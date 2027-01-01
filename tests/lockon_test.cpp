@@ -130,6 +130,11 @@ int main() {
         Put<void*>(weapon,kLockList,listHead);Put<std::uint64_t>(weapon,kLockCount,2);
         Put<void*>(lockNode,kNodeEntry,entries[0]);Put<void*>(lockNode,0,second);
         Put<void*>(second,kNodeEntry,entries[1]);Put<void*>(second,kNodeCtrl,ctrl);Put<void*>(second,0,listHead);
+        Check(WeaponLockObject(weapon)==objects[0] && WeaponLockingObject(weapon)==objects[2],
+              "air sweep sees the first completed lock, not the pending target");
+        Put<const void*>(lockNode,kNodeCtrl,nullptr);
+        Check(WeaponLockObject(weapon)==objects[1],"air sweep skips an expired completed lock");
+        Put<void*>(lockNode,kNodeCtrl,ctrl);
         ride=vehicle;
         Put<void*>(human,kHumanVehicleCtrl-8,vehicle);Put<void*>(human,kHumanVehicleCtrl,blocks[4]);
         Put<void*>(vehicle,kSelfCtrl,blocks[4]);Put<void*>(vehicle,kSeats,seat);Put<std::uint64_t>(vehicle,kSeatCount,1);

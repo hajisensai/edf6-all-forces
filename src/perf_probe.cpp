@@ -1,6 +1,7 @@
 // The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
 #include "perf_bodies.h"
+#include "perf_wake.h"
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
@@ -1720,6 +1721,7 @@ void Install() noexcept {
                 Chain(kMotionCall,kMotionProcess,reinterpret_cast<void*>(&MotionHook),reinterpret_cast<void**>(&nextMotion));
             const bool iterationProbe=moving && InstallMotionExit();
             postedCounted=contacts && longThreshold!=0;
+            if(Cfg().perfProbe==1)perfwake::Install(contactImageSize);
             Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d iterations=%d",tasks,contacts,moving,iterationProbe);
         }
         Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);

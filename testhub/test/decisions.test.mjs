@@ -73,6 +73,88 @@ test('decisions: add skips existing ids without overwriting; a bad item rejects 
   assert.equal(normalizeDecision(item('g', { title: '好' + tags + '\u202e的' })).title, '好的');
 });
 
+test('decisions: RETURNING identifies inserts despite revision triggers and missing change counts', async () => {
+  const e = env();
+  const original = e.DB.batch;
+  const counts = [];
+  e.DB.batch = async (statements) => (await original(statements)).map(({ meta, results }) => {
+    counts.push(meta.changes);
+    return { results, meta: {} };
+  });
+  const first = await add(e, item('a'));
+  assert.deepEqual([first.added, first.skipped], [['a'], []]);
+  const next = await add(e, item('a'), item('b'));
+  assert.deepEqual([next.added, next.skipped], [['b'], ['a']]);
+  assert.deepEqual(counts, [2, 0, 2]);  // an inserted row also updates decision_revision
+  assert.equal((await one(e, 'a')).stage, 'todo');
+});
+
+const leftover = (extra = {}) => item('pr123-12345678', {
+  kind: 'leftover', source: 'PR #123', title: 'PR #123 遗留：验证', ask: '验证', ...extra,
+});
+const fileLeftover = async (e, data, user) => j(await call(e, '/api/decisions/' + data.id + '/leftover', { data, user }));
+
+test('leftover: the first write is already executable, and a lost response can be retried', async () => {
+  const e = env();
+  const data = leftover();
+  const batch = e.DB.batch;
+  // Reject any intermediate pending row, even within one transaction.
+  e.DB.raw.exec(`CREATE TRIGGER no_pending AFTER INSERT ON decisions
+    WHEN NEW.kind='leftover' AND NEW.verdict<>'do' BEGIN SELECT RAISE(ABORT, 'not executable'); END`);
+  e.DB.batch = async (statements) => (await batch(statements)).map(({ results }) => ({ results }));
+  assert.equal((await fileLeftover(e, data, 'alice')).status, 403);
+  for (const bad of [{ kind: 'design' }, { rec: 'later' }, { choices: [{ key: 'a' }, { key: 'b' }] }]) {
+    assert.equal((await fileLeftover(e, leftover(bad))).status, 400);
+  }
+  assert.equal((await list(e)).items.length, 0);
+  const created = await fileLeftover(e, data);
+  assert.deepEqual([created.status, created.id, created.added, created.stage], [200, data.id, true, 'exec']);
+  const first = await one(e, data.id);
+  assert.deepEqual([first.state, first.verdict, first.verdict_by, first.verdict_at], ['open', 'do', 'dev', first.created_at]);
+  const sig = (await list(e)).sig;
+  const again = await fileLeftover(e, data, 'dev2');
+  assert.deepEqual([again.status, again.added, again.stage], [200, false, 'exec']);
+  assert.deepEqual(await one(e, data.id), first);
+  assert.deepEqual(await list(e, sig), { status: 200, sig, same: true });
+});
+
+test('leftover: two developers filing the same id do not replace one another', async () => {
+  const e = env();
+  const send = (name) => fileLeftover(e, leftover({ title: name }), name);
+  const responses = await Promise.all([send('dev'), send('dev2')]);
+  assert.deepEqual(responses.map((r) => r.added).sort(), [false, true]);
+  const actor = responses[0].added ? 'dev' : 'dev2';
+  const saved = await one(e, leftover().id);
+  assert.deepEqual([saved.title, saved.verdict_by, saved.stage], [actor, actor, 'exec']);
+  assert.equal((await list(e)).sig, 'r1');
+});
+
+test('leftover: an old interrupted insert, developer choices, notes and closed rows are read only', async () => {
+  const e = env();
+  const data = leftover();
+  // A previous client may have gone away before posting a verdict.
+  await add(e, data);
+  const path = '/api/decisions/' + data.id;
+  const unchanged = async (stage) => {
+    const before = await one(e, data.id);
+    const sig = (await list(e)).sig;
+    const res = await fileLeftover(e, leftover({ title: 'other title', ask: 'other text' }));
+    assert.deepEqual([res.status, res.added, res.stage, res.state, res.verdict],
+      [200, false, stage, before.state, before.verdict]);
+    assert.deepEqual(await one(e, data.id), before);
+    assert.deepEqual(await list(e, sig), { status: 200, sig, same: true });
+  };
+  assert.equal((await fileLeftover(e, data)).stage, 'todo');
+  await unchanged('todo');
+  for (const [v, stage] of [['note', 'todo'], ['later', 'later'], ['explain', 'explain'],
+    ['never', 'exec'], ['clear', 'todo']]) {
+    assert.equal((await call(e, path, { user: 'dev2', data: { v, text: '保留意见' } })).status, 200);
+    await unchanged(stage);
+  }
+  assert.equal((await call(e, path + '/close', { data: { text: '已解决' } })).status, 200);
+  await unchanged('closed');
+});
+
 test('decisions: list with signature; stages follow verdicts and claude notes', async () => {
   const e = env();
   await add(e, item('a'), item('b', { choices: [{ key: 'x', label: '方案 X' }, { key: 'y', label: '方案 Y' }] }));

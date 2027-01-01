@@ -5,6 +5,23 @@
 在仓库根目录运行 `python tests/autopilot/live.py`，保存 `tmp/live.json` 就能在同一游戏进程重跑用例。
 需要重新加载场景的设置会自动退关再进。构建方法、性能开关、配装与自动对比见[常驻测试说明](../notes/live-tests.md)。
 
+## 蚁洞与机械蠕虫联跑
+
+在配置了测试笔记本的工作树里，先编译主插件、炮塔、陆地战舰、Autopilot 和 edf6cmpl。笔记本需要安装与当前地图版本匹配的钢铁洪流。开始前按插件摘要、关卡和配置查现有记录。同一组输入已经测过时，只重读结果。
+
+一次启动用 `python -B tests/autopilot/battle_feedback_run.py capture/ground`。输出目录必须是新的相对路径。驱动静音进入测试场第 8 行，在同一进程依次运行六只蚂蚁的隔离场景和完整战斗。每场都要收到存档保护与测试角色护甲回执才会部署。测试护甲只加给本局的角色。退出时按原件清单还原两个任务文件、配置和插件。没有可接单的笔记本时返回 76，不会改在本机启动。
+
+在取回的任务目录中找到 `capture/ground`，将它的路径传给下列入口。
+
+- `python -B tests/autopilot/battle_feedback_run.py 结果目录 --report` 校验两次进场、静音、文件还原、分场日志归属与图片完整性。事件验收要求至少十次破土，蠕虫实际吞入玩家且可确认存活并已回到地面，两个场景均无穿地报警和异常复位。截图还要按事件时间复核人物位置。没有发生吞咽时不能确认修复。
+- `python -B tools/body_report.py 结果目录/battle.log --require-sim02` 只分析完整战斗段。活动刚体、接触与唤醒的观察门槛独立于穿地验收。受击记录的完整分钟计数和飞行粗形状实例数也只用于诊断，不能单独证明性能改善或判断哪些刚体可以停用。
+
+## 画面记录实验
+
+以下各键默认关闭，不写入出厂配置。使用 `SnapshotProbe` 独立采集步末快照时不能同时启用 `PictureSplit`。前者的分段时长和预热分别由 `SnapshotProbeSeconds`、`SnapshotProbeDelay` 指定。两种实验都需在启动前选择。
+
+`PictureSplit` 安装同一线程上的录制入口。`SplitRecord`、`SnapshotPoses`、`SnapshotCamera` 分别请求录制分段、骨骼和相机快照。请求不保证生效。弹体、特效、界面、命令环和应用帧分离的实验键为 `SnapshotRounds`、`SnapshotEffects`、`UiLayer`、`SplitRing`、`SplitApp`、`PictureThread`。未完成的依赖会在日志中标为不可用。不能把这些选项当作开启独立画面线程或原生 DX12 的方法。检查方式见[录制实验说明](../notes/picture-record.md)。
+
 ## 批量实测清单
 
 **先离线（单人）测**。联机时 NPC 是由主机生成的，客机这边会不会重复生成还没验证过。
@@ -203,6 +220,8 @@ python tools/perfrun.py M001 --ab A.dll B.dll      # 两个构建交替跑（默
 前提：在离线模式的「任务包」里选过一次「EDF6VehicleCrew 测试场」（游戏记得上次的任务包）；第一次用加 `--learn` 采参考图
 （旧的 `refs/RM015.png` 是「转机」的说明文字，已删）。不走菜单、不发按键的后台实测用 `python tests/autopilot/drive.py run`（默认 `range`：按原生 `SetMode` 切到测试场任务包再进第 0 行）。
 
+`drive.py run` 默认测试当前工作树的主插件和炮塔插件。转到测试笔记本时会自动为未指定的插件放置本次构建。本地运行时，未指定的插件必须与已挂载目录中的 DLL 内容一致，否则启动前会列出差异。可重复使用 `--place` 指定要测的文件，例如 `--place build/Mods/Plugins/EDF6VehicleCrew.dll=Plugins/EDF6VehicleCrew.dll` 和 `--place build/Mods/Plugins/EDF6AutoTurret.dll=Plugins/EDF6AutoTurret.dll`。要测试已装版本，改用 `--installed`。驱动会打印两个插件的摘要或缺失状态，不能再用 `--place` 替换这两个插件。
+
 ```
 python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 ```
@@ -242,7 +261,7 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 
 **模式 1 和 2 都会拖慢游戏，比较帧率时请关闭记录。** 插件把文件写到 DLL 旁的 `EDF6VehicleCrew_calls\calls-<会话号>-<段号>.json`。启动、任务和返回菜单分别记录。每次切换时写完上一段，当前段约每 10 秒更新一次。退出时最后一段可能缺少最后 10 秒的数据，`final` 停在 false，这是正常情况。`vptrLost`、`lostThreads`、`lostRows`、`unresolvedFrames`、`lost` 只算本段。`missedSegments` 是整个会话的累计。线程号是计数表号，先后运行的短线程会共用同一个号。
 
-`tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。判定帧耗时或 AI 步耗时的 `stock_ai_step.py`、`bigworld_run.py`、`streamworld_run.py`、`streamworld_props_run.py` 固定关闭。模式 0 也会写进本次运行的 ini，安装的 ini 手动开着记录时不会影响这一局。自己放置 ini 的运行（`--place …=Plugins/EDF6VehicleCrew.ini`）不记录。没有安装 ini 时跳过记录。
+`tests/autopilot/drive.py run` 默认用模式 1，退出后逐字节还原临时修改的 ini。只有插件自动写入 `CommandHintShown=1` 且其余内容逐字节符合预期时，才会将改写过的临时文件视为本次测试所有。改过收藏、价格或支援配置等内容时，驱动保留更改、备份和还原清单。可用 `--calls 0|1|2` 指定模式。优先级从高到低是最后一个 `--ini D3DCalls=N`、`--calls`、环境变量 `EDF6_D3D_CALLS`、默认值。其他使用这个驱动的普通测试也默认开启，可设 `EDF6_D3D_CALLS=0` 关闭。判定帧耗时或 AI 步耗时的 `stock_ai_step.py`、`bigworld_run.py`、`streamworld_run.py`、`streamworld_props_run.py` 固定关闭。模式 0 也会写进本次运行的 ini，安装的 ini 手动开着记录时不会影响这一局。自己放置 ini 的运行（`--place …=Plugins/EDF6VehicleCrew.ini`）不记录。没有安装 ini 时跳过记录。
 
 游戏退出后，驱动把本次新增的文件复制到仓库的 `tmp/d3d-calls/<会话号>/`，可用 `--calls-out DIR` 改为 `DIR/<会话号>/`。核对大小后删除插件目录里的源文件。游戏仍在运行时，记录留在插件目录。结束提示中的 `vptrLost` 表示检测到虚表指针被替换的次数，`overflow` 是未计入表格的调用次数与写出时被截掉的调用次数之和。
 
@@ -263,3 +282,16 @@ python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
 ## 原生渲染记录
 
 使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。
+
+## 双机战斗对账
+
+两台电脑都要有同版本全军出击与 EDF6Coop，并已安装测试场。工具不会启动游戏或创建房间。每台都在本机仓库中执行准备和收集。
+
+1. 游戏关闭时运行 `python tools/net_accept.py prepare bench:1500`。默认临时放置当前构建的主插件和炮塔插件，使用已安装版本时加 `--installed`。
+2. 核对两端场景和三个 SHA-256 摘要相同。准备到收集之间会释放游戏租约，期间不要切换安装、另跑测试或更新插件。
+3. 从与所选插件配套的全军出击启动器开游戏。房主在 EDF6Coop 建房，选普通难度测试场，客人加入。两端保持同场交战至少 180 秒。
+4. 退出游戏后两端分别运行 `python tools/net_accept.py finish OUT`，每端使用独立的空目录。收集后自动还原。中断后可在游戏关闭时运行 `python tools/perfrun.py --restore`，并核对原件。
+5. 两端收集成功后，在同一台电脑用 `python tools/net_accept.py compare HOST_DIR GUEST_DIR` 比较两份本地结果，房主目录在前。
+
+对账按敌人数和总血量估算两机时差，只比较最后一段联机战斗。敌人数、敌人总血量和友军数分别需要至少 95% 的采样满足容差，最后 10 秒还要有一次敌人数相同且血量差不超过 1%。工具会单列长时间缺员、子弹并行、受伤通知和异常记录。
+退出码 0 表示成功，1 表示操作失败或对账不过，2 表示参数错误或证据无效。地形、原点及准入仍需按[联机验收清单第 14.8 节](../re/streamworld-re.md)分别验证。

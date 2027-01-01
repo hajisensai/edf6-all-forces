@@ -28,6 +28,8 @@ unsigned char* image=nullptr;
 Config config{};
 ULONGLONG now=1000;
 bool sessionOn=false,host=true;
+const void* descending=nullptr;
+bool ArrivalSettled(const void* v) noexcept {return v!=descending;}
 const Config& Cfg() noexcept { return config; }
 ULONGLONG GameMs() noexcept { return now; }
 bool InSession() noexcept { return sessionOn; }
@@ -180,6 +182,38 @@ int main() {
     Check(At<float>(seat,0x2C4)>0 && listed()==1,"AI authority can return and command its tank online");
     sessionOn=false;config.customNpcAi=false;Check(listed()==0 && !TankCommand(v,guard),"disabled AI cannot be commanded");
     ResetNpcPosts();Check(!posts[0].ref,"mission reset drops identity and orders");
+    // A crewed support tank can already have a real driver and a map order
+    // while descending. Its air spawn must never become its ground post.
+    {
+        config.customNpcAi=true;Put<void*>(v,0x518,nullptr);Put<void*>(v,0x520,nullptr);
+        const float ground[3]={347.0f,0.0f,-68.0f},move[3]={347.0f,0.0f,20.0f};
+        std::memcpy(v+kPosition,ground,12);Put<float>(v,kPosition+4,450.0f);
+        std::memcpy(v+kStockGoal,v+kPosition,12);
+        descending=v;neutral();NpcPostInput(v);
+        Check(listed()==1 && !NpcVehicleHasMapPost(v),"a descending support tank remains selectable but not yet ordered");
+        Check(TankCommand(v,Command{Order::guard,{move[0],move[1],move[2]}}) && NpcVehicleHasMapPost(v),
+              "order during descent accepted and visible to the dispatcher");
+        neutral();NpcPostInput(v);
+        Check(!posts[0].active && At<float>(seat,0x2C4)==0,"an airborne move must not drive the tracks");
+        descending=nullptr;std::memcpy(v+kPosition,ground,12);neutral();NpcPostInput(v);
+        Check(!std::memcmp(posts[0].home,ground,12) && !std::memcmp(lastRouteGoal,move,12) &&
+              At<float>(seat,0x2C4)<0,"landing anchors the home post without discarding the ordered destination");
+        neutral();Put<float>(seat,0x2C0,0.7f);NpcPostInput(v);
+        Check(At<float>(seat,0x2C4)<0 && At<float>(seat,0x2C0)==0,
+              "a stock turret turn does not alternate with the validated map drive");
+        sessionOn=true;host=false;
+        Check(!NpcVehicleHasMapPost(v),"a guest never hands off the host's deployment");
+        sessionOn=false;host=true;
+        Put<void*>(v,kSelfCtrl,otherCtrl);Check(!NpcVehicleHasMapPost(v),"a recycled tank never inherits the handoff");
+        Put<void*>(v,kSelfCtrl,ctrl);
+        Check(TankCommand(v,Command{}) && !NpcVehicleHasMapPost(v),"release on the ground");
+        neutral();NpcPostInput(v);
+        Check(!std::memcmp(posts[0].at,ground,12) && !posts[0].active,
+              "release resumes the landing post, never the airborne spawn");
+        ResetNpcPosts();neutral();NpcPostInput(v);
+        Check(!std::memcmp(posts[0].home,ground,12),"a newly observed grounded tank rejects its stale aerial spawn");
+        ResetNpcPosts();std::memset(v+kStockGoal,0,12);
+    }
     // Its own goal (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md): a hold of its post driven as the post always
     // was; a friendly squad under pressure within reach helped by a route; the map's order over it (the goal kept up to
     // date underneath); released, the newest goal taken up again; the friend calm, back to its post after the dwell.
@@ -280,6 +314,7 @@ int main() {
     Check(NpcPrepareVehiclePost(v,gridPoint),"ordinary post request accepted");neutral();NpcPostInput(v);
     Check(At<float>(seat,0x2C4)==0,"ordinary six metre guard radius is preserved");
     Check(NpcPrepareVehicleRoutePost(v,gridPoint,1.0f),"route supplies its own one metre arrival radius");neutral();NpcPostInput(v);
+    Check(!NpcVehicleHasMapPost(v),"an automatic entry waypoint is not a player order");
     const float routeThrottle=At<float>(seat,0x2C4);
     Check(routeThrottle<0 && routeThrottle>=-0.5f,"four metre route edge produces slow forward throttle");
     Put<float>(v,kPosition+8,2.6f);neutral();NpcPostInput(v);

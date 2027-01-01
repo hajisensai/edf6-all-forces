@@ -30,6 +30,7 @@ import inspect
 import io
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import tempfile
@@ -931,7 +932,11 @@ def ini_option() -> None:
     check(once and once <= perfrun.FIXED, f'fixed in a launch: {sorted(once - perfrun.FIXED)}')
     names = {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key)}
     check(perfrun.FIXED <= names, f'FIXED names a key that is gone: {sorted(perfrun.FIXED - names)}')
-    for name in ('PerfProbe', 'TexturePool'):
+    _, formation = perfrun.options(['range:8', '--dll', 'installed', '--flip', 'AirframeCoarseShape=1'])
+    check(len(formation['legs']) >= 2 and not any(leg['stay'] for leg in formation['legs']),
+          'an already constructed body keeps its original collision shape until the next mission')
+    for name in ('PerfProbe', 'TexturePool', 'PerfPreferCores', 'StepAb', 'SceneWorkers',
+                 'PictureSplit', 'SnapshotProbe'):
         try:
             perfrun.options(['stress:1', '--dll', 'installed', '--flip', name + '=1'])
             check(False, f'--flip {name} must be refused')
@@ -1075,8 +1080,10 @@ def outlived_runs() -> None:
         drive.restore_placed = lambda g: calls.append(('placed', g)) or True
         gen.restore_scenario = lambda g: calls.append(('range', g)) or False
         perfrun.gamedir.find_or_dev = lambda: game
+        # Recovery still works when the old build is cleaned up or gone.
+        missing = os.path.join(d, 'deleted.dll')
         with contextlib.redirect_stdout(io.StringIO()):
-            rc = perfrun.main(['--restore'])
+            rc = perfrun.main(['--restore', '--dll', missing])
         check(rc == 0 and calls == [('range', game), ('placed', game)],
               '--restore puts back the range mission and what drive.py placed')
         calls.clear()
@@ -1998,6 +2005,89 @@ def flip_run() -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def flip_unfit() -> None:
+    """ABBA samples belong to (scenario, group, round), even when one folder is unreadable."""
+    with tempfile.TemporaryDirectory() as directory:
+        def leg(name, value, **fields):
+            d = Path(directory) / name
+            d.mkdir(exist_ok=True)
+            variant = 'A' if '-A' in name else 'B'
+            (d/'run.json').write_text(json.dumps(dict(scenario='stress:1', variant=variant, **fields)), encoding='utf-8')
+            (d/'metrics.json').write_text(json.dumps({'frames': {'mean_ms': value}}), encoding='utf-8')
+            return d
+
+        a1 = leg('stress_1-A1', 100)
+        b1 = leg('stress_1-B1', 200, key_error='missed fire')
+        b2 = leg('stress_1-B2', 6)
+        a2 = leg('stress_1-A2', 3)
+        dirs = [a1, b1, b2, a2]
+        table = perf_report.flip_table(dirs, ['ScenePool=0'])
+        check('| stress:1 | 1 / 1 |  /  | 3.00 / 6.00 (200%) |' in table and
+              '- left out: stress:1 pair 1: missed fire' in table, 'a missed key excludes the whole flip pair')
+        held = {'want': 1500, 'mean': 1200, 'max': 1300, 'held': False}
+        leg(a2.name, 3, population=held)
+        table = perf_report.flip_table(dirs, [])
+        check('| stress:1 | 0 / 0 |' in table and 'pair 2: population not held' in table and '100.00' not in table,
+              'population loss and a missed key leave no pairs')
+        leg(b1.name, 200)
+        table = perf_report.flip_table(dirs, [])
+        check('1 / 1' in table and '100.00 / 200.00' in table and '3.00' not in table, 'only the first pair is now valid')
+        leg(a2.name, 3)
+        (b2/'run.json').unlink()
+        odd = Path(directory) / 'odd'
+        odd.mkdir()
+        table = perf_report.flip_table([b2, odd, a1, b1, a2], [])
+        check('1 / 1' in table and 'left out: stress:1 pair 2: no run.json' in table and
+              'left out: 未知 odd: no run.json' in table, 'identify missing metadata by folder, or report it unassigned')
+        table = perf_report.flip_table([a1, b1, a2], [])
+        check('1 / 1' in table and 'pair 2: no B run folder' in table, 'a missing directory does not slide the pairs')
+
+        # Group 0 and 2 of a launch ask for the same scenario with different settings.
+        a = leg('stress_1-A1-2', 40, group=2)
+        b = leg('stress_1-B1-2', 50, group=2)
+        table = perf_report.flip_table([a1, b1, a, b], [])
+        check('| stress:1 #3 | 1 / 1 |  /  | 40.00 / 50.00 (125%) |' in table and
+              '100.00 / 200.00' in table and 'left out' not in table, 'perfrun group ids separate repeated scenarios')
+        (b/'run.json').write_text('{', encoding='utf-8')
+        (a/'metrics.json').unlink()
+        table = perf_report.flip_table([b, a, a1, b1], [])
+        check('left out: stress:1 #3 pair 1: no metrics; no run.json' in table and
+              '100.00 / 200.00' in table, 'folder suffix resolves missing metadata in repeated groups, A before B')
+        table = perf_report.flip_table([leg('first-A', 1), leg('first-B', 5), leg('next-B', 9, drive_rc=2),
+                                        leg('next-A', 8)], [])
+        check('1.00 / 5.00' in table and 'pair 2:' in table and 'drive.py exit 2' in table,
+              'older folder names pair by variant order')
+        # Both rounds have valid frame metrics but their step counters are disjoint.
+        leg(b2.name, 6)
+        for folder, value in ((a1, 8), (b2, 4)):
+            (folder/'metrics.json').write_text(json.dumps({'frames': {'mean_ms': value},
+                                                           'frame_split': {'a step': value}}), encoding='utf-8')
+        table = perf_report.flip_table(dirs, [])
+        check('2 / 2' in table and '8.00 / 4.00' not in table, 'optional counters may not pair across rounds')
+        table = perf_report.flip_table([a1, a1, b1], [])
+        check('0 / 0' in table and 'duplicate A' in table, 'duplicate inputs cannot replace missing evidence')
+        for folder, side in ((a1, 'B'), (b1, 'A')):
+            (folder/'run.json').write_text(json.dumps(dict(scenario='stress:1', variant=side)), encoding='utf-8')
+        table = perf_report.flip_table([a1, b1], [])
+        check('0 / 0' in table and 'variant does not match' in table, 'interchanged sidecars cannot reverse the result')
+
+
+def ab_unfit() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        start = time.mktime((2026, 12, 30, 9, 30, 0, 0, 0, -1))
+        (root/'run.json').write_text(json.dumps(dict(variant='B', windows={'cpu': [start, start+15]}, drive_rc=1)),
+                                     encoding='utf-8')
+        (root/'vehiclecrew.log').write_text('[09:30:10.000] PERF 300 frames: mean 16.7 ms (60 fps), worst 30.0 ms, '
+                                            '6 over 20 ms, 0 over 33 ms\n', encoding='utf-8')
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = perf_report.main(['--ab', folder])
+        table = stdout.getvalue()
+        check(code == 0 and f'| B | {root.name} (unusable) | 16.70 |' in table and
+              f'- unusable: {root.name}: the run failed (drive.py exit 1)' in table,
+              'A/B keeps the failed sample for inspection but marks its status and cause')
+
+
 def hitch_rows() -> None:
     """HITCH rows (src/perf_probe.cpp, a frame of 1 s and more), made from the plugin's own format, and their cause
     (perf_report.hitch_cause): the game thread computing, starved by other processes, or waiting with the machine free.
@@ -2101,6 +2191,14 @@ def rotation_run() -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             check(perfrun.rotation(d, {'error': 'x'}, {'crowdPose': 0.8}) == 1, 'a failed run is no pass')
             check(perfrun.rotation(d, {}, {'crowdPose': 0.8}) == 0, 'every line passed')
+        for run, reason in (({'key_error': 'missed fire'}, 'missed fire'), ({'drive_rc': 1}, 'drive.py exit 1'),
+                            ({'error': 'sample interrupted'}, 'the run failed: sample interrupted')):
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                code = perfrun.rotation(d, run, {'crowdPose': 0.8})
+            written = (Path(d)/'rotation.md').read_text(encoding='utf-8')
+            check(code == 1 and stdout.getvalue().startswith(written) and written.startswith('本局判定作废') and
+                  written.count(reason) == 1, 'failed rotation tagged in both the console and the report: ' + reason)
+        with contextlib.redirect_stdout(io.StringIO()):
             held = {'want': 1500, 'mean': 1200, 'held': False}
             check(perfrun.rotation(d, {'population': held}, {'crowdPose': 0.8}) == 1, 'the same over fewer enemies than asked: no pass')
 
@@ -2131,6 +2229,8 @@ combat_capture()
 combat_batch()
 legs_run()
 flip_run()
+flip_unfit()
+ab_unfit()
 rotation_run()
 contention_run()
 print(f'{len(failures)} failed' if failures else 'all passed')

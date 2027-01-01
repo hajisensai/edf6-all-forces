@@ -19,12 +19,12 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import time
 from typing import Callable, Iterator
 
 import modfiles
 from i18n import tr
+from loadout_generator import GENERATE_LOCK, wait_generate_lock
 from processes import processes
 
 AF_DIR = modfiles.AF_DIR
@@ -118,13 +118,20 @@ def _enable_modloader_ini(text: str) -> str:
     return ''.join(lines)
 
 
-def _has_any_file(folder: str) -> bool:
-    if not os.path.isdir(folder):
-        return False
-    for _, _, files in os.walk(folder):
+def _remove_if_empty(folder: str) -> bool:
+    """Remove only an empty tree left by an uninstall. Never discard unreadable files."""
+    def failed(exc: OSError) -> None:
+        raise exc
+
+    empty = []
+    for path, _, files in os.walk(folder, onerror=failed):
         if files:
-            return True
-    return False
+            return False
+        empty.append(path)
+    # A new file arriving since the scan makes rmdir fail, preserving the journal.
+    for path in reversed(empty):
+        os.rmdir(path)
+    return True
 
 
 def _read_state(state_path: str) -> dict | None:
@@ -140,6 +147,8 @@ def _restore_ini(ini_path: str, state: dict) -> None:
     expected = state.get('ini_written_sha256')
     raw = base64.b64decode(state['ini_raw_b64']) if state.get('ini_existed') else None
     current = modfiles.read(ini_path)
+    if current == raw:   # The mount stopped before writing, or recovery already restored the ini.
+        return
     if expected is None or (current is not None and modfiles.sha256(current) == expected):
         if raw is None:
             if current is not None:
@@ -168,6 +177,24 @@ def _restore_ini(ini_path: str, state: dict) -> None:
     print(f'{ini_path} changed during mount, left untouched' + (f', original saved at {saved}' if saved else ''))
 
 
+class ProfileBusy(PermissionError):
+    """An installer cannot safely switch folders. Leave the journal for recovery."""
+
+
+def _directory_id(path: str) -> list[int] | None:
+    info = os.stat(path, follow_symlinks=False)
+    return [info.st_dev, info.st_ino] if info.st_ino else None
+
+
+def _check_folder(path: str, expected: list[int] | None) -> None:
+    # A later installer may resume a failed switch, long after the first
+    # rename observed a replacement. Do not adopt the new folder on retry.
+    if expected and (not os.path.isdir(path) or _directory_id(path) != expected):
+        raise ProfileBusy(tr('目录 {name} 已被移走或替换，已保留备份和恢复记录。请检查游戏目录。',
+                             'Folder {name} was moved or replaced. Kept the backup and recovery record. '
+                             'Check the game folder.').format(name=os.path.basename(path)))
+
+
 def _rename_profile(source: str, target: str) -> None:
     """Retry short Windows sharing conflicts only while this is the same directory."""
     initial = os.stat(source, follow_symlinks=False)
@@ -176,9 +203,18 @@ def _rename_profile(source: str, target: str) -> None:
             os.rename(source, target)
             return
         except OSError as exc:
-            if (not delay or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or not initial.st_ino or os.path.lexists(target)):
+            code = getattr(exc, 'winerror', None)
+            if code not in (5, 32, 33) or os.path.lexists(target):
                 raise
+            if not delay or not initial.st_ino:
+                raise ProfileBusy(tr(
+                    'Windows 无法将 {src} 改名为 {dst}（WinError {code}）。请关闭占用这些目录的程序，确认游戏目录可写，'
+                    '再从这些目录以外的位置运行安装器。请勿删除 {backup} 或 {journal}。',
+                    'Windows could not rename {src} to {dst} (WinError {code}). Close programs using these folders, '
+                    'check write access to the game folder and run the installer from outside these folders. '
+                    'Do not delete {backup} or {journal}.').format(
+                        src=os.path.basename(source), dst=os.path.basename(target), code=code,
+                        backup=BACKUP_DIR, journal=STATE_FILE)) from exc
             time.sleep(delay)
             # A replaced source, vanished source or new destination belongs to
             # another operation. Never substitute a copy or change permissions.
@@ -186,7 +222,32 @@ def _rename_profile(source: str, target: str) -> None:
                 raise
 
 
-def unmount(game: str) -> bool:
+def _wait_for_writer(game: str, mods: str, state: dict, wait: bool) -> None:
+    # A background loadout build can outlive EDF6. The installer's ordinary
+    # writer lock is taken *after* this recovery. Close our own handle before
+    # the Windows directory rename and do not touch a replacement profile.
+    lock = os.path.join(mods, 'Plugins', GENERATE_LOCK)
+    if not os.path.isfile(lock):
+        return
+    before = os.stat(mods, follow_symlinks=False)
+    _, af, _, state_path, _ = _paths(game)
+    try:
+        with wait_generate_lock(game, timeout=None if wait else 0, say=print if wait else lambda _: None,
+                                create=False) as free:
+            if not free:
+                raise ProfileBusy(tr('后台生成器仍在使用 Mods，已保留恢复记录。请等生成器退出后再试。',
+                                     'The background generator still uses Mods. The recovery record is intact. '
+                                     'Try again when the generator finishes.'))
+        if (not edf6_running() and not os.path.lexists(af) and _read_state(state_path) == state and
+                os.path.samestat(before, os.stat(mods, follow_symlinks=False))):
+            return
+    except FileNotFoundError:
+        pass  # Either the lock or the profile has gone away.
+    raise ProfileBusy(tr('等待期间游戏或挂载目录的状态已改变，已停止切换。请检查游戏目录。',
+                         'The game or profile changed while waiting. Switch stopped. Check the game folder.'))
+
+
+def unmount(game: str, *, wait: bool = True) -> bool:
     """Restore Mods-AllForces and the player's original Mods + ModLoader.ini. Returns True if unmounted."""
     if not game or not os.path.isdir(game):
         return False
@@ -194,12 +255,21 @@ def unmount(game: str) -> bool:
     state = _read_state(state_path)
     if state is None:
         return False
-    if os.path.exists(mods):
-        if not os.path.exists(af):
-            if _has_any_file(mods):
-                _rename_profile(mods, af)
-            else:
-                shutil.rmtree(mods, ignore_errors=True)
+    # A second launcher can open before EDF6 starts or during an install.
+    # A live owner still needs this tree. Older journals lack a PID.
+    owner = state.get('pid')
+    if owner and owner != os.getpid() and any(pid == owner for pid, _, _ in processes()):
+        return False
+    # The journal precedes the first rename and outlives the last. Without
+    # the recorded backup, Mods is still (or already) the original profile.
+    vanilla_in_place = state.get('had_vanilla_mods') and not os.path.lexists(backup)
+    _check_folder(mods if vanilla_in_place else backup, state.get('vanilla_id'))
+    if not vanilla_in_place and os.path.isdir(mods) and not os.path.lexists(af):
+        _check_folder(mods, state.get('profile_id'))
+        _wait_for_writer(game, mods, state, wait)
+        _check_folder(backup, state.get('vanilla_id'))
+        if not _remove_if_empty(mods):
+            _rename_profile(mods, af)
     if os.path.exists(backup):
         if os.path.lexists(mods):
             raise RuntimeError(tr('切换目录时 Mods 已被其他进程重建，保留备份和恢复记录。',
@@ -207,20 +277,15 @@ def unmount(game: str) -> bool:
         _rename_profile(backup, mods)
     if state.get('ini_touched'):
         _restore_ini(ini_path, state)
-    try:
-        os.remove(state_path)
-    except OSError:
-        pass
+    os.remove(state_path)
     return True
 
 
-def recover(game: str) -> bool:
+def recover(game: str, *, wait: bool = True) -> bool:
     """Recover a stale mount if a previous run died unexpectedly and EDF6.exe is no longer running."""
-    if not is_mounted(game):
+    if not is_mounted(game) or edf6_running():
         return False
-    if edf6_running():
-        return False
-    return unmount(game)
+    return unmount(game, wait=wait)
 
 
 def abandoned(game: str) -> bool:
@@ -236,8 +301,8 @@ def mount(game: str, *, for_game: bool = False) -> None:
     recover(game)
     mods, af, backup, state_path, ini_path = _paths(game)
     if os.path.exists(state_path):
-        raise RuntimeError(tr('全军出击正在运行或正在切换目录，请先关闭游戏再试。',
-                              'All Forces is currently active or running. Close EDF6 first.'))
+        raise ProfileBusy(tr('全军出击正在运行或正在切换目录，请先关闭游戏或等待其他安装器完成。',
+                             'All Forces is active. Close EDF6 or wait for the other installer to finish.'))
     if os.path.exists(backup):
         raise RuntimeError(tr('发现未恢复的备份目录 {BACKUP_DIR}，请检查游戏目录后再试。',
                               'Found unrecovered {BACKUP_DIR} in game folder. Please inspect '
@@ -255,6 +320,8 @@ def mount(game: str, *, for_game: bool = False) -> None:
 
     state = {
         'had_vanilla_mods': had_vanilla_mods,
+        'vanilla_id': _directory_id(mods) if had_vanilla_mods else None,
+        'profile_id': _directory_id(mods) if legacy_af else _directory_id(af) if os.path.isdir(af) else None,
         'legacy_af': legacy_af,
         'ini_touched': bool(for_game),
         'ini_existed': ini_existed,

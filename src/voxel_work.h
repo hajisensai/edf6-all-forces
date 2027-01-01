@@ -33,6 +33,10 @@ struct Heights {
     std::size_t Known() const noexcept;
 };
 
+// This machine's floor when each body broke away. A local reload must not
+// sample later terrain for an older fall. Never included in Pack or Hash.
+using Footings=std::map<BodyId,std::shared_ptr<const Buried>>;
+
 struct Works {
     net::BuildingState state;
     struct Body {
@@ -41,7 +45,7 @@ struct Works {
         std::shared_ptr<Surface> surface;
         std::uint32_t planned=0;                // the last version queued for the surface
         std::shared_ptr<const Form> form;       // a fallen one's
-        Buried buried;                          // a fallen one's, of this machine's ground: no part of the state
+        std::shared_ptr<const Buried> buried;   // a fallen one's, in the building's frame at separation
         std::shared_ptr<const Grid> seen;       // a fallen one's as it is drawn and met: the state's without those that stay (voxel_motion.h Without)
         std::uint64_t hash=0;
     };
@@ -65,6 +69,7 @@ struct Job {
     // All of it made anew: from `kept` (net::Pack's), or, that empty, from the source alone.
     bool whole=false;
     std::vector<net::Bytes> kept;
+    Footings footings;                         // only for our own kept state; a remote replacement brings none
     Origin::Source source;                      // the building as its origin has it
     std::shared_ptr<const StockParts> parts;    // its stock's, of a building of parts: Result::loose of these
     // What stands there now, met and drawn (null: nothing of ours), and the cells of it that are drawn and not met yet, by chunk.
@@ -134,6 +139,7 @@ struct Result {
     };
     std::vector<Body> bodies;
     std::map<BodyId,std::shared_ptr<const Form>> forms;    // of all of `state.fallen`: what they are met with, made here and not in a frame
+    Footings footings;
     struct Rested { BodyId id;Rest as;std::uint32_t cells,fits,stays;bool somebody; };
     std::vector<Rested> rested;                 // the settles that asked, answered
     std::vector<std::uint32_t> foot;            // the columns in which the building's own cells stand on ground it has not lost, ascending

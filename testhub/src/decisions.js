@@ -3,6 +3,7 @@
 //
 //   GET    /api/decisions?sig=…             全部事项（最近 listMax 条，带留言与 stage）；签名没变回 {sig, same: true}
 //   POST   /api/decisions        {items}     代理写入事项（同 id 已存在的跳过，不覆盖）→ {added, skipped}
+//   POST   /api/decisions/:id/leftover       登记 PR 遗留，新增即待执行，同 id 只返回原状态
 //   GET    /api/decisions/:id                单条
 //   POST   /api/decisions/:id    {v, text, base}   网页拍板 / 留言（v ∈ VERDICTS | choice:<key> | clear | note）；
 //                                            base = 页面上看到的决定（乐观锁），别人先改了 → 409 verdict_conflict + 最新的这条
@@ -122,8 +123,10 @@ export function parseChoices(raw) {
 
 // ---- SQL ----
 
-const INSERT_SQL = `INSERT INTO decisions (id, kind, title, ask, pros, cons, choices, source, original, rec, state, created_at, updated_at)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?11) ON CONFLICT(id) DO NOTHING`;
+const INSERT_SQL = `INSERT INTO decisions (id, kind, title, ask, pros, cons, choices, source, original, rec,
+    state, created_at, updated_at, verdict, verdict_by, verdict_at)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?11, ?12, ?13, ?14)
+  ON CONFLICT(id) DO NOTHING RETURNING id`;
 const SET_VERDICT_SQL = `UPDATE decisions SET verdict = ?2, choice = ?3, verdict_by = ?4, verdict_at = ?5, updated_at = ?6
   WHERE id = ?1 AND state = 'open'`;
 // 乐观锁版：当前决定（写成 v 的形式：'' / 'do' / 'choice:a' …）仍是提交方看到的那个（?7）才写。
@@ -249,6 +252,35 @@ async function row(env, id) {
 
 // ---- 写 ----
 
+function insertDecision(env, d, now, fileBy = null) {
+  return env.DB.prepare(INSERT_SQL).bind(d.id, d.kind, d.title, d.ask, d.pros, d.cons, d.choices,
+    d.source, d.original, d.rec, now, fileBy ? 'do' : '', fileBy?.user ?? '', fileBy ? now : null);
+}
+
+// Only the row returned by INSERT counts. D1 may omit meta.changes, and
+// when present the count can include writes by the board revision trigger.
+function wasAdded(result, id) {
+  const rows = result?.results;
+  if (!Array.isArray(rows) || rows.length > 1 || (rows.length && rows[0]?.id !== id))
+    throw new HttpError(500, 'invalid_decision_receipt');
+  return rows.length === 1;
+}
+
+/** PR 遗留只有新增时才带初始决定。重复登记只读取已有记录，连中断后遗留的待拍也不改。 */
+async function fileLeftover(env, me, id, input, now) {
+  const d = normalizeDecision(input);
+  if (d.id !== id || !/^pr\d+-[a-f0-9]{8}$/.test(id) || d.kind !== 'leftover' || d.rec !== 'do' || d.choices !== '[]')
+    throw invalid('只接受已确定要做的 PR 遗留');
+  const [write, read] = await env.DB.batch([
+    insertDecision(env, d, now, me),
+    env.DB.prepare(`${COLUMNS_SQL} WHERE d.id = ?1`).bind(id),
+  ]);
+  const current = read?.results?.[0];
+  if (current?.id !== id) throw new HttpError(500, 'missing_decision');
+  return { id, added: wasAdded(write, id), state: current.state, stage: decisionStage(current),
+    verdict: current.verdict, choice: current.choice };
+}
+
 /** 代理写入一批。先全部校验，任一不合法整批不写；同 id 已存在的跳过（不覆盖开发者已拍的结果）。 */
 export async function addDecisions(env, list, now) {
   if (!Array.isArray(list) || !list.length) throw invalid('items 必须是非空数组');
@@ -260,11 +292,10 @@ export async function addDecisions(env, list, now) {
     seen.add(d.id);
     return d;
   });
-  const res = await env.DB.batch(rows.map((d) => env.DB.prepare(INSERT_SQL)
-    .bind(d.id, d.kind, d.title, d.ask, d.pros, d.cons, d.choices, d.source, d.original, d.rec, now)));
+  const res = await env.DB.batch(rows.map((d) => insertDecision(env, d, now)));
   const added = [];
   const skipped = [];
-  rows.forEach((d, i) => (res[i]?.meta?.changes ? added : skipped).push(d.id));
+  rows.forEach((d, i) => (wasAdded(res[i], d.id) ? added : skipped).push(d.id));
   return { added, skipped };
 }
 
@@ -429,11 +460,12 @@ export async function decisionsRoute(request, env, me, path, url) {
     }
     return json(await fresh(env, m[1]));
   }
-  m = /^\/api\/decisions\/([A-Za-z0-9_-]{1,40})\/(note|close|verdict|files)$/.exec(path);
+  m = /^\/api\/decisions\/([A-Za-z0-9_-]{1,40})\/(note|close|verdict|files|leftover)$/.exec(path);
   if (m && method === 'POST') {
     const [, id, what] = m;
     if (what === 'files') return json({ ok: true, names: await uploadFiles(request, env, me, id, now), ...(await fresh(env, id)) });
     const data = await body(request);
+    if (what === 'leftover') return json(await fileLeftover(env, me, id, data, now));
     if (what === 'note') await claudeNote(env, me, id, data.text, now);
     else if (what === 'close') await closeDecision(env, id, data, now);
     else await agentVerdict(env, me, id, data.v, now);

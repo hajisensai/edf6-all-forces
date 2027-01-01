@@ -413,7 +413,7 @@ python tools/pack_release_overlays.py                          # 只有 world-wo
 
 ## 11. 导航网格（2026-12-22，离线验证，未实机）
 
-`pylib/placenav.py`，在玩家机器上由 `tools/worldbuildings_pack.py` 随建筑一起生成：`AF_PLACE_<ID>.NAVMESH.HKT`（士兵大小）、`.NAVMESH_H.HKT`（大型单位）和各自的 `.NVMD`。文件外壳取自玩家自己的 `Root.cpk`，不进模型包。
+`pylib/placenav.py`，在玩家机器上由 `tools/worldbuildings_pack.py` 随建筑一起生成：`AF_PLACE_<ID>.NAVMESH_H.HKT`（士兵大小，世界 0）、`.NAVMESH.HKT`（大型单位，世界 1）和各自的 `.NVMD`。文件外壳取自玩家自己的 `Root.cpk`，不进模型包。
 
 - 范围是地点中心 ±2048 m，分成 256 m 见方的小节。地面是 4 m 高度场，所以直接做直角三角剖分（RTIN），不体素化：相邻三角形天然共边，没有裂缝。单条边中点的误差上限为士兵 1.25 m、大型 2.0 m，累计不超过两倍。
 - 坡度超过 45° 的格不可走；大型单位再向外让一格；与外界不通且小于 384 平方米的孤岛去掉。水面可走（水底最深 1.2 m）。

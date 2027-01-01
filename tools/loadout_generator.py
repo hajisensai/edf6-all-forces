@@ -45,14 +45,16 @@ def generate_line(state: str, made: int = 0, failed: int = 0) -> str:
 
 
 @contextlib.contextmanager
-def generate_lock(game: str) -> Iterator[bool]:
+def generate_lock(game: str, *, create: bool = True) -> Iterator[bool]:
     """One writer of Mods (and its ledger, pylib/ledger.py) at a time per game: the generator and every installer flow
     that writes (wait_generate_lock). A byte lock on GENERATE_LOCK (released by Windows when the process dies, so a killed
-    generator never leaves it held). Yields False when another one holds it."""
+    generator never leaves it held). Yields False when another one holds it. Recovery only checks an existing
+    writer: never recreate a directory or a lock if another process has already moved the mounted profile."""
     import msvcrt
     path = os.path.join(game, 'Mods', 'Plugins', GENERATE_LOCK)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, 'a+b') as f:
+    if create:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'a+b' if create else 'r+b') as f:
         f.seek(0)
         try:
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
@@ -70,7 +72,8 @@ LOCK_WAIT_S = 120.0   # how long an installer flow waits for a running generator
 
 
 @contextlib.contextmanager
-def wait_generate_lock(game: str, timeout: float | None = None, say=print, poll: float = 0.5) -> Iterator[bool]:
+def wait_generate_lock(game: str, timeout: float | None = None, say=print, poll: float = 0.5, *,
+                       create: bool = True) -> Iterator[bool]:
     """generate_lock for an installer flow that writes Mods: a background generator (the game may have started one and
     closed since; it outlives the game) is waited for up to `timeout` seconds, said once; then False (the flow refuses,
     nothing written). The generator itself never waits (exit 3: busy)."""
@@ -79,7 +82,7 @@ def wait_generate_lock(game: str, timeout: float | None = None, say=print, poll:
     deadline = time.monotonic() + timeout
     told = False
     while True:
-        with generate_lock(game) as held:
+        with generate_lock(game, create=create) as held:
             if held:
                 yield True
                 return

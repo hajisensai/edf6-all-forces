@@ -20,7 +20,11 @@ export function d1() {
     first: async () => plain(db.prepare(sql).get(...args)),
     all: async () => ({ results: db.prepare(sql).all(...args).map(plain) }),
     run: async () => ({ meta: { changes: changesOf(db, () => db.prepare(sql).run(...args)) } }),
-    exec: () => db.prepare(sql).run(...args),
+    exec: () => {
+      let results;
+      const changes = changesOf(db, () => { results = db.prepare(sql).all(...args).map(plain); });
+      return { results, meta: { changes } };
+    },
   });
   return {
     raw: db,
@@ -28,7 +32,7 @@ export function d1() {
     batch: async (list) => {
       db.exec('BEGIN');
       let out;
-      try { out = list.map((s) => ({ meta: { changes: changesOf(db, () => s.exec()) } })); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+      try { out = list.map((s) => s.exec()); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
       return out;
     },
   };

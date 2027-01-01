@@ -158,6 +158,20 @@ def lost(path):
     check('(47 in a busy' in run(path, rows, 3, 'crowdPose=1', pauses=[{'cause': 'cpu', 'at': 1041.5}]))
 
 
+def rejected_run(path):
+    """Re-reading the same log must not turn an invalid launch into a pass."""
+    path.write_text(''.join(fixture(['crowdPose'], 14, saves={'crowdPose': 1})), encoding='utf-8')
+    for name in ('run.json', 'other.json'):
+        side = path.with_name(name)
+        side.write_text(json.dumps({'drive_rc': 2, 'key_error': 'missed key'}), encoding='utf-8')
+        extra = [] if name == 'run.json' else ['--run', str(side)]
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            code = report.main([str(path), '--stop', 'crowdPose=0.8', *extra])
+        check(code == 1 and stream.getvalue().startswith('本局判定作废'))
+        check(stream.getvalue().count('missed key') == stream.getvalue().count('drive.py exit 2') == 1)
+        side.unlink()
+
+
 def main():
     logic = (ROOT / 'src/step_ab_logic.h').read_text(encoding='utf-8')
     check(re.findall(r'\{"(\w+)",\d+\}', logic) == list(report.ITEMS))
@@ -175,6 +189,7 @@ def main():
     check(report.parse_stop('teamWake=0.25@bullet+ai')[1].own == ('bullet', 'ai') and report.parse_stop('teamWake=0.25') == ('teamWake', 0.25))
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'vehiclecrew.log'
+        rejected_run(path)
         several(path)
         steadied(path)
         sound(path)

@@ -15,8 +15,18 @@ void ResetAirstrikes() noexcept;  // airstrike.cpp
 enum class BarrageResult : int { started, noTarget, noHook, full, noCaller, noRounds };
 BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage,bool steel=false) noexcept;
 void BarrageTick() noexcept;
+void BarrageMissileTerminal(const unsigned char* round,std::size_t hits,bool dead) noexcept;
 void ResetBarrages() noexcept;
 bool InstallBarrages() noexcept;
+// Read-only identities for the picture recorder. A changed slot cannot
+// be accepted just because this module once claimed it.
+struct BarrageDrawState {
+    struct Call {std::size_t site,stock;const void* hook;};
+    const void* head;
+    const void* next;
+    Call calls[5];
+};
+BarrageDrawState BarrageDrawObserver() noexcept;
 
 // ultimate.cpp: the ultimate strike (docs/plans/plan-2026-10-19-ultimate.md, src/ultimate_plan.h): the map's bar (airstrike.cpp
 // SupportStrikeAt) starts its show at `at` by `caller` with `damage`; UltimateTick plays it a frame at a time

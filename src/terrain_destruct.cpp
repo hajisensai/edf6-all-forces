@@ -12,7 +12,7 @@
 //  - render: the leaf chunk L (0x10D8A0's block +0x10) is drawn through L+0xF8. The original geometry is copied on the
 //    CPU when the chunk is built (calls 0x10C940 / 0x10C9A0 into 0x10D8A0, the device in rdx); a dug leaf is rebuilt
 //    on the depth grid (Rebuild: subdivided, normals recomputed) into a new chunk image G (a copy of L with its own
-//    vertex buffer L+0x140 and index buffers mesh+8) and L+0xF8 is pointed at G;
+//    vertex buffer L+0x140 and index buffers mesh+8) and L+0xF8 is pointed at G after the frame fence;
 //  - collision: the piece's height field underlay (map_underlay.py, hknpDefaultHeightFieldGeometry vtable 0x18BBB00;
 //    in the world one instance of the compound the game merges the model's bodies into, terraindig::hk) is lowered by the same depths on the same grid (the dig grid IS the field's sample grid), updateRegion 0xE3C530;
 //    every ground mesh instance whose box (DESTRUCT ground boxes) meets a quad around a dug point is disabled
@@ -32,6 +32,9 @@
 #include "map_data_fingerprint.h"
 #include "voxel_rules.h"
 #include "terrain_destruct.h"
+#include "frame_pacing.h"
+#include "frame_seam.h"
+#include "render_landing.h"
 #include "wind_ground_sources.h"
 #include "blast_effects.h"
 #include "streamworld.h"
@@ -88,6 +91,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -268,7 +272,7 @@ struct Published {
     unsigned char* geom0=nullptr;   // a block: the record's own +0x58 and +0x18, put back when it is whole
     std::uint32_t count0=0;
     std::size_t nmesh=0;
-    ULONGLONG retiredAt=0;
+    landing::Link<Published> retirement;
 };
 // What a placement wrote into Havok, to put back: its field's samples and its ground mesh instances' flags.
 struct Undo {
@@ -305,7 +309,8 @@ struct Placed {
     terraindig::grass::Dirty grassDirty;
     std::optional<terraindig::grass::Index::Cursor> grassCursor;
     bool grassScheduled=false;
-    std::unordered_map<unsigned char*,std::unique_ptr<Published>> published;   // by L
+    std::unordered_map<unsigned char*,std::unique_ptr<Published>> published;   // latest requested images by L
+    landing::Draws draws;  // changes to these native records still waiting for the render queue
     terraindig::net::Applied applied;   // what of the room's ledger this placement has (terrain_destruct_net.h)
     // The ground mesh instances of the field's body the installer measured lying on the field (gap at most kGapMost),
     // with their xz boxes in the model's space (DESTRUCT GroundBox): turned off where a dug quad meets their box
@@ -321,7 +326,13 @@ struct Placed {
 SRWLOCK placeLock=SRWLOCK_INIT;   // everything below: attach / destructor (any thread) against the tick's digs
 std::map<std::uint32_t,Placed> placed;          // by DESTRUCT instance
 std::unordered_map<unsigned char*,std::uint32_t> byFmex;
-std::vector<std::unique_ptr<Published>> retired;
+landing::Retirement<Published> retired;
+std::atomic<bool> drawsDue{false};    // no table walk in a frame without a publication
+bool haveDraws=false;                // game thread: a placement may have drawn since RestoreAll
+struct DrawReceipts {
+    std::uint64_t staged=0,fields=0,meshes=0,restores=0;
+};
+DrawReceipts receipts;
 std::vector<Undo> pending;   // a destroyed / replaced placement's Havok undo, put back by the game thread
 // The props of the run (DESTRUCT props, terraindig::Taken; terrain_props.h removes them): which of propsOf's are done
 // (removed, found gone or not found: each looked at until then), and the placements whose depths changed since the
@@ -1039,6 +1050,16 @@ void* __fastcall HolderHook(void* holder,void* archive,unsigned char* res,const 
 // ------------------------------------------------------------------------------ placement: attach / the destructor
 void ReleaseChunks(Placed& p) noexcept;
 void HandOn(Placed& p) noexcept;
+// A new map can reuse an instance number for a different kind of piece.
+// Drop a previous owner before replacing its pending and published tables.
+void ReplacePlacement(Placed& p) noexcept {
+    if(p.fmex || p.block) {
+        HandOn(p);
+        const auto old=byFmex.find(p.fmex);
+        if(old!=byFmex.end() && old->second==p.instance)byFmex.erase(old);
+    }
+    p=Placed{};
+}
 
 void __fastcall AttachHook(void* self) {
     reinterpret_cast<AttachFn>(nextAttach)(self);
@@ -1093,12 +1114,7 @@ void __fastcall AttachHook(void* self) {
         const auto& in=d->instances[i];
         AcquireSRWLockExclusive(&placeLock);
         Placed& p=placed[i];
-        if(p.fmex) {   // the instance placed again (another Fmex, or this one attached twice): the old one's state handed on
-            HandOn(p);
-            const auto old=byFmex.find(p.fmex);
-            if(old!=byFmex.end() && old->second==i)byFmex.erase(old);
-        }
-        p=Placed{};
+        ReplacePlacement(p);
         p.fmex=fmex;p.instance=i;p.piece=in.piece;p.d=d;
         std::memcpy(p.m,m,sizeof m);
         byFmex[fmex]=i;
@@ -1135,22 +1151,33 @@ void FreePublished(Published& p) noexcept {
     p.meshes=p.image=nullptr;
 }
 
-// One published chunk / block mesh drawn from its own geometry again and retired (freed kRetireFrames on: the render
-// thread may hold it). A block's record: its original index count first (the published one has at least as many,
-// RebuildMdb pads), then its original geometry, so the draw never reads more indices than the geometry it takes has.
-void Unpublish(unsigned char* at,std::unique_ptr<Published>& pub) noexcept {
-    if(pub->rec) {
-        InterlockedExchange(reinterpret_cast<volatile LONG*>(pub->rec+kRecIndexCount),static_cast<LONG>(pub->count0));
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(pub->rec+kRecGeom),pub->geom0);
-    } else InterlockedExchangePointer(reinterpret_cast<void* volatile*>(at+kChunkSelf),at);
-    pub->retiredAt=GameFrame();
-    retired.push_back(std::move(pub));
+// The native renderer reads count and geometry separately. Order these
+// fields defensively for destruction; the normal path also needs the frame
+// fence to keep both reads in the same version.
+void PointNow(unsigned char* at,const landing::Target& target) noexcept {
+    if(target.mesh) {
+        auto* count=reinterpret_cast<volatile LONG*>(at+kRecIndexCount);
+        landing::PointRecord(static_cast<std::uint32_t>(*count),target,
+            [&](unsigned char* geo){InterlockedExchangePointer(reinterpret_cast<void* volatile*>(at+kRecGeom),geo);},
+            [&](std::uint32_t n){InterlockedExchange(count,static_cast<LONG>(n));});
+    } else InterlockedExchangePointer(reinterpret_cast<void* volatile*>(at+kChunkSelf),target.geometry);
 }
-// The piece's chunks drawn from themselves again (placeLock held; any thread: only the plugin's own pointers, L+0xF8 /
-// a block record's +0x18 and +0x58).
+landing::Target Stock(const Published& pub) noexcept {
+    return pub.rec ? landing::Target{pub.geom0,pub.count0,true} : landing::Target{pub.chunk,0,false};
+}
+// Dtor / re-attach can run on the loader. Detach before the record goes,
+// never wait for a fence here and never release wrappers on this thread.
 void ReleaseChunks(Placed& p) noexcept {
-    for(auto& e:p.published)Unpublish(e.first,e.second);
+    for(auto& item:p.published) {
+        p.draws.Cancel(item.first);
+        PointNow(item.first,Stock(*item.second));
+        retired.Hold(item.second);
+    }
     p.published.clear();
+    // A no-cut rebuild can have erased its published image already.
+    // Its queued return still names a live record, but only until now.
+    p.draws.LeaveNow(&PointNow);
+    if(retired.HasHeld())drawsDue.store(true,std::memory_order_release);
 }
 const unsigned char* HavokWorld() noexcept;
 const unsigned char* Body(const unsigned char* world,std::uint32_t id,const void* shape=nullptr) noexcept;
@@ -1656,38 +1683,73 @@ int HardnessAt(const Placed& p,float x,float z) noexcept {
 // its collision holds him (live 2026-12-10). The render object L+0x30 passes the OBB to umbra through 0x11B30C0
 // (Object::setObjectToCellMatrix, and the object's bounding sphere +0x50..+0x64), the call the game makes for every
 // moving object, on the game thread. The box only grows: a leaf put back whole keeps the larger box (culled later).
-void GrowCullBox(unsigned char* chunk,const std::vector<Vertex>& verts,std::uint32_t instance,std::size_t leaf) noexcept {
-    if(verts.empty() || !Readable(chunk,0x140,true))return;
-    float* centre=reinterpret_cast<float*>(chunk+kChunkBox);
-    float* half=reinterpret_cast<float*>(chunk+kChunkBox+0x10);
-    float lo[3],hi[3];
-    for(int k=0;k<3;++k){lo[k]=centre[k]-half[k];hi[k]=centre[k]+half[k];}
-    bool grew=false;
-    for(const Vertex& v:verts)
-        for(int k=0;k<3;++k) {
-            if(v.p[k]<lo[k]){lo[k]=v.p[k];grew=true;}
-            if(v.p[k]>hi[k]){hi[k]=v.p[k];grew=true;}
-        }
-    if(!grew)return;
-    const float* w=reinterpret_cast<const float*>(chunk+kChunkWorld);
-    float* obb=reinterpret_cast<float*>(chunk+kChunkObb);
-    // The OBB is the stock layout over this world matrix (rows k = half k * world row k), or this is not read right.
-    for(int k=0;k<3;++k)for(int i=0;i<3;++i)
-        if(!(std::fabs(obb[4*k+i]-half[k]*w[4*k+i])<=1e-3f*(1.0f+std::fabs(obb[4*k+i])))) {
-            static std::atomic<int> warned{0};
-            if(!warned++)Log("TERRAINDIG instance %u leaf %zu: its umbra OBB is not its box over its world matrix: culling box left",
-                             instance,leaf);
-            return;
-        }
-    float row3[4];
-    for(int i=0;i<4;++i)row3[i]=obb[12+i];
-    for(int k=0;k<3;++k) {
-        const float c=(lo[k]+hi[k])*0.5f,h=(hi[k]-lo[k])*0.5f;
-        for(int i=0;i<4;++i){row3[i]+=(c-centre[k])*w[4*k+i];obb[4*k+i]=h*w[4*k+i];}
-        centre[k]=c;half[k]=h;
+// Store the union of the vertex bounds, not a copy of the matrix: a move
+// of the origin in the same frame can change the actual native transform.
+void LandDraws() noexcept {
+    for(auto& entry:placed) {
+        auto& p=entry.second;
+        if(p.draws.Empty())continue;
+        p.draws.Land([&](unsigned char* chunk,const landing::Draw& change) {
+            if(change.bounds && !change.next.mesh && Readable(chunk,0x140,true)) {
+                float* box=reinterpret_cast<float*>(chunk+kChunkBox);
+                float* obb=reinterpret_cast<float*>(chunk+kChunkObb);
+                const auto* world=reinterpret_cast<const float*>(chunk+kChunkWorld);
+                const auto result=landing::GrowBox(box,obb,world,change.lo,change.hi);
+                if(result==landing::Grow::kMismatch) {
+                    static bool warned=false;
+                    if(!warned)Log("TERRAINDIG instance %u leaf %zu: its umbra OBB is not its box over its world matrix: culling box left",
+                                   p.instance,change.leaf);
+                    warned=true;
+                } else if(result==landing::Grow::kGrown) {
+                    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kUmbraPlace)(chunk+kChunkRender,obb);
+                }
+                if(change.next.geometry!=chunk) {
+                    auto* g=change.next.geometry;
+                    std::memcpy(g+kChunkBox,box,8*sizeof(float));
+                    std::memcpy(g+kChunkObb,obb,16*sizeof(float));
+                    std::memcpy(g+kChunkWorld,world,16*sizeof(float));
+                }
+            }
+            PointNow(chunk,change.next);
+            if(change.next.geometry==change.stock.geometry)++receipts.restores;
+            else if(change.next.mesh)++receipts.meshes;
+            else ++receipts.fields;
+        });
     }
-    for(int i=0;i<4;++i)obb[12+i]=row3[i];
-    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kUmbraPlace)(chunk+kChunkRender,obb);
+    retired.Landed(GameFrame());
+    drawsDue.store(false,std::memory_order_release);
+}
+void AfterRender() noexcept {
+    if(!drawsDue.load(std::memory_order_acquire))return;
+    AcquireSRWLockExclusive(&placeLock);
+    LandDraws();
+    ReleaseSRWLockExclusive(&placeLock);
+}
+// A null replacement means no triangle was cut. Stage the original target
+// before letting its last owner leave the map. Never free an image merely
+// because a subsequent redraw superseded it before the first one landed.
+bool StageDraw(Placed& p,std::size_t leaf,std::unique_ptr<Published> replacement,
+               std::uint32_t count=0,const std::vector<Vertex>* verts=nullptr) noexcept {
+    auto* const at=p.chunks[leaf];
+    auto slot=p.published.find(at);
+    if(!replacement && slot==p.published.end())return true;
+    try {
+        if(slot==p.published.end())slot=p.published.try_emplace(at).first;
+        const auto stock=Stock(replacement ? *replacement : *slot->second);
+        const auto target=replacement ? landing::Target{replacement->image,count,stock.mesh} : stock;
+        auto& change=p.draws.Stage(at,target,stock,leaf);
+        if(verts)for(const Vertex& v:*verts)change.Include(v.p);
+    } catch(const std::bad_alloc&) {
+        if(slot!=p.published.end() && !slot->second)p.published.erase(slot);
+        if(replacement)FreePublished(*replacement);
+        return false;
+    }
+    retired.Hold(slot->second);
+    if(replacement)slot->second=std::move(replacement);
+    else p.published.erase(slot);
+    haveDraws=true;++receipts.staged;
+    drawsDue.store(true,std::memory_order_release);
+    return true;
 }
 
 // One leaf's dug geometry drawn: G, a copy of the chunk with buffers of its own, then L+0xF8 -> G.
@@ -1699,7 +1761,8 @@ bool Publish(Placed& p,std::size_t leaf,const std::vector<Vertex>& verts,const s
     if(*reinterpret_cast<std::uint64_t*>(chunk+kChunkMeshCount)!=nmesh || !oldMeshes || !Readable(oldMeshes,nmesh*kMeshSize))
         return false;
     if(indices.size()!=nmesh || verts.empty() || verts.size()>UINT32_MAX/sizeof(Vertex))return false;
-    auto pub=std::make_unique<Published>();
+    std::unique_ptr<Published> pub(new(std::nothrow) Published);
+    if(!pub)return false;
     pub->chunk=chunk;pub->nmesh=nmesh;
     pub->image=static_cast<unsigned char*>(_aligned_malloc(kChunkSize,16));
     pub->meshes=static_cast<unsigned char*>(_aligned_malloc(nmesh*kMeshSize,16));
@@ -1721,12 +1784,7 @@ bool Publish(Placed& p,std::size_t leaf,const std::vector<Vertex>& verts,const s
         auto& q=*reinterpret_cast<std::uintptr_t*>(pub->image+off);
         if(q>=lo && q<=hi)q=q-lo+reinterpret_cast<std::uintptr_t>(pub->meshes);
     }
-    GrowCullBox(chunk,verts,p.instance,leaf);
-    InterlockedExchangePointer(reinterpret_cast<void* volatile*>(chunk+kChunkSelf),pub->image);
-    auto& slot=p.published[chunk];
-    if(slot){slot->retiredAt=GameFrame();retired.push_back(std::move(slot));}
-    slot=std::move(pub);
-    return true;
+    return StageDraw(p,leaf,std::move(pub),0,&verts);
 }
 
 // One block mesh's dug geometry drawn: G', a copy of the record's geometry object with a vertex and an index buffer
@@ -1737,7 +1795,8 @@ bool PublishBlock(Placed& p,std::size_t leaf,const terraindig::mdb::RenderMesh& 
     const BlockCopy& b=*p.blocks[leaf];
     if(!indices.Count() || indices.Count()<b.count || mesh.bytes.size()>UINT32_MAX ||
        mesh.Verts()>INT_MAX || !Readable(b.geom,kGeomSize))return false;
-    auto pub=std::make_unique<Published>();
+    std::unique_ptr<Published> pub(new(std::nothrow) Published);
+    if(!pub)return false;
     pub->rec=rec;pub->geom0=b.geom;pub->count0=b.count;
     pub->image=static_cast<unsigned char*>(_aligned_malloc(kGeomSize,16));
     if(!pub->image)return false;
@@ -1750,19 +1809,7 @@ bool PublishBlock(Placed& p,std::size_t leaf,const terraindig::mdb::RenderMesh& 
         FreePublished(*pub);
         return false;
     }
-    const auto count=static_cast<LONG>(indices.Count());
-    auto* at=reinterpret_cast<volatile LONG*>(rec+kRecIndexCount);
-    if(count>*at) {
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(rec+kRecGeom),pub->image);
-        InterlockedExchange(at,count);
-    } else {
-        InterlockedExchange(at,count);
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(rec+kRecGeom),pub->image);
-    }
-    auto& slot=p.published[rec];
-    if(slot){slot->retiredAt=GameFrame();retired.push_back(std::move(slot));}
-    slot=std::move(pub);
-    return true;
+    return StageDraw(p,leaf,std::move(pub),static_cast<std::uint32_t>(indices.Count()));
 }
 
 // The placement's closable ground mesh instances (Placed::ground), listed once. Only this piece's own ground: the body
@@ -1958,12 +2005,10 @@ void PublishRedrawn() noexcept {
             continue;
         }
         const double a=NowMs();
-        unsigned char* chunk=p->chunks[r.leaf];
         const std::size_t nv=p->block ? r.b.Verts() : r.v.size();
         bool drawn=true;
         if(nv==p->leaves[r.leaf]->verts.size()) {   // no triangle cut: the leaf as it was
-            const auto pub=p->published.find(chunk);
-            if(pub!=p->published.end()){Unpublish(chunk,pub->second);p->published.erase(pub);}
+            drawn=StageDraw(*p,r.leaf,nullptr);
         } else drawn=p->block ? PublishBlock(*p,r.leaf,r.b,r.draw.front()) : Publish(*p,r.leaf,r.v,r.draw);
         if(drawn) {
             const std::lock_guard<std::mutex> lock(scarLock);
@@ -1971,8 +2016,8 @@ void PublishRedrawn() noexcept {
             else scarPatches.erase({r.epoch,r.leaf});
         }
         if(!drawn || Cfg().debug)
-            Log("TERRAINDIG instance %u: %s %zu %s (built in %.1f ms on the worker, published in %.2f ms)",p->instance,
-                p->block ? "block mesh" : "leaf",r.leaf,drawn ? "redrawn" : "NOT redrawn (record changed or buffer creation failed)",r.ms,
+            Log("TERRAINDIG instance %u: %s %zu %s (built in %.1f ms on the worker, prepared in %.2f ms)",p->instance,
+                p->block ? "block mesh" : "leaf",r.leaf,drawn ? "ready" : "NOT redrawn (record changed or buffer creation failed)",r.ms,
                 NowMs()-a);
     }
 }
@@ -2190,6 +2235,13 @@ void Joined(std::uint32_t peer) noexcept {
 }
 void NetReset() noexcept { node.RoomReset();StreamWorldNetReset(); }
 
+// The active owner can inherit an unplayed prefix. Replay it on the
+// same placement under placeLock before committing a new dig.
+void HostDig(Placed& p,const terraindig::Event& e) noexcept {
+    node.HostDig(e,p.applied,[&p](const terraindig::Depths& d){ SetDepths(p,d,d.empty() ? "whole again" : "the host's grid"); },
+                 &Apply);
+}
+
 // Every placement brought to the room's ledger (placeLock held): a guest's the host's events and grids; anything of
 // another map / run put back whole.
 void BringAll() noexcept {
@@ -2290,8 +2342,8 @@ void HostModelBlast(const Heard& h) noexcept {
             }
             if(!inside || !Resolve(p))continue;
             terraindig::Event e=t;
-            e.seq=node.NextSeq(p.instance);e.instance=p.instance;
-            if(Apply(e))node.Dug(e,p.applied);
+            e.instance=p.instance;
+            HostDig(p,e);
         }
         ReleaseSRWLockExclusive(&placeLock);
     };
@@ -2360,9 +2412,9 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
                         static_cast<double>(params.damageRef));
                 continue;
             }
-            const terraindig::Event e{node.NextSeq(p.instance),p.instance,{h.centre[0],h.centre[1],h.centre[2]},h.radius,
+            const terraindig::Event e{0,p.instance,{h.centre[0],h.centre[1],h.centre[2]},h.radius,
                                       h.damage,depth};
-            if(Apply(e))node.Dug(e,p.applied);
+            HostDig(p,e);
         }
         ReleaseSRWLockExclusive(&placeLock);
     }
@@ -2385,9 +2437,9 @@ void HostMelts(const std::vector<Melt>& list) noexcept {
                 inside=inside && m.centre[k]>=lo-m.radius && m.centre[k]<=in.whi[k]+m.radius;
             }
             if(!inside || !Resolve(p))continue;
-            const terraindig::Event e{node.NextSeq(p.instance),p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
+            const terraindig::Event e{0,p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
                                       m.depth,m.opening,m.ridge,m.paving,m.reuse};
-            if(Apply(e))node.Dug(e,p.applied);
+            HostDig(p,e);
         }
         ReleaseSRWLockExclusive(&placeLock);
     }
@@ -2794,6 +2846,10 @@ bool InstallTerrainDestruct() noexcept {
                     Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) &&
                     Matches(kArea,kAreaSigBytes,kAreaSig);
     if(!sigs){Log("HOOK terrain destruct NOT installed: unexpected EDF.dll code");return false;}
+    std::uint64_t fences=0;
+    if(!RenderFencesPassed(fences) || !AddFrameSeam(&AfterRender)) {
+        Log("HOOK terrain destruct NOT installed: no safe render handoff");return false;
+    }
     if(!StartRedrawWorker()){Log("HOOK terrain destruct NOT installed: no redraw worker");return false;}
     void** vt=reinterpret_cast<void**>(image+kFmexVtbl);
     const bool attach=edf::ChainVtableSlot(vt+kAttachSlot,reinterpret_cast<void*>(&AttachHook),&nextAttach);
@@ -2834,6 +2890,9 @@ namespace {
 void PlaceBlocks() noexcept {
     const auto d=CurrentDestruct();
     if(d==blocksOf)return;
+    // A change of the descriptor can also withdraw live model records
+    // without a loader destructor. Never enter the native wait under placeLock.
+    if(haveDraws && !WaitRenderFence())return;
     nativeTerrain=d ? StreamWorldFringeLoading() : nullptr;
     AcquireSRWLockExclusive(&placeLock);
     for(auto it=placed.begin();it!=placed.end();) {
@@ -2850,7 +2909,7 @@ void PlaceBlocks() noexcept {
             if(in.piece>=placements.size() || placements[in.piece]!=1 || (in.flags&terraindig::kInstanceTilted) ||
                d->pieces[in.piece].kind!=terraindig::kPieceBlock)continue;
             Placed& p=placed[i];
-            p=Placed{};
+            ReplacePlacement(p);
             p.block=true;p.instance=i;p.piece=in.piece;p.d=d;
             const float a=in.rot[1]*3.14159265358979f/180.0f,c=std::cos(a),s=std::sin(a);
             const float m[16]={c,0,-s,0, 0,1,0,0, s,0,c,0, in.pos[0],in.pos[1],in.pos[2],1};
@@ -2865,18 +2924,29 @@ void PlaceBlocks() noexcept {
 // Every placed piece whole again and what leaving ones left put back (the game thread, outside the physics step).
 // The retired chunk images wait their frames in the tick (the render thread may still draw one).
 std::size_t RestoreAll(const char* why) noexcept {
+    const bool idle=(!haveDraws && !drawsDue.load(std::memory_order_acquire)) || WaitRenderFence();
     AcquireSRWLockExclusive(&placeLock);
     std::size_t dug=0;
     for(auto& e:placed) {
         if(!e.second.depths.empty() || !e.second.undo.Empty())++dug;
         Restore(e.second);
     }
+    if(idle) {
+        retired.Landed(GameFrame());
+        drawsDue.store(false,std::memory_order_release);
+        haveDraws=false;
+    }
+    const auto completed=receipts;
+    receipts={};
     const std::size_t left=pending.size();
     grassWanted=false;
     if(grass)PublishGrass(nullptr);
     PutBackPending();
     const std::size_t live=placed.size();
     ReleaseSRWLockExclusive(&placeLock);
+    if(completed.staged && Cfg().debug)
+        Log("TERRAINDIG frame seam %s: staged=%llu fields=%llu meshes=%llu restores=%llu drained=%d",
+            why,completed.staged,completed.fields,completed.meshes,completed.restores,idle);
     if(installed && (dug || left || Cfg().debug))
         Log("TERRAINDIG %s: %zu of %zu placed pieces put back whole, %zu leaving pieces' ground put back",why,dug,live,left);
     return live;
@@ -3061,6 +3131,7 @@ void TerrainDestructTick() noexcept {
     RefreshGrass();
     PublishRedrawn();
     ReleaseSRWLockExclusive(&placeLock);
+    if(!FrameSeamReady() && drawsDue.load(std::memory_order_acquire) && WaitRenderFence())AfterRender();
     TakeProps();
     for(const auto& r:changedFloors)
         voxel::OnGroundChanged(terrainFrame.Local(0,r.x0),terrainFrame.Local(2,r.z0),
@@ -3078,11 +3149,7 @@ void TerrainDestructTick() noexcept {
     }
     // What the render thread may still have drawn a few frames ago, freed.
     AcquireSRWLockExclusive(&placeLock);
-    retired.erase(std::remove_if(retired.begin(),retired.end(),[now](std::unique_ptr<Published>& p) {
-        if(p->retiredAt+kRetireFrames>now)return false;
-        FreePublished(*p);
-        return true;
-    }),retired.end());
+    retired.Free(now,kRetireFrames,&FreePublished);
     ReleaseSRWLockExclusive(&placeLock);
 }
 

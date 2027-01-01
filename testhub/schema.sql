@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS reports (
   reply_at INTEGER,
   status TEXT NOT NULL DEFAULT 'open', -- the developer's handling: open / doing / verify / done / closed (migrations/0001)
   status_at INTEGER,
+  dev_only INTEGER NOT NULL DEFAULT 0 CHECK (dev_only IN (0, 1)),
   machine_id TEXT NOT NULL DEFAULT '', -- a player's feedback from the installer exe (author @player): its salted machine id (migrations/0012)
   client TEXT NOT NULL DEFAULT ''      -- and its one-line system summary (Windows, EDF.dll, plugin)
 );

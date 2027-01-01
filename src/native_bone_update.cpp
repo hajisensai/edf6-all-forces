@@ -309,6 +309,7 @@ __declspec(noinline) void ApplyBoarding(const boardrig::Sample& sample,const uns
 void __fastcall SyncPose(unsigned char* skeleton) noexcept {
 #if defined(EDF6VehicleCrew_EXPORTS)
     closecombat::ComposeForDraw(skeleton);
+    if(record::heard)record::heard(record::recording,skeleton);
 #endif
     const auto count=edf::At<std::uint64_t>(skeleton,kCount);
     const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);

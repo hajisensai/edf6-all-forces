@@ -1,7 +1,9 @@
 #include "perf_bodies.h"
+#include "perf_wake.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "perf_census.h"
+#include "aircraft_class.h"
 #include "plugin_log.h"
 #include "perf_body_player.h"
 #include "diagnostic_read.h"
@@ -23,6 +25,15 @@ bool PlayerPosition(float (&out)[3]) noexcept {
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
+void NameOwner(const unsigned char* object,char (&cls)[96],char (&sgo)[128]) noexcept {
+    perfcensus::NameObject(object,cls,sizeof cls,sgo,sizeof sgo);
+    // Fixed-wing instances have their own dispatch table in the plugin,
+    // outside EDF.dll's RTTI range. Preserve the observed SGO.
+    if(aircraft::OwnTable(At<const void*>(object,0)))strcpy_s(cls,aircraft::kVehicleClass);
+    if(!cls[0])strcpy_s(cls,"?");
+    if(!sgo[0])strcpy_s(sgo,"-");
+}
+
 namespace {
 const Name& Identify(Owners& source,unsigned id) noexcept {
     auto& row=source.rows[id];
@@ -30,11 +41,7 @@ const Name& Identify(Owners& source,unsigned id) noexcept {
     if(name.cls[0])return name;
     if(!id)name={"none","-"};
     else if(id==kOther)name={"other","-"};
-    else {
-        perfcensus::NameObject(row.object,name.cls,sizeof name.cls,name.sgo,sizeof name.sgo);
-        if(!name.cls[0])strcpy_s(name.cls,"?");
-        if(!name.sgo[0])strcpy_s(name.sgo,"-");
-    }
+    else NameOwner(row.object,name.cls,name.sgo);
     return name;
 }
 
@@ -149,10 +156,15 @@ void ReadCaches(const unsigned char* world,Caches& out) noexcept {
 
 void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const Caches& caches) noexcept {
     const char* phase=shot==Shot::begin ? "begin" : shot==Shot::hold ? "hold" : "end";
-    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u refused=%d rest=%d",
+    unsigned compoundCount=0;
+    while(compoundCount<kBurstPairs && caches.compounds[compoundCount].product)++compoundCount;
+    // Distinguish a verified empty walk from old logs or a truncated walk.
+    const bool complete=caches.ok && !caches.cut && !caches.unreadable &&
+        (!compoundCount || (caches.compounds[0].ownerA!=kOther && caches.compounds[0].ownerB!=kOther));
+    Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u refused=%d rest=%d compounds=%d",
         phase,cost.begin,room->seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
         caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || room->owners.overflow ? 1 : 0,hits.unknownSelf,refused ? 1 : 0,
-        caches.ok ? static_cast<int>(caches.rest) : -1);
+        caches.ok ? static_cast<int>(caches.rest) : -1,complete ? static_cast<int>(compoundCount) : -1);
     unsigned restActive=0;
     for(unsigned i=0;i<hits.bodies;++i)if(room->boxes[i].active)++restActive;
     for(const auto& c:hits.crowds) {
@@ -192,6 +204,18 @@ void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const
         Label(p.a,a);Label(p.b,b);
         Log("PERF BURST CACHE a=%s b=%s layers=%08X/%08X caches=%u",a,b,p.layersA,p.layersB,p.caches);
     }
+    for(const auto& pair:caches.compounds) {
+        if(!pair.product)break;
+        char a[256],b[256];
+        Label(pair.ownerA,a);Label(pair.ownerB,b);
+        const auto* x=room->owners.rows[pair.ownerA].object;
+        const auto* y=room->owners.rows[pair.ownerB].object;
+        Log("PERF BURST COMPOUND a=%s b=%s children=%u/%u product=%llu depth=%.2f layers=%u/%u "
+            "dead=%d/%d form=%d/%d same_group=%d same_owner=%d",
+            a,b,pair.childrenA,pair.childrenB,pair.product,pair.depth,pair.filterA&31u,pair.filterB&31u,
+            int(x && x[kDead]),int(y && y[kDead]),x ? Edf41RoboBody(x) : -1,y ? Edf41RoboBody(y) : -1,
+            int(pair.SameGroup()),int(x && x==y));
+    }
 }
 
 void Observe(const StepCost& cost) noexcept {
@@ -203,11 +227,14 @@ void Observe(const StepCost& cost) noexcept {
         mission=current;
         refused=false;
         room->seen.worldId=0;
+        perfwake::Reset();
     }
     if(room->seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
         watch.Reset();
+        perfwake::Reset();
         lastSample=-15000.;
     }
+    perfwake::Step(world);
     if(!world)return;
     const double now=static_cast<double>(GetTickCount64());
     const double base=watch.Baseline();
@@ -230,6 +257,10 @@ void Observe(const StepCost& cost) noexcept {
         Caches caches{};
         ReadCaches(world,caches);
         Burst(shot,base,cost,hits,caches);
+    } else if(sample.tally.stillActive[static_cast<unsigned>(Kind::moving)]) {
+        // Loading can produce several empty censuses before the first
+        // motion manager or owner property exists.
+        perfwake::Choose(world);
     }
     sample.cut=room->owners.overflow || !room->owners.probes.left;
     room->owners.Clear();
@@ -241,7 +272,7 @@ void Observe(const StepCost& cost) noexcept {
 }  // namespace
 
 void AfterStep(const StepCost& cost) noexcept {
-    if(disabled || !Cfg().debug || Cfg().perfProbe<1)return;
+    if(disabled || !Cfg().debug || Cfg().perfProbe<1){perfwake::Reset();return;}
     if(!MakeRoom()) {
         disabled=true;
         Log("PERF BODIES no memory");
@@ -252,6 +283,7 @@ void AfterStep(const StepCost& cost) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         disabled=true;
         room->owners.Clear();
+        perfwake::Reset();
         Log("PERF BODIES FAULT");
     }
 }

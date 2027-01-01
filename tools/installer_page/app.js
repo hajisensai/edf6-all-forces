@@ -182,12 +182,14 @@ function localize() {
 
 // ---------------------------------------------------------------- views
 
-function view(name) {
+function view(name, refreshLogs = false) {
   for (const b of document.querySelectorAll('.tab')) b.classList.toggle('on', b.dataset.view === name);
   show('view-menu', name === 'menu');
   workshop.show(name);
   show('view-feedback', name === 'feedback');
-  if (name === 'feedback' && !fb && !fbBusy) collectFeedback();
+  if (name === 'feedback' && (refreshLogs || !fb || (info.recent_crash && info.recent_crash.key !== fb.crashKey))) {
+    collectFeedback();
+  }
 }
 
 function banner(text) {
@@ -329,6 +331,7 @@ async function startTask(mode) {
   if (downloadingUpdate) return;
   const r = await api().start_task(mode);
   if (r.error) { banner(r.error); return; }
+  invalidatePreview();
   banner('');
   closeBlockedShown = false;
   next = 0; outText = ''; pendingCR = false;
@@ -403,6 +406,7 @@ async function pollLaunch() {
   const r = await api().launch_status();
   archiveProgress = (r && r.progress) || '';
   launchState = (r && r.state) || 'idle';
+  if (launchState === 'idle' || launchState === 'restoring') invalidatePreview();
   if (r && r.error) banner(r.error);
   if (launchState !== 'idle') {
     syncHeroActions();
@@ -432,6 +436,7 @@ async function launchAllForces() {
   banner('');
   const r = await api().launch_allforces();
   if (r && r.error) { banner(r.error); return; }
+  invalidatePreview();
   launchState = (r && r.state) || 'mounting';
   syncHeroActions();
   pollLaunch();
@@ -441,12 +446,17 @@ for (const btn of document.querySelectorAll('[data-mode]')) {
   btn.addEventListener('click', () => startTask(btn.dataset.mode));
 }
 $('act-feedback').addEventListener('click', () => view('feedback'));
+let crashPrefix = '';
 $('crash-report').addEventListener('click', () => {
   const c = info.recent_crash;
-  if (c && !$('fb-note').value.trim()) {
-    $('fb-note').value = fmt(L.crashNotePrefix, c.time);
+  const note = $('fb-note');
+  if (c && (!note.value.trim() || note.value === crashPrefix)) {
+    crashPrefix = fmt(L.crashNotePrefix, c.time);
+    note.value = crashPrefix;
   }
-  view('feedback');
+  // The player may already have opened Feedback before this crash.
+  // Keep the draft and screenshots but show a new archive for review.
+  view('feedback', true);
 });
 $('crash-dismiss').addEventListener('click', async () => {
   const c = info.recent_crash;
@@ -489,16 +499,43 @@ let fb = null;
 let fbBusy = false;
 let shots = [];
 
+function feedbackBusy(on) {
+  fbBusy = on;
+  $('crash-report').disabled = on;
+  for (const e of document.querySelectorAll('#fb button, #fb select, #fb textarea, #fb input')) e.disabled = on;
+  if (!on) $('fb-add-shot').disabled = shots.length >= (fb ? fb.limits.shots : 4);
+}
+
+function invalidatePreview() {
+  if (!fb) return;
+  // Keep the note and selected pictures. A new collection needs its own review.
+  fb = null;
+  show('fb', false);
+  show('fb-retry', true);
+}
+
 async function collectFeedback() {
-  fbBusy = true;
+  if (fbBusy) return;
+  feedbackBusy(true);
+  fb = null;
   show('fb', false); show('fb-error', false); show('fb-busy', true); show('fb-done', false);
-  const r = await api().feedback_prepare();
-  fbBusy = false;
-  show('fb-busy', false);
-  if (r.error) { $('fb-error').textContent = r.error; show('fb-error', true); return; }
-  fb = r;
-  renderFeedback();
-  show('fb', true);
+  show('fb-retry', false);
+  try {
+    const crashKey = info.recent_crash ? info.recent_crash.key : '';
+    const r = await api().feedback_prepare(crashKey);
+    if (r.error) {
+      $('fb-error').textContent = r.error;
+      show('fb-error', true);
+      show('fb-retry', true);
+      return;
+    }
+    fb = { ...r, crashKey };
+    renderFeedback();
+    show('fb', true);
+  } finally {
+    feedbackBusy(false);
+    show('fb-busy', false);
+  }
 }
 
 function renderFeedback() {
@@ -507,6 +544,7 @@ function renderFeedback() {
   $('fb-machine').textContent = fb.machine;
   $('fb-logs').textContent = fb.logs_name;
   $('fb-logs-size').textContent = kb(fb.logs_size);
+  show('fb-dump-warning', Boolean(info.recent_crash && info.recent_crash.key !== fb.included_crash));
   const table = $('fb-entries');
   table.replaceChildren();
   for (const [name, size] of fb.entries) {
@@ -517,11 +555,12 @@ function renderFeedback() {
   $('fb-shot-limit').textContent = fmt(L.fbShotLimit, fb.limits.shots);
   renderShots();
   const acct = fb.account;
-  show('fb-tester', Boolean(acct));
+  show('fb-tester', Boolean(acct) || $('fb-as-tester').checked);
   show('fb-login', !acct);
   if (acct) {
     $('fb-as-tester-label').textContent = fmt(L.fbAsTester, acct.user);
     const sel = $('fb-case');
+    const selected = sel.options.length && sel.selectedIndex < 0 ? null : sel.value;
     sel.replaceChildren(el('option', L.fbOther));
     sel.firstChild.value = '';
     for (const c of acct.cases) {
@@ -529,9 +568,13 @@ function renderFeedback() {
       o.value = String(c.id);
       sel.append(o);
     }
+    if (selected === null) sel.selectedIndex = -1;
+    else if (selected) sel.value = selected;   // a closed case must be reselected before sending
     const res = $('fb-result');
+    const result = res.value;
     res.replaceChildren();
     for (const [k, v] of Object.entries(L.results)) { const o = el('option', v); o.value = k; res.append(o); }
+    if (result) res.value = result;
     $('fb-account-error').textContent = acct.error || '';
     show('fb-account-error', Boolean(acct.error));
     syncTester();
@@ -561,9 +604,11 @@ $('fb-add-shot').addEventListener('click', async () => {
   renderShots();
 });
 $('fb-open').addEventListener('click', async () => {
-  const r = await api().feedback_show_logs();
+  if (!fb || fbBusy) return;
+  const r = await api().feedback_show_logs(fb.preview);
   if (r.error) { $('fb-error').textContent = r.error; show('fb-error', true); }
 });
+$('fb-retry').addEventListener('click', () => collectFeedback());
 $('fb-refresh').addEventListener('click', () => collectFeedback());
 $('fb-again').addEventListener('click', () => collectFeedback());
 $('fb-as-tester').addEventListener('change', syncTester);
@@ -575,26 +620,36 @@ $('fb-login-form').addEventListener('submit', async (ev) => {
   collectFeedback();
 });
 $('fb-send').addEventListener('click', async () => {
+  if (!fb || fbBusy) return;
+  const asTester = $('fb-as-tester').checked;
+  if (asTester && (!fb.account || $('fb-case').selectedIndex < 0 || $('fb-result').selectedIndex < 0)) {
+    $('fb-error').textContent = L.fbConfirmTester;
+    show('fb-error', true);
+    return;
+  }
   const note = $('fb-note').value.trim();
   if (!note) { $('fb-error').textContent = L.fbNeedNote; show('fb-error', true); return; }
   const btn = $('fb-send');
-  btn.disabled = true;
+  feedbackBusy(true);
   btn.textContent = L.fbSending;
   show('fb-error', false);
-  const asTester = Boolean(fb.account) && $('fb-as-tester').checked;
-  const r = await api().feedback_send(note, shots.map((s) => s.path), asTester,
-    asTester ? $('fb-case').value : '', asTester ? $('fb-result').value : 'new');
-  btn.disabled = false;
-  btn.textContent = L.fbSend;
+  let r;
+  try {
+    r = await api().feedback_send(note, shots.map((s) => s.path), asTester,
+      asTester ? $('fb-case').value : '', asTester ? $('fb-result').value : 'new', fb.preview);
+  } finally {
+    feedbackBusy(false);
+    btn.textContent = L.fbSend;
+  }
   if (r.error) { $('fb-error').textContent = r.error; show('fb-error', true); return; }
+  show('fb-retry', false);
   $('fb-sent').textContent = fmt(L.fbSent, r.id);
   show('fb-done', true);
   $('fb-note').value = '';
   shots = [];
   fb = null;   // sent: the next one gathers the logs again
-  info.recent_crash = null;
-  renderCrashBanner();
   show('fb', false);
+  await refreshInfo();   // a missing dump or newer crash still has its prompt
 });
 
 // ---------------------------------------------------------------- start
@@ -641,7 +696,7 @@ $('pick-game').addEventListener('click', async () => {
   const r = await api().pick_game();
   if (r.error) { banner(r.error); return; }
   banner('');
-  fb = null;
+  invalidatePreview();
   await refreshInfo();
 });
 

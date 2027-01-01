@@ -61,6 +61,33 @@ struct RunKey { std::uint64_t data=0; std::uint32_t run=0; };
 inline bool operator==(const RunKey& a,const RunKey& b) noexcept { return a.data==b.data && a.run==b.run; }
 inline bool operator!=(const RunKey& a,const RunKey& b) noexcept { return !(a==b); }
 
+// Both terrain owners use the same mission boundary. The local nonce
+// is only a fallback until this mission has accepted a key for this map.
+// A transport reset can invalidate peer indices without starting a mission.
+class MissionRuns {
+public:
+    void Start(std::uint32_t proposed,RunKey previous) noexcept {
+        if(played_.run)left_=played_;
+        played_={};
+        local_=proposed ? proposed : 1u;
+        while(local_==previous.run || local_==left_.run)local_=local_==UINT32_MAX ? 1u : local_+1;
+    }
+    void ForgetMap() noexcept {played_={};}
+    void Accepted(RunKey k) noexcept {
+        // The host may start its next mission before this peer does.
+        // Remember the first run played, not a later preload's packets.
+        if(!played_.run || played_.data!=k.data)played_=k;
+    }
+    RunKey Hosting(std::uint64_t data,RunKey active={}) noexcept {
+        played_=active.run && active.data==data ? active : RunKey{data,local_};
+        return played_;
+    }
+    const RunKey& Left() const noexcept {return left_;}
+private:
+    std::uint32_t local_=1;
+    RunKey played_{},left_{};
+};
+
 struct HashRow { std::uint32_t instance=0,seq=0; std::uint64_t hash=0; };
 using SnapshotRow=std::pair<std::uint32_t,VoxelColumn>;
 struct Part { std::uint32_t instance=0,seq=0,total=0,first=0; std::vector<SnapshotRow> rows; };
@@ -381,15 +408,12 @@ public:
     void Mission(std::uint32_t run) {
         assembler_.Clear();answered_.clear();
         loaded_=env_.Data();helloPending_=false;roundDue_=false;
+        runs_.Start(run,ledger_.Of());
         if(env_.Host()) {
-            run_=run ? run : 1;
-            if(run_==ledger_.Of().run)run_=run_+1 ? run_+1 : 1;
-            ledger_.Start(RunKey{env_.Data(),run_});
+            ledger_.Start(runs_.Hosting(loaded_));
             roundDue_=true;
             return;
         }
-        if(played_.run)left_=played_;
-        played_=RunKey{};
         ledger_.Start(RunKey{});
         helloPending_=true;
         Hello();
@@ -403,10 +427,10 @@ public:
         if(!data){loaded_=0;return;}
         if(loaded_!=data) {
             if(env_.Host()) {
-                ledger_.Start({data,run_});answered_.clear();roundDue_=true;
+                ledger_.Start(runs_.Hosting(data,ledger_.Of()));answered_.clear();roundDue_=true;
             } else if(ledger_.Of().data!=data) {
-                ledger_.Start({});assembler_.Clear();played_={};helloPending_=true;
-            } else if(played_.data!=data)played_=ledger_.Of();
+                ledger_.Start({});assembler_.Clear();runs_.ForgetMap();helloPending_=true;
+            } else runs_.Accepted(ledger_.Of());
             loaded_=data;
         }
         if(helloPending_ && !env_.Host()) {
@@ -414,38 +438,46 @@ public:
         }
     }
     // A guest: the run it refuses (the one its last mission left; run 0: none).
-    const RunKey& Left() const noexcept { return left_; }
-    // The host: a hash round is owed now (the mission just started: the guests learn the run).
-    bool RoundDue() const noexcept { return roundDue_ && env_.Host(); }
-    void RoomReset() { ledger_.ForgetWaiting();assembler_.Clear();answered_.clear(); }
+    const RunKey& Left() const noexcept { return runs_.Left(); }
+    // Announce the run when the map and link are ready. A transport
+    // reset drops partial transfers; only a mission or map change can
+    // start a different ledger.
+    bool RoundDue() const noexcept { return roundDue_ && loaded_ && env_.Online() && env_.Host(); }
+    void RoomReset() {
+        ledger_.ForgetWaiting();assembler_.Clear();answered_.clear();
+        if(ledger_.Of().run)roundDue_=true;
+    }
 
     // The host: the seq the piece's next event takes.
     std::uint32_t NextSeq(std::uint32_t instance) {
-        HostKey();
-        return ledger_.Head(instance)+1;
+        return HostKey() ? ledger_.Head(instance)+1 : 0;
     }
-    // The host: an event applied here (a.seq = e.seq), then sent to every peer.
-    void Dug(const Event& e,Applied& a) {
-        HostKey();
+    // Apply any accepted but unplayed checkpoint and events before the
+    // first local crater. Advancing a.seq prematurely would skip them.
+    template<class Set,class ApplyFn>
+    bool HostDig(Event e,Applied& a,Set set,ApplyFn apply) {
+        e.seq=NextSeq(e.instance);
+        if(!e.seq)return false;
+        ledger_.Bring(e.instance,a,set,apply);
+        if(!apply(e))return false;
         ledger_.Append(e);
-        a.epoch=ledger_.Epoch();a.seq=e.seq;
+        a.seq=e.seq;
         if(env_.Online())env_.Broadcast(EncodeEvent(ledger_.Of(),e));
+        return true;
     }
     // The host, every hash period: each dug piece's (seq, hash) to every peer; the answered requests forgotten.
     // The round goes out with no row too: it carries the run.
     std::size_t HashRound() {
         answered_.clear();
-        if(!env_.Host() || !env_.Online())return 0;
+        if(!env_.Online() || !HostKey())return 0;
         roundDue_=false;
-        HostKey();
         const std::vector<HashRow> rows=Rows();
         for(const Bytes& b:EncodeHashes(ledger_.Of(),rows))env_.Broadcast(b);
         return rows.size();
     }
     // The host: a peer that joined gets every dug piece, each the cheaper way.
     void Joined(std::uint32_t peer) {
-        if(!env_.Host())return;
-        HostKey();
+        if(!HostKey())return;
         for(const auto& e:ledger_.Logs()) {
             const Ledger::Log& log=e.second;
             if(!log.Head())continue;
@@ -477,9 +509,10 @@ public:
             ++stats_.otherData;return;
         }
         if(env_.Host()) {
+            if(!data){++stats_.dropped;return;}
             if(m.kind==Kind::hello) {   // a guest's mission started: what a joining peer gets, then the run's round
+                if(!HostKey()){++stats_.dropped;return;}
                 ++stats_.hellos;
-                HostKey();
                 // The guest started before this machine: it left the run still going here, which it refuses; the
                 // host's own mission start sends it the next run (RoundDue's round, then the events).
                 if(m.left && m.left==ledger_.Of().run){++stats_.early;return;}
@@ -500,10 +533,10 @@ public:
             ++stats_.otherData;return; // do not overwrite a staged preload
         }
         if(m.key!=ledger_.Of()) {
-            if(left_.run && m.key==left_){++stats_.stale;return;}   // the run its last mission left: never again
+            if(Left().run && m.key==Left()){++stats_.stale;return;}   // the run its last mission left: never again
             ledger_.Start(m.key);assembler_.Clear();
         }
-        if(!played_.run || played_.data!=m.key.data)played_=m.key;   // the first run taken since its mission start: this mission's
+        runs_.Accepted(m.key);
         switch(m.kind) {
         case Kind::event:
             if(ledger_.Take(m.event))++stats_.events;
@@ -552,11 +585,17 @@ public:
 private:
     void Hello() {
         if(helloPending_ && env_.Online()) {
-            const auto left=!loaded_ || loaded_==left_.data ? left_.run : 0u;
+            const auto left=!loaded_ || loaded_==Left().data ? Left().run : 0u;
             if(env_.SendHost(EncodeHello(RunKey{loaded_,1},left)))helloPending_=false;
         }
     }
-    void HostKey() { if(env_.Host())ledger_.Start(RunKey{env_.Data(),run_}); }
+    bool HostKey() {
+        if(!env_.Host())return false;
+        const auto data=env_.Data();
+        if(!data)return false;  // never discard or advertise an unverified preload
+        ledger_.Start(runs_.Hosting(data,ledger_.Of()));
+        return true;
+    }
     // The host's dug pieces at their head here: (instance, seq, hash).
     std::vector<HashRow> Rows() {
         std::vector<HashRow> rows;
@@ -573,8 +612,7 @@ private:
     Ledger ledger_;
     Assembler assembler_;
     std::set<std::pair<std::uint32_t,std::uint32_t>> answered_;
-    std::uint32_t run_=1;
-    RunKey played_{},left_{};   // a guest: the first run taken since its mission start / the run it refuses
+    MissionRuns runs_;
     Stats stats_;
 };
 }  // namespace terraindig::net

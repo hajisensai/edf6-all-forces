@@ -117,6 +117,23 @@ runtime = (ROOT / 'src/building_structure_runtime.cpp').read_text(encoding='utf-
 assert 'RedirectCall(image+0x143664,image+kRelease,reinterpret_cast<void*>(&RootCollapse)' in runtime
 assert data(0x142F11, 5)[0] == 0xE8 and call_at(0x142F11) == 0x170B50, 'the body hit reads the slot (0x170B62)'
 
+# A retry builds a new MapObject from the map's Preload. The cinfo holds the borrowed
+# pointer at +0x60 and its map index at +0x58. Only the map's placement call is tapped;
+# the streamed object factory must not pass through this hook.
+assert call_at(0x122561) == 0x11A3F0 and call_at(0x11AB01) == 0x125AF0
+assert data(0x125B47, 7) == bytes.fromhex('48895e50 897e58'), 'cinfo +0x50 entry, +0x58 index'
+assert data(0x11AB2B, 18) == bytes.fromhex('488b45a8 488985f0020000 4c8d8d90020000'), 'cinfo +0x60 Preload'
+assert call_at(0x11AB4D) == 0x111C50 and call_at(0x111CAC) == 0x141A40
+assert data(0x111E11, 3) == bytes.fromhex('488bc7'), 'factory returns the weak result'
+assert data(0x11B653, 14) == bytes.fromhex('488b4da8 4885c9 7405 488b01 ff10'), 'slot 0 after factory'
+assert call_at(0x15933A) == 0x17DD40 and call_at(0x15939A) == 0x17DF70
+assert call_at(0x1593BE) == call_at(0x1593CA) == 0x170020
+assert data(0x1593E0, 1) == b'\xe9' and 0x1593E5 + struct.unpack('<i', data(0x1593E1, 4))[0] == 0x170020
+assert call_at(0x16E18F) == 0x1729D0 and data(0x172C07, 6) == bytes.fromhex('6641834f2401'), 'item starts shown'
+assert call_at(0x14371F) == 0x171E30 and data(0x143713, 3) == bytes.fromhex('4533c0'), 'broken items hidden'
+assert data(0x171E47, 7) == bytes.fromhex('66834cd02401c3'), 'show sets only bit zero'
+assert data(0x1719BE, 4) == bytes.fromhex('f6432401'), 'draw tests item +0x24 bit zero'
+
 # Establish why a radius-2 area hit can carry bit 1 (0x02) alone, and check the independent
 # writers before drawing conclusions about an observed source. Static game data only.
 assert data(0x2320FF, 4) == bytes.fromhex('6683c802')

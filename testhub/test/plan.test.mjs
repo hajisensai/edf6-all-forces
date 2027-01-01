@@ -90,8 +90,15 @@ test('4.1 catalog: all three packs seed once without changing an existing outlin
   for (const [folder, path] of packs) {
     const source = JSON.parse(readFileSync(new URL(`../../edf41port/${path}missions.json`, import.meta.url), 'utf8')).missions;
     const rows = missions.filter((m) => m.key.startsWith(folder + '/'));
-    assert.deepEqual(rows.map((m) => [m.key, m.sc, m.ja, m.pack_n, m.n]),
-      source.map((m, i) => [`${folder}/${m.id}`, m.title.SC, m.title.JA, i + 1, null]));
+    assert.deepEqual(rows.map((m) => [m.key, m.sc, m.ja, m.en, m.pack_n, m.n]),
+      source.map((m, i) => [`${folder}/${m.id}`, m.title.SC, m.title.JA, m.title.EN, i + 1, null]));
+    if (folder === 'EDF41') {
+      const online = source.flatMap((m, i) => m.online ? [[rows[i].key, rows[i].pack_n]] : []);
+      assert.deepEqual(online, [
+        ['EDF41/M410', 24], ['EDF41/M407', 30], ['EDF41/M504', 34], ['EDF41/M512', 52], ['EDF41/M302', 73],
+        ['EDF41/M310', 91], ['EDF41/M204', 93], ['EDF41/M208', 96], ['EDF41/M209', 97],
+      ]);
+    }
   }
   assert.equal(new Set(missions.map((m) => m.key)).size, missions.length);
   const e = env();
@@ -189,11 +196,26 @@ test('mission catalog is read-only and public, without creating a group outline'
   assert.equal(response.status, 200);
   const catalog = await response.json();
   assert.equal(catalog.me.user, 'alice');
-  assert.equal(catalog.missions.length, 424);
+  const rows = catalog.missions;
+  // Plan order differs from save slots. The nine online additions are all
+  // in 4.1's own story pack. The combined row numbers stay 1..147,148..286.
+  assert.equal(rows.length, 433);
+  const series = [
+    ['EDF4.1', 98], ['EDF4.1 DLC1', 26], ['EDF4.1 DLC2', 23],
+    ['EDF5', 110], ['EDF5 DLC1', 15], ['EDF5 DLC2', 14], ['EDF6', 147],
+  ];
+  assert.deepEqual(rows.map((m) => m.series), series.flatMap(([name, n]) => Array(n).fill(name)));
+  const five = JSON.parse(readFileSync(new URL('../../edf5campaign/missions.json', import.meta.url), 'utf8'));
+  assert.deepEqual(rows.filter((m) => m.series.startsWith('EDF5')).map((m) => [m.key, m.n, m.sc, m.ja, m.en]),
+    [...five.main, ...five.dlc1, ...five.dlc2].map((m, i) => ['EDF5/' + m.path, i + 148, m.title.SC, m.title.JA, m.title.EN]));
+  const maps = JSON.parse(readFileSync(new URL('../../worldmap/missions.json', import.meta.url), 'utf8'));
+  assert.deepEqual(rows.filter((m) => m.series === 'EDF6').map((m) => [m.key, m.n]),
+    maps.packs.find((p) => p.pack === 'edf6').missions.map((m, i) => [m.key, i + 1]));
   assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM outline').get().n, 0);
   const visitor = await (await worker.fetch(new Request('https://edf6.test/api/missions'), e)).json();
   assert.equal(visitor.me, null);
-  assert.equal(visitor.missions.length, 424);
+  assert.deepEqual(visitor.missions, rows);
+  assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM outline').get().n, 0);
 });
 
 test('worker: cross-site writes, non-JSON bodies and unknown actions are refused', async () => {

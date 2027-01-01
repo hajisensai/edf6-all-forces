@@ -12,6 +12,7 @@ rates). The laptop's agent sets it too: there, "here" is the laptop. A machine w
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import subprocess
 import sys
@@ -23,6 +24,36 @@ HERE = 'EDF6_LIVE_HERE'
 NOT_RUN = 76
 # What an entry script does without starting the game: always on this machine.
 OFFLINE = {'-h', '--help', 'help', '--list', '--dry', '--dry-run', '--report', '--restore', '--prepare-range'}
+
+
+# Transfer must parse --place and --installed with the same argument boundaries as drive.py run.
+# For example, a command or output name containing a DLL name does not place that plugin.
+DRIVE_VALUE_OPTIONS = ('--cmd', '--loadout', '--shots', '--key', '--place', '--ini', '--every', '--cycle',
+                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts', '--calls', '--calls-out')
+DRIVE_PLUGINS = ('EDF6VehicleCrew.dll', 'EDF6AutoTurret.dll')
+
+
+def unplaced_plugins(place: tuple[str, ...], installed: bool) -> list[str]:
+    """Names still taken from Mods/Plugins by the drive.py command line, in Windows path semantics."""
+    destinations = {ntpath.normcase(ntpath.normpath(item.partition('=')[2])) for item in place}
+    remaining = []
+    for name in DRIVE_PLUGINS:
+        if ntpath.normcase('Plugins/' + name) not in destinations:
+            remaining.append(name)
+        elif installed:
+            raise SystemExit(f'--installed conflicts with --place for Plugins/{name}')
+    return remaining
+
+
+def check_field_output(path: str) -> None:
+    """A capture takes one output directory, never a file to send."""
+    from pathlib import PureWindowsPath
+    rel = PureWindowsPath(path)
+    omitted = {'symbols', 'saves-before', '.temp', '__pycache__', '..'}
+    if (not rel.parts or rel.anchor or path.startswith('-') or str(rel).lower() == 'out'
+            or any(part.lower() in omitted or part.endswith((' ', '.')) for part in rel.parts)
+            or any(c in path for c in ',=:*?"<>|') or os.path.lexists(path)):
+        raise SystemExit('Use a fresh relative output folder that will be returned with the job')
 
 
 def elsewhere() -> bool:

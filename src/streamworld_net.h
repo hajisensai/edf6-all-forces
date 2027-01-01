@@ -350,7 +350,7 @@ public:
     }
     const RunKey& Key() const noexcept { return key_; }
     const OriginEpoch& Where() const noexcept { return where_; }
-    const RunKey& Left() const noexcept { return left_; }
+    const RunKey& Left() const noexcept { return runs_.Left(); }
     Stats& Counts() noexcept { return stats_; }
     // The mission's start: the host's next run (never 0, never its last), announced by the next HashRound (RoundDue); a
     // guest's table cleared, the run it took first since its last start refused from now on, its host asked (hello).
@@ -361,24 +361,24 @@ public:
         helloPending_=false;roundDue_=false;
         where_=OriginEpoch{};   // the mission begins at its own origin (the game's side with it)
         Clear();
+        runs_.Start(run,key_);
+        key_={};
         if(env_.Host()) {
-            const std::uint32_t last=key_.run;
-            run_=run ? run : 1;
-            if(run_==last)run_=run_+1 ? run_+1 : 1;
-            key_=RunKey{env_.Data(),run_};
+            key_=runs_.Hosting(data_);
             roundDue_=true;
             return;
         }
-        if(played_.run)left_=played_;
-        played_=RunKey{};key_=RunKey{};
         helloPending_=true;
         Hello();
     }
-    bool RoundDue() const noexcept { return roundDue_ && env_.Host(); }
+    bool RoundDue() const noexcept { return roundDue_ && data_ && env_.Online() && env_.Host(); }
     std::size_t Pending() const noexcept {return replies_.size();}
+    // A peer/role change cancels only in-flight transfers. Start and
+    // BindData own removal of the actual terrain, states and origin.
     void RoomReset() {
         staged_.Clear();assembling_=false;answered_.clear();
         replies_.clear();cursor_=0;
+        if(key_.run)roundDue_=true;
     }
     // Start and map preload can occur in either order. Bind to the final
     // data on the game thread. The loader never calls the transport.
@@ -502,7 +502,7 @@ public:
             return;
         }
         if(m.key!=key_) {
-            if(left_.run && m.key==left_){++stats_.stale;return;}   // the run its last mission left: never again
+            if(Left().run && m.key==Left()){++stats_.stale;return;}   // the run its last mission left: never again
             key_=m.key;
             staged_.Clear();assembling_=false;
             Clear();
@@ -511,7 +511,7 @@ public:
         // A live event can beat the first successful hello. It carries
         // the run but not its prefix; only a table starts that replay.
         if(m.kind==Kind::table && !m.part.first)helloPending_=false;
-        if(!played_.run)played_=m.key;
+        runs_.Accepted(m.key);
         switch(m.kind) {
         case Kind::event:
             if(states_.count(m.event.seq)){++stats_.dropped;break;}
@@ -549,7 +549,7 @@ public:
 private:
     void Hello() {
         if(helloPending_ && data_ && env_.Online() && !env_.Host()) {
-            const auto left=left_.data==data_ ? left_.run : 0u;
+            const auto left=Left().data==data_ ? Left().run : 0u;
             if(env_.SendHost(EncodeStreamHello(RunKey{data_,1},left)))helloPending_=false;
         }
     }
@@ -558,13 +558,13 @@ private:
         if(data_==data)return;
         RoomReset();Clear();
         if(where_.epoch){where_={};env_.Origin(where_);}
-        data_=data;played_={};
-        if(env_.Host()) {key_={data_,run_};roundDue_=true;}
+        data_=data;runs_.ForgetMap();
+        if(env_.Host()) {key_=runs_.Hosting(data_);roundDue_=true;}
         else {key_={};helloPending_=true;}
     }
     // What a guest asks for is asked over the ground it has itself: the host refuses it when that is not the room's.
     RunKey Mine() const { return RunKey{env_.Data(),key_.run}; }
-    void HostKey() { if(env_.Host())key_=RunKey{env_.Data(),run_}; }
+    void HostKey() { if(env_.Host())key_=runs_.Hosting(data_,key_); }
     void Clear() {
         if(!states_.empty()){states_.clear();byBlock_.clear();env_.ClearStates();}
         if(!table_.Count())return;
@@ -682,9 +682,9 @@ private:
     Edits table_;
     std::map<std::uint32_t,State> states_;
     std::map<BlockKey,std::vector<std::uint32_t>> byBlock_;
-    RunKey key_{},played_{},left_{};
+    RunKey key_{};
+    td::MissionRuns runs_;
     OriginEpoch where_{};
-    std::uint32_t run_=1;
     bool roundDue_=false,assembling_=false,started_=false,helloPending_=false;
     std::uint64_t data_=0;
     Edits staged_;

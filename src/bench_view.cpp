@@ -26,9 +26,10 @@ using namespace benchview;
 constexpr unsigned kMissionMgr=0x20B28A8,kIsRunning=0x1F68B0;
 const unsigned char kIsRunningSig[]={0x48,0x8B,0x49,0x40,0x48,0x85,0xC9,0x75,0x03,0x32,0xC0,0xC3,0xE9};
 constexpr ULONGLONG kBeatMs=1000;
-// GameObject +0x380 bit 1: may be seized. The ants' search for one to seize reads it (0x4E89E3) and so does the seizing
-// itself (slot 9's 0x54A530, 0x54A774: without it the message is refused and +0x39C stays); a human's constructor and his
-// return to his feet set it (0x56AA20, 0x572EDA), so it is cleared every step. The choice of targets reads bits 0 and 7.
+// SpiderNet calls 0x4E8750 at 0x4E7D08. Its candidate check at 0x4E89E3 reads GameObject +0x380 bit 1.
+// The ordinary grab message checks it too (0x54A774), but a nonzero message byte at +0x28 bypasses
+// that check. HumanBase sets the bit at construction and can set it again on update (0x56AA20,
+// 0x572EDA), so the fixed view clears it each step. See docs/re/object-flags-and-grab-re.md.
 constexpr std::size_t kFlags=0x380;
 constexpr std::uint32_t kSeizable=2;
 

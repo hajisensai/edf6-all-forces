@@ -34,7 +34,7 @@ Developer side:
   python tools/testhub.py leftover TEXT --pr N [--pr M]  file what a merged PR left undone (not done, not tested in
                                                          the game, follow-ups) on the decision board as a
                                                          kind=leftover item (id pr<N>-<hash of the text>: the same
-                                                         leftover filed twice is skipped)
+                                                         leftover filed twice keeps its current decision and queue)
   python tools/testhub.py decisions list [--stage S]... [--all]
                                                          the decision board /decisions (docs/agent/decision-board.md);
                                                          default: what waits for Claude, 等解释 + 待执行
@@ -623,7 +623,7 @@ def dump_matches(path: str, game: str) -> str:
         return '转储里没有 EDF6.exe'
     if os.path.normcase(os.path.normpath(os.path.dirname(exe[0]))) != os.path.normcase(os.path.normpath(game)):
         return f'来自另一个游戏目录 {os.path.dirname(exe[0])}'
-    for dll in sorted(glob.glob(os.path.join(_plugins_dir(game), '*.dll'))):
+    for dll in sorted(glob.glob(os.path.join(glob.escape(_plugins_dir(game)), '*.dll'))):
         loaded = mods.get(os.path.basename(dll).lower())
         now = _pe_image(dll)
         if loaded and now and (loaded[1], loaded[2]) != now:
@@ -764,6 +764,96 @@ def _plugins_dir(game: str) -> str:
     return os.path.join(game, base, 'Plugins')
 
 
+def feedback_conflict() -> HubError:
+    return HubError(_tr('游戏目录或配置正在切换或已变化，请等待安装或恢复结束后重新收集日志。',
+                        'The game profile or its settings changed. Wait for installation or restoration to finish, '
+                        'then collect the logs again.'))
+
+
+def _file_stamp(path: str) -> tuple[int, int, int, int] | None:
+    try:
+        item = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
+
+
+def _profile_route(game: str, plugins: str) -> tuple:
+    # Directory names can change meaning in the middle of a capture. The
+    # parent timestamp and mount record also catch a complete switch back.
+    try:
+        return tuple(_file_stamp(os.path.join(game, part)) for part in (
+            '.', 'Mods', 'Mods-AllForces', 'Mods-VanillaBackup', '.edf6-allforces-active.json', plugins))
+    except OSError as exc:
+        raise feedback_conflict() from exc
+
+
+class FeedbackSource(NamedTuple):
+    """Read-only receipt. Never put the journal or the player's backup in the ZIP."""
+    game: str
+    plugins: str
+    route: tuple
+    journal: str
+    settings: tuple
+
+    def check_route(self) -> None:
+        if self.route != _profile_route(self.game, self.plugins):
+            raise feedback_conflict()
+
+    def check(self) -> None:
+        if self != feedback_source(self.game):
+            raise feedback_conflict()
+
+
+def feedback_source(game: str) -> FeedbackSource:
+    game = os.path.abspath(game)
+    plugins = _plugins_dir(game)
+    route = _profile_route(game, plugins)
+    root, normal, isolated, backup, journal, _ = route
+    if not root or plugins != _plugins_dir(game):
+        raise feedback_conflict()
+    try:
+        stamp = ''
+        enabled = None
+        if journal:
+            # A mounted game is reportable, but never a half-switch, a
+            # temporary installation or a record pointing at other folders.
+            with open(os.path.join(game, '.edf6-allforces-active.json'), 'rb') as stream:
+                raw = stream.read(LOG_TAIL + 1)
+            if len(raw) > LOG_TAIL:
+                raise feedback_conflict()
+            state = json.loads(raw)
+            if (not isinstance(state, dict) or state.get('ini_touched') is not True or
+                    isolated or not normal or bool(backup) != bool(state.get('had_vanilla_mods')) or
+                    (state.get('profile_id') and state['profile_id'] != list(normal[:2])) or
+                    (state.get('vanilla_id') and (not backup or state['vanilla_id'] != list(backup[:2])))):
+                raise feedback_conflict()
+            stamp = hashlib.sha256(raw).hexdigest()
+            enabled = state.get('ini_written_sha256')
+        elif backup:
+            raise feedback_conflict()
+        paths = sorted(glob.glob(os.path.join(glob.escape(plugins), '*.ini')))
+        loader = os.path.join(game, 'ModLoader.ini')
+        if os.path.isfile(loader):
+            paths.append(loader)
+        elif enabled is not None:
+            raise feedback_conflict()
+        configs = []
+        for path in paths:
+            meta = _file_stamp(path)
+            if not meta:
+                raise feedback_conflict()
+            digest = _sha256(path) if meta[2] <= LOG_TAIL else hashlib.sha256(_tail(path, LOG_TAIL)).hexdigest()
+            if path == loader and enabled is not None and digest != enabled:
+                raise feedback_conflict()
+            configs.append((path, meta, digest))
+        source = FeedbackSource(game, plugins, route, stamp, tuple(configs))
+        source.check_route()
+        return source
+    except (OSError, ValueError) as exc:
+        raise feedback_conflict() from exc
+
+
 def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[bytes, list[str]]:
     """The logs zipped: Mods/Plugins' logs (tails), ini files and DLL versions, the mod loader's log, the
     install ledgers (Mods/.edf6*.json), and the newest EDF6 crash dumps of the last three days written by this install
@@ -775,16 +865,26 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
     holds. upload_max bounds the dumps it takes (the anonymous feedback's share of the site's 25 MiB: FEEDBACK_LOGS)."""
     mem = io.BytesIO()
     names: list[str] = []
-    plugins = _plugins_dir(game)
+    source = feedback_source(game)
+    game, plugins = source.game, source.plugins
+    expected = {path: digest for path, _, digest in source.settings}
     with zipfile.ZipFile(mem, 'w', zipfile.ZIP_DEFLATED) as z:
         def add(path: str, arc: str, data: bytes | None = None) -> None:
-            z.writestr(arc, data if data is not None else _tail(path, LOG_TAIL))
+            source.check_route()
+            if data is None:
+                data = _tail(path, LOG_TAIL)
+                source.check_route()
+            # Compare the bytes actually archived. A writer can restore the
+            # original configuration (including its time) between two checks.
+            if path.lower().endswith('.ini') and expected.pop(path, None) != hashlib.sha256(data).hexdigest():
+                raise feedback_conflict()
+            z.writestr(arc, data)
             names.append(arc)
 
         # Keep the local rotation independent of the upload limit. Prefer recent
         # bytes, while reserving space for dump metadata and a crash dump.
         tails: dict[str, int] = {}
-        for path in sorted(path for ext in ROTATIONS for path in glob.glob(os.path.join(plugins, '*' + ext))):
+        for path in sorted(path for ext in ROTATIONS for path in glob.glob(os.path.join(glob.escape(plugins), '*' + ext))):
             name = os.path.basename(path)
             limit = LOG_TAIL
             data = _tail(path, limit)
@@ -795,11 +895,11 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
                     data = _tail(path, limit)
                 tails[name] = limit
             add(path, 'Plugins/' + name, data)
-        for path in sorted(glob.glob(os.path.join(plugins, '*.ini'))):
+        for path in sorted(glob.glob(os.path.join(glob.escape(plugins), '*.ini'))):
             add(path, 'Plugins/' + os.path.basename(path))
-        for path in sorted(glob.glob(os.path.join(game, '*.log')) + glob.glob(os.path.join(game, 'ModLoader.ini'))):
+        for path in sorted(glob.glob(os.path.join(glob.escape(game), '*.log')) + glob.glob(os.path.join(glob.escape(game), 'ModLoader.ini'))):
             add(path, 'game/' + os.path.basename(path))
-        for path in sorted(glob.glob(os.path.join(os.path.dirname(plugins), '.edf6*.json'))):
+        for path in sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(plugins)), '.edf6*.json'))):
             if os.path.getsize(path) < (4 << 20):
                 add(path, 'Mods/' + os.path.basename(path))
 
@@ -807,7 +907,7 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
                  f'game: {game}', f'os: {platform.platform()}',
                  f'time: {time.strftime("%Y-%m-%d %H:%M:%S")}', '']
         for path in [os.path.join(game, 'EDF6.exe'), os.path.join(game, 'EDF.dll')] + \
-                sorted(glob.glob(os.path.join(plugins, '*.dll'))) + sorted(glob.glob(os.path.join(game, '*.dll'))):
+                sorted(glob.glob(os.path.join(glob.escape(plugins), '*.dll'))) + sorted(glob.glob(os.path.join(glob.escape(game), '*.dll'))):
             if os.path.isfile(path):
                 st = os.stat(path)
                 lines.append(f'{os.path.relpath(path, game)}  {st.st_size}  '
@@ -847,7 +947,7 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
         def too_big(path: str, size: int) -> None:
             verdicts.append(f'{os.path.basename(path)}: {size} 字节，超过 {DUMP_MAX} 的上限，未上传（上一行是它的来源与异常）')
 
-        for path in sorted(glob.glob(os.path.join(plugins, '*.hang.dmp'))):
+        for path in sorted(glob.glob(os.path.join(glob.escape(plugins), '*.hang.dmp'))):
             if time.time() - os.path.getmtime(path) >= DUMP_AGE:
                 continue
             size = os.path.getsize(path)
@@ -868,8 +968,8 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
         # crash/dumps.txt, not sent; one too big to send, or older than DUMP_AGE, is named with its crash. The plugin's
         # first (it has the crash's own context); Windows' too while the upload stays under upload_max.
         sent = 0
-        for source in ('plugin', 'windows'):
-            group = [p for p in dumps if p.lower().endswith('.plugin.dmp') == (source == 'plugin')]
+        for origin in ('plugin', 'windows'):
+            group = [p for p in dumps if p.lower().endswith('.plugin.dmp') == (origin == 'plugin')]
             for path in group:
                 size = os.path.getsize(path)
                 if not matches(path):
@@ -897,6 +997,9 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
             with open(report, 'rb') as f:
                 add(report, 'crash/Report.candidate.wer', f.read())
         add('', 'crash/dumps.txt', ('\r\n'.join(verdicts) + '\r\n').encode('utf-8'))
+    if expected:
+        raise feedback_conflict()
+    source.check()
     return mem.getvalue(), names
 
 
@@ -1018,7 +1121,7 @@ def recent_crash(game: str) -> dict[str, Any] | None:
         candidates.extend(glob.glob(os.path.join(dumps_dir, 'EDF6.exe*.dmp')))
     plugins = _plugins_dir(game)
     if os.path.isdir(plugins):
-        candidates.extend(glob.glob(os.path.join(plugins, '*.hang.dmp')))
+        candidates.extend(glob.glob(os.path.join(glob.escape(plugins), '*.hang.dmp')))
     now = time.time()
     seen = str(_load_config().get('ack_crash', ''))
     best: tuple[float, str] | None = None
@@ -1214,7 +1317,9 @@ def feedback_console(game: str, ask, build: str = '') -> None:
     """Menu 4 without an account (the console, e.g. no WebView2 for the window): a note, the files listed, then sent
     anonymously when the player says so. Screenshots: the installer window's feedback page."""
     print(_tr('收集日志……', 'Collecting the logs...'))
+    source = feedback_source(game)
     fb = prepare_feedback(game, build)
+    source.check()
     print(_tr('将上传：', 'This goes up:'))
     print(f'  {fb.logs_name}  ({len(fb.logs) >> 10} KB)')
     for name, size in fb.entries:
@@ -1224,6 +1329,7 @@ def feedback_console(game: str, ask, build: str = '') -> None:
     note = ask(_tr('一句话说说遇到了什么问题：', 'In a sentence: what went wrong: '))
     if ask(_tr('输入 y 发送；其它 = 不发：', 'Enter y to send; anything else = do not: ')).lower() != 'y':
         raise HubError(_tr('已取消', 'cancelled'))
+    source.check()
     rid = send_feedback(fb, note, [])
     print(_tr(f'已发送（#{rid}）。截图可以在安装器窗口的「反馈问题」里附上。',
               f'Sent (#{rid}). Screenshots can go with feedback from the installer window\'s Feedback page.'))
@@ -1477,7 +1583,9 @@ def _calls_heading(report: dict) -> str:
 
 
 def _own_calls_report(hub: Hub, report: dict) -> bool:
-    if report.get('author') != hub.user or report.get('machine_id'):
+    # A user can have public reports from before gaining developer access.
+    # Never deduplicate or append by title alone, even for the same author.
+    if report.get('author') != hub.user or report.get('machine_id') or report.get('dev_only') != 1:
         return False
     heading = _calls_heading(report)
     return heading.startswith(CALLS_TITLE) and _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]) is not None
@@ -1491,6 +1599,8 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
         # Testers' accounts are saved in the same file: only the developer agreed to have test runs submitted.
         if state['me']['role'] != 'dev':
             raise HubError('not a developer account')
+        if state['me'].get('private_calls') is not True:
+            raise HubError('server does not support private call records')
         reports = [r for r in state['reports'] if _own_calls_report(hub, r)]
         for report in reports:
             if any(f['name'] == name for f in report.get('files', [])):
@@ -1499,7 +1609,10 @@ def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
         if rid is None:
             body, ctype = _multipart({'result': 'info', 'note': title + '\n每个附件是一局自动测试的调用记录。',
                                       'version': version, 'source': 'web'}, [])
-            rid = int(_calls_request(hub, '/api/report', body, ctype)['id'])
+            receipt = _calls_request(hub, '/api/report', body, ctype)
+            if receipt.get('dev_only') != 1:
+                raise HubError('server did not confirm a private report')
+            rid = int(receipt['id'])
             _calls_request(hub, '/api/report_status', json.dumps({'report_id': rid, 'status': 'closed'}).encode())
         body, ctype = _multipart({'report_id': str(rid)}, [(name, data)])
         _calls_request(hub, '/api/report/append', body, ctype)
@@ -2004,6 +2117,27 @@ def leftover_item(text: str, prs: list[int]) -> dict:
             'ask': body, 'source': ' · '.join(f'PR #{n}' for n in prs)}
 
 
+def _file_leftover(hub: Hub, item: dict) -> None:
+    """Only the insert itself may set the initial verdict. Never decide an existing item on a retry."""
+    did = item['id']
+    out = hub.post_json(f'/api/decisions/{did}/leftover', item)
+    if (out.get('id') != did or type(out.get('added')) is not bool or out.get('stage') not in _STAGE_NAMES
+            or out.get('state') not in ('open', 'done', 'dropped')):
+        raise HubError('invalid leftover receipt')
+    if out['added']:
+        if out['state'] != 'open' or out['stage'] != 'exec' or out.get('verdict') != 'do':
+            raise HubError('new leftover was not placed in the execution queue')
+        message = '已登记（待执行）'
+    else:
+        stage = {'done': '已结单', 'dropped': '已撤回'}.get(out['state'], _STAGE_NAMES[out['stage']])
+        if out['state'] == 'open' and out.get('verdict') == 'never':
+            stage = _STAGE_NAMES['never']
+        elif out.get('verdict') and out['verdict'] not in ('do', 'later', 'explain'):
+            stage += '，决定' + _verdict_text(out)
+        message = f'已存在（{stage}，保留原状态）'
+    print(f'{message} {did}  {hub.site}/decisions#d-{did}')
+
+
 def _decisions(hub: Hub, a: argparse.Namespace) -> None:
     if a.action == 'list':
         _decisions_list(hub, a.stage or ['explain', 'exec'], a.all)
@@ -2148,12 +2282,7 @@ def main(argv: list[str]) -> int:
             body['id'] = int(a.target)
         print(hub.post_json('/api/case', body))
     elif a.cmd == 'leftover':
-        item = leftover_item(a.text, a.pr)
-        out = add_decisions(hub, [item])
-        if out['added']:
-            # A leftover is work already decided on: it goes straight to 待执行, never to 待拍.
-            hub.post_json(f'/api/decisions/{item["id"]}/verdict', {'v': 'do'})
-        print(('已登记（待执行） ' if out['added'] else '已存在，跳过 ') + item['id'] + f'  {hub.site}/decisions#d-{item["id"]}')
+        _file_leftover(hub, leftover_item(a.text, a.pr))
     elif a.cmd == 'decisions':
         _decisions(hub, a)
     elif a.cmd == 'plan':

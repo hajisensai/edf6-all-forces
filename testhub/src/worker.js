@@ -27,6 +27,7 @@ const MAX_UPLOAD = 95 * 1024 * 1024;        // the Workers request limit is 100 
 const PUBLIC_UPLOAD = 25 * 1024 * 1024;
 const PUBLIC_FILES = 5;                     // the logs zip and up to four screenshots
 const PLAYER_REPORTER = '@player';
+const CALLS_PREFIX = '[d3d-calls] ';  // reserved developer heading in tools/testhub.py
 const FEEDBACK_RATE_PREFIX = 'exe-feedback:';
 const FEEDBACK_RATE = 20;                   // per source IP and per machine id, each in any hour
 const MACHINE_ID = /^[0-9a-f]{64}$/;
@@ -270,17 +271,24 @@ async function login(request, env, accounts) {
 
 // ---------------------------------------------------------------- reads
 
+// Only trusted constants go into this SQL fragment. Apply it before pagination
+// and before looking up any attachment, including for a former developer.
+function visibleReports(dev) {
+  return dev ? '1' : `reports.author <> '${PLAYER_REPORTER}' AND reports.dev_only = 0`;
+}
+
 async function state(env, me) {
-  const reportsQuery = 'SELECT * FROM reports WHERE (?1 OR author <> ?2) ORDER BY id DESC LIMIT 200';
-  const canReadPublic = me.role === 'dev' ? 1 : 0;
+  const reportsQuery = `SELECT * FROM reports WHERE ${visibleReports(me.role === 'dev')} ORDER BY id DESC LIMIT 200`;
   const [builds, cases, reports, files] = await Promise.all([
     env.DB.prepare('SELECT * FROM builds ORDER BY at DESC, id DESC LIMIT 20').all(),
     env.DB.prepare('SELECT * FROM cases ORDER BY sort, id').all(),
-    env.DB.prepare(reportsQuery).bind(canReadPublic, PLAYER_REPORTER).all(),
-    env.DB.prepare(`SELECT id, report_id, name, size FROM files WHERE report_id IN (SELECT id FROM (${reportsQuery}))`)
-      .bind(canReadPublic, PLAYER_REPORTER).all(),
+    env.DB.prepare(reportsQuery).all(),
+    env.DB.prepare(`SELECT id, report_id, name, size FROM files WHERE report_id IN (SELECT id FROM (${reportsQuery}))`).all(),
   ]);
-  return { me: { user: me.user, role: me.role, group: me.group }, builds: builds.results, cases: cases.results, reports: attach(reports.results, files.results) };
+  return {
+    me: { user: me.user, role: me.role, group: me.group, private_calls: me.role === 'dev' },
+    builds: builds.results, cases: cases.results, reports: attach(reports.results, files.results),
+  };
 }
 
 function attach(reports, files) {
@@ -333,9 +341,8 @@ async function download(request, env, key) {
 }
 
 async function attachment(request, env, id, dev) {
-  const row = await env.DB.prepare(`SELECT files.r2_key, reports.author FROM files
-    JOIN reports ON reports.id = files.report_id WHERE files.id = ?1`).bind(id).first();
-  if (row?.author === PLAYER_REPORTER && !dev) throw new HttpError(404, 'no such file');
+  const row = await env.DB.prepare(`SELECT files.r2_key FROM files JOIN reports ON reports.id = files.report_id
+    WHERE files.id = ?1 AND ${visibleReports(dev)}`).bind(id).first();
   if (!row) throw new HttpError(404, 'not found');
   return download(request, env, row.r2_key);
 }
@@ -357,7 +364,10 @@ async function report(request, env, me) {
   const source = form.get('source') === 'exe' ? 'exe' : 'web';
   if (!note.trim() && !uploads.length) throw new HttpError(400, '说明和附件至少要有一样');
 
-  return createReport(env, { author: me.user, result, note, caseId, version, source, uploads });
+  // The uploader closes the report first, then appends ZIPs throughout the
+  // month. Protect the row from creation, independent of its files or status.
+  const devOnly = me.role === 'dev' && note.startsWith(CALLS_PREFIX);
+  return createReport(env, { author: me.user, result, note, caseId, version, source, uploads, devOnly });
 }
 
 async function sha256Hex(text) {
@@ -421,11 +431,11 @@ async function exeFeedback(request, env) {
   });
 }
 
-async function createReport(env, { author, result, note, caseId, version, source, uploads, machine = '', client = '' }) {
+async function createReport(env, { author, result, note, caseId, version, source, uploads, machine = '', client = '', devOnly = false }) {
   const row = await env.DB.prepare(
-    `INSERT INTO reports (case_id, author, result, note, version, source, at, machine_id, client)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`,
-  ).bind(caseId, author, result, note, version, source, Date.now(), machine, client).first();
+    `INSERT INTO reports (case_id, author, result, note, version, source, at, machine_id, client, dev_only)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id, dev_only`,
+  ).bind(caseId, author, result, note, version, source, Date.now(), machine, client, devOnly ? 1 : 0).first();
   let files;
   try {
     files = await saveFiles(env, row.id, uploads);
@@ -436,7 +446,7 @@ async function createReport(env, { author, result, note, caseId, version, source
   if (caseId && result === 'fail') {
     await env.DB.prepare("UPDATE cases SET status = 'fail', updated_at = ?2 WHERE id = ?1").bind(caseId, Date.now()).run();
   }
-  return { id: row.id, files };
+  return row.dev_only ? { id: row.id, files, dev_only: row.dev_only } : { id: row.id, files };
 }
 
 async function uploadsOf(request) {
@@ -472,23 +482,34 @@ async function saveFiles(env, reportId, uploads) {
 // group): the developer's reply and handling status, more text and files, or taking a report back while nobody has
 // handled it yet. Someone else's report is a 404 (developers may act on any).
 async function ownReport(env, me, id) {
-  const row = Number.isSafeInteger(id) && id > 0 ? await env.DB.prepare('SELECT * FROM reports WHERE id = ?1').bind(id).first() : null;
-  if (!row || (me.role !== 'dev' && (row.author === PLAYER_REPORTER || row.author !== me.user))) throw new HttpError(404, 'no such report');
+  const dev = me.role === 'dev';
+  const row = Number.isSafeInteger(id) && id > 0 ? await env.DB.prepare(
+    `SELECT * FROM reports WHERE id = ?1 AND ${visibleReports(dev)}`,
+  ).bind(id).first() : null;
+  if (!row || (!dev && row.author !== me.user)) throw new HttpError(404, 'no such report');
   return row;
 }
 
 async function myReports(env, me, ids) {
   const list = [...new Set(String(ids || '').split(',').map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 100);
   if (!list.length) return { reports: [] };
+  const dev = me.role === 'dev';
   const rows = await env.DB.prepare(
-    `SELECT id, author, result, status, status_at, reply, reply_at FROM reports WHERE id IN (${list.map((_, i) => '?' + (i + 1)).join(',')})`,
+    `SELECT id, author, result, status, status_at, reply, reply_at FROM reports
+     WHERE id IN (${list.map((_, i) => '?' + (i + 1)).join(',')}) AND ${visibleReports(dev)}`,
   ).bind(...list).all();
-  return { reports: rows.results.filter((r) => me.role === 'dev' || (r.author !== PLAYER_REPORTER && r.author === me.user)) };
+  return { reports: rows.results.filter((r) => dev || r.author === me.user) };
 }
 
 async function appendReport(request, env, me) {
   const { form, uploads } = await uploadsOf(request);
   const r = await ownReport(env, me, Number(form.get('report_id')));
+  // Older uploaders reuse a monthly record by author and title alone. A
+  // tester later promoted to developer may have a public namesake.
+  if (!r.dev_only && me.role === 'dev' && r.author === me.user && r.note.startsWith(CALLS_PREFIX) &&
+      uploads.some((f) => /^d3d-calls-[0-9a-f]{16}(?:-[0-9a-f]{12})?\.zip$/.test(f.name))) {
+    throw new HttpError(409, 'call archive requires a private report');
+  }
   const note = String(form.get('note') || '').trim();
   if (!note && !uploads.length) throw new HttpError(400, '说明和附件至少要有一样');
   if (note) {

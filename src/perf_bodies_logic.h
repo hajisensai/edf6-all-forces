@@ -71,11 +71,25 @@ struct Crowd : Membership {
 };
 struct Pair { std::uint32_t a,b; unsigned overlaps,layersA,layersB; float depth; };
 struct CachePair { std::uint32_t a,b; unsigned caches,layersA,layersB; };
+// Preserve the body slots for ordering and the original owner identities
+// separately. Many rigid bodies can belong to one object.
+struct CompoundPair {
+    unsigned a,b,childrenA,childrenB;
+    std::uint64_t product;
+    float depth;
+    unsigned ownerA,ownerB,filterA,filterB;
+    bool SameGroup() const noexcept {
+        const auto group=(filterA>>15)&0xFFFFu;
+        return group && group==((filterB>>15)&0xFFFFu);
+    }
+};
 struct Caches {
     bool ok,cut;
     unsigned total,strangers,walked;
     CachePair pairs[kBurstPairs];
     CachePair classes[12];
+    CompoundPair compounds[kBurstPairs];
+    bool unreadable;
     unsigned rest;
 };
 struct Overlaps {
@@ -91,6 +105,10 @@ inline bool More(const Crowd& x,const Crowd& y) noexcept {
 }
 inline bool More(const Pair& x,const Pair& y) noexcept {
     if(x.overlaps!=y.overlaps)return x.overlaps>y.overlaps;
+    return x.a!=y.a ? x.a<y.a : x.b<y.b;
+}
+inline bool More(const CompoundPair& x,const CompoundPair& y) noexcept {
+    if(x.product!=y.product)return x.product>y.product;
     return x.a!=y.a ? x.a<y.a : x.b<y.b;
 }
 inline bool More(const CachePair& x,const CachePair& y) noexcept {

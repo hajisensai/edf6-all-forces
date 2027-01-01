@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -82,6 +83,86 @@ class Localize(unittest.TestCase):
         args = remote_live.with_plugins(['tests/autopilot/drive.py', 'run', 'range'])
         self.assertIn(os.path.join(remote_live.ROOT, remote_live.CREW) + '=Plugins/EDF6VehicleCrew.dll', args)
         self.assertEqual(remote_live.under(args[4].partition('=')[0], remote_live.ROOT), remote_live.CREW)
+
+    def test_drive_plugins_by_destination(self):
+        start = ['tests/autopilot/drive.py', 'run', 'range']
+        crew = os.path.join(remote_live.ROOT, remote_live.CREW) + '=Plugins/EDF6VehicleCrew.dll'
+        turret = os.path.join(remote_live.ROOT, remote_live.TURRET) + '=Plugins/EDF6AutoTurret.dll'
+        for options, append in (
+                (['--installed'], []),
+                (['--installed', '--place', 'local=OBJECT/example'], []),
+                (['--place', r'local.dll=plugins\EDF6vehicleCrew.dll'], ['--place', turret]),
+                (['--place', r'local.dll=Plugins\EDF6AutoTurret.dll'], ['--place', crew]),
+                (['--place', 'EDF6VehicleCrew.dll=OTHER/something'], ['--place', crew, '--place', turret]),
+                (['--cmd', 'EDF6VehicleCrew.dll'], ['--place', crew, '--place', turret]),
+                (['--cmd', '--installed'], ['--place', crew, '--place', turret])):
+            with self.subTest(options):
+                self.assertEqual(remote_live.with_plugins(start + options), start + options + append)
+        with self.assertRaisesRegex(SystemExit, '--installed.*--place'):
+            remote_live.with_plugins(start + ['--installed', '--place', turret])
+        for invalid in (['--place'], ['--place', 'local.dll']):
+            with self.assertRaisesRegex(SystemExit, '--place'):
+                remote_live.with_plugins(start + invalid)
+        for args in (['tests/autopilot/drive.py', 'restore'], ['tools/perfrun.py', 'run']):
+            self.assertEqual(remote_live.with_plugins(args), args)
+
+
+class DriveUpload(unittest.TestCase):
+    """Enter remote_live at the CLI. Package a scratch job, without connecting to a laptop."""
+
+    script = 'tests/autopilot/drive.py'
+
+    def package(self, built, *options):
+        def capture(cfg, archive, dest):
+            with tarfile.open(archive) as job:
+                self.spec = json.loads(job.extractfile('job.json').read())
+
+        self.spec = None
+        with tempfile.TemporaryDirectory() as root:
+            for name in (self.script, *built):
+                path = os.path.join(root, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'wb') as f:
+                    f.write(name.encode('utf-8'))
+            with patch.object(remote_live, 'ROOT', root), \
+                    patch.object(remote_live, 'OUT', os.path.join(root, 'out')), \
+                    patch.object(remote_live, 'config', return_value={'test': {}}), \
+                    patch.object(remote_live, 'laptop', return_value={}), \
+                    patch.object(remote_live, 'probe', return_value=0), \
+                    patch.object(remote_live, 'ensure_python'), \
+                    patch.object(remote_live, 'fetch', return_value=0), \
+                    patch.object(remote_live, 'unpack', side_effect=capture), \
+                    patch.object(remote_live.subprocess, 'run', return_value=Mock(stdout=self.script.encode() + b'\0')):
+                self.assertEqual(remote_live.main(['run', self.script, 'run', 'RM015', *options]), 0)
+        return self.spec
+
+    def test_default_drive_package_includes_both_plugins(self):
+        job = self.package(remote_live.BUILT)
+        self.assertEqual(job['args'], [self.script, 'run', 'RM015',
+                                       '--place', remote_live.CREW + '=Plugins/EDF6VehicleCrew.dll',
+                                       '--place', remote_live.TURRET + '=Plugins/EDF6AutoTurret.dll'])
+        self.assertEqual(set(job['sha256']), set(remote_live.BUILT))
+
+    def test_missing_plugin_blocks_transfer(self):
+        for missing in remote_live.BUILT:
+            with self.subTest(missing), self.assertRaisesRegex(SystemExit, 'build first.*' + missing):
+                self.package([name for name in remote_live.BUILT if name != missing])
+            self.assertIsNone(self.spec)
+
+    def test_missing_explicit_candidate_never_sent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, 'candidate.dll')
+            with self.assertRaisesRegex(SystemExit, 'missing --place source .*candidate.dll'):
+                self.package(remote_live.BUILT, '--place', source + '=Plugins/EDF6VehicleCrew.dll')
+        self.assertIsNone(self.spec)
+
+    def test_installed_package_needs_only_the_probe(self):
+        job = self.package([remote_live.AUTOPILOT], '--installed')
+        self.assertEqual(job['args'], [self.script, 'run', 'RM015', '--installed'])
+        self.assertEqual(set(job['sha256']), {remote_live.AUTOPILOT})
+        with self.assertRaisesRegex(SystemExit, 'build first.*EDF6Autopilot'):
+            self.package([], '--installed')
+        self.assertIsNone(self.spec)
 
 
 class WhichLaptop(unittest.TestCase):

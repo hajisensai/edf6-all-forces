@@ -1636,8 +1636,77 @@ void Room_() {
     both(20);
     Check(guest.rows.size()==rows,"a guest's own shot says nothing");
 }
+// Track an uninterrupted fall across the exact tick on which the host loses its map object.
+// Use the serialized authority (whose position is on a 1/256 m lattice) and the guest's
+// actual draw table, not two evaluations of an interpolation helper.
+void StreamCurves() {
+    const Pose at=At(-40,12,0.6f);
+    for(const double reading:{testclock::kQuick,0.03,0.035})for(int phase=0;phase<6;++phase) {
+        Net w;Machine host(1,w),guest(2,w);
+        host.world.sites[9]={at,Office12()};host.In(9,at);guest.In(9,at);
+        const auto run=[&] {host.Tick();guest.Tick();};
+        for(int i=0;i<3;++i)run();
+        Foot(host,at);
+        for(int i=0;i<60 && !Moving(guest);++i)run();
+        Check(Moving(guest)>0,"the guest sees the moving blocks");
+        struct Sample {float host,guest=0;bool visible=false;};
+        std::map<BodyId,std::vector<Sample>> curves;
+        const int leaves=12+phase,ticks=leaves+19;
+        for(int frame=0;frame<ticks;++frame) {
+            if(frame==leaves){host.yard.Out(9);host.places.erase(9);host.port.stock=true;}
+            if(frame>=leaves)testclock::asked=reading;     // deterministic cost of planning landings
+            host.Tick();testclock::asked=testclock::kQuick;guest.Tick();
+            if(frame<leaves-8)continue;
+            std::vector<net::Bytes> bytes;
+            std::uint32_t seq=0;net::BuildingState state;
+            if(!host.yard.StateOf(9,&seq,&bytes) || !net::Unpack(bytes,&state))continue;
+            for(const auto& f:state.fallen)if(!f.lying) {
+                Sample sample{float(f.at.pose.position.y)/kUnit};
+                if(guest.screen.table)for(const DrawBuilding& building:*guest.screen.table)if(building.building==9)
+                    for(const DrawBody& shown:building.bodies)if(f.at.body==shown.body) {
+                        sample.guest=shown.offset[1];sample.visible=std::isfinite(sample.guest);
+                    }
+                curves[f.at.body].push_back(sample);
+            }
+        }
+        int moving=0,held=0,waiting=0;
+        float early=0,late=0,jump=0,up=0,lag=0;
+        bool bounded=true;
+        for(const auto& [id,c]:curves) {
+            // Only the host selects the curves. A guest stuck for the entire
+            // observation period must fail the test, not drop out of it.
+            if(c.size()!=27 || c[7].host<=c.back().host)continue;
+            ++moving;
+            Check(std::all_of(c.begin(),c.end(),[](const Sample& s){return s.visible;}),"the guest never loses a moving block");
+            float step=0;
+            for(std::size_t i=1;i<c.size();++i)step=(std::max)(step,c[i-1].host-c[i].host);
+            int still=0,paused=0;
+            for(std::size_t i=8;i<c.size();++i) {
+                paused=c[i-1].host==c[i].host ? paused+1:0;
+                waiting=(std::max)(waiting,paused);
+                still=c[i-1].guest-c[i].guest<0.0005f ? still+1:0;
+                held=(std::max)(held,still);
+                early=(std::max)(early,c[i].host-c[i].guest);
+                late=(std::max)(late,c[i].guest-c[i-8].host);
+                jump=(std::max)(jump,c[i-1].guest-c[i].guest);
+                up=(std::max)(up,c[i].guest-c[i-1].guest);
+                lag=(std::max)(lag,c[i].guest-c[i].host);
+                // A duplicated reply can leave a fraction of one tick's
+                // travel, never a catch-up jump faster than the actual fall.
+                bounded=bounded && c[i].guest-c[i-8].host<=step+1.f/kUnit && c[i-1].guest-c[i].guest<=step+1.f/kUnit;
+            }
+        }
+        std::printf("stream: clock=%.4f phase=%d curves=%d pending=%d held=%d ahead=%.4f late=%.4f biggest step=%.4f up=%.4f lag=%.4f\n",
+                    reading,phase,moving,waiting,held,early,late,jump,up,lag);
+        Check(moving>0 && (reading==testclock::kQuick || waiting>=6),"checked a real gap between distinct host targets");
+        Check(held<=1 && early<=1.f/kUnit && up<=1.f/kUnit && bounded,"no pause, overshoot, reversal or jump");
+        for(int frame=0;frame<700;++frame)run();
+        Check(!Moving(guest) && guest.Last(9)==host.Last(9),"same state once it comes to rest");
+    }
+}
 // The host's player is far off and has none of the building: its guests say what hits it, and it answers for it all the same.
 void Remote() {
+    StreamCurves();
     const Pose at=At(-40,12,0.6f);
     const auto lay=[](Machine& m) { std::vector<std::pair<float,float>> v;for(const auto& [k,b]:m.port.bodies)if(b.fell)v.emplace_back(b.pose.position[1],b.pose.position[0]);std::sort(v.begin(),v.end());return v; };
     // On a slower machine the host tells of a block's last fall just before it lays it: let go again, it goes on from where it lies, not from that.
@@ -2004,8 +2073,89 @@ void Dug() {
         Check(o.OnTable(9) && o.Seq(9)==was,"nor when it is broken");
     }
 }
+// A house can lose its worker (or its model) and be rebuilt from the ledger.
+// The cells below the local ground are still in the ledger, not in the body.
+void ReloadFooting() {
+    Recorder port;
+    auto floor=std::make_shared<Heights>();
+    floor->x=floor->z=-2048;floor->step=4096;floor->wide=floor->deep=2;floor->rows.assign(4,0);
+    Grid whole=Blank({10,6,3},{128,128,128},{0,-300,0});
+    Fill(whole,{0,0,0},{8,6,3},Solid(Material::masonry));
+    Put(whole,{8,0,1},Solid(Material::column,true));
+    const auto make=[&](bool host,bool shown) {
+        Job j;
+        j.whole=true;j.bare=true;j.host=host;j.shown=shown;
+        j.works=std::make_shared<Works>();j.floor=floor;
+        if(host)j.ground=floor;
+        j.source=[&](Grid* g,std::string*){*g=whole;return true;};
+        return j;
+    };
+    Job start=make(true,true);
+    net::Event dig;
+    dig.carve.building=9;dig.carve.kind=CarveKind::crush;dig.carve.centre=Centre(whole,{8,0,1});dig.carve.reach[0]=2;
+    start.events.push_back(dig);
+    const auto live=start.works;
+    const auto made=Work(port,std::move(start),{});
+    Check(made->refused.empty() && made->state.fallen.size()==1,"the buried footing is in one block");
+    if(!made->refused.empty() || made->state.fallen.size()!=1)return;
+    auto state=made->state;
+    const auto id=state.fallen[0].at.body;
+    const auto& first=live->bodies.at(id);
+    const auto row=[&](const Grid& b) {
+        return RestRow(*state.standing,b,{},state.lostGround,[&](std::int32_t x,std::int32_t z){return floor->At(x,z);}).row;
+    };
+    std::printf("reload footing: stay=%zu cuts=%zu cells=%zu level=%d row=%d raw=%d\n",first.buried->stay.size(),
+        first.buried->cuts.size(),first.buried->cuts.empty() ? 0u:first.buried->cuts[0].cells.size(),
+        first.buried->cuts.empty() ? 0:first.buried->cuts[0].level,row(*first.seen),row(*state.fallen[0].grid));
+    Check(first.buried->stay.size()==48 && first.buried->cuts.size()==1 &&
+          first.buried->cuts[0].cells.size()==24 && first.buried->cuts[0].level==4,"known floor cuts the third row");
+    Check(row(*first.seen)!=row(*state.fallen[0].grid),"the buried rows really affect the footing");
+    if(first.buried->cuts.empty())return;
+    // A pose may already have arrived. The cuts are in the building's frame at separation.
+    state.fallen[0].at.pose.position.y=256;
+    std::vector<net::Bytes> bytes;
+    Check(net::Pack(state,&bytes),"pack the sunken building's ledger");
+    for(bool host:{false,true})for(bool shown:{false,true}) {
+        Job job=make(host,shown);job.kept=bytes;
+        const auto works=job.works;
+        const auto back=Work(port,std::move(job),{});
+        Check(back->refused.empty() && back->hash==made->hash && back->before==back->hash,"reload preserves the building hash");
+        if(!back->refused.empty())continue;
+        const auto& b=works->bodies.at(id);
+        Check(b.buried->stay==first.buried->stay && b.buried->cuts.size()==1 &&
+              b.buried->cuts.front().level==4 && b.buried->cuts.front().cells==first.buried->cuts.front().cells,"reload preserves burial");
+        Check(b.seen->cells==first.seen->cells && b.form->kg==first.form->kg && row(*b.seen)==row(*first.seen),"same shape, mass and support after reload");
+        std::vector<net::Bytes> after;
+        Check(net::Pack(back->state,&after) && after==bytes,"the local floor does not change ledger bytes");
+    }
+    // The terrain can change while the same ledger is shelved. The old
+    // body keeps the cut made at separation; a new receiver has no cache.
+    auto dug=std::make_shared<Heights>(*floor);
+    dug->rows.assign(4,-400);
+    for(bool local:{true,false}) {
+        Job job=make(true,false);job.kept=bytes;job.ground=dug;
+        if(local)job.footings=made->footings;
+        const auto works=job.works;
+        const auto back=Work(port,std::move(job),{});
+        Check(back->refused.empty() && back->hash==made->hash,"different floors still hash alike");
+        Check(works->bodies.at(id).buried->Any()==local,"kept floor or current one, never another run's");
+    }
+    // A landing in the very job that reloads must already use the
+    // exposed bottom, before the form is generated for the picture.
+    Job land=make(true,false);land.kept=bytes;
+    net::Event end;end.carve.kind=CarveKind::settle;end.carve.building=9;end.carve.body=id;
+    end.carve.rest=kRestAsked;end.at.body=id;land.events.push_back(end);
+    const auto done=Work(port,std::move(land),{});
+    Check(done->refused.empty() && done->events.size()==1 &&
+          done->events[0].carve.ground==row(*first.seen),"first settle honours the same support");
+    // A block can also detach when no mesh is built.
+    Job farAway=make(true,false);farAway.events.push_back(dig);
+    const auto away=Work(port,std::move(farAway),{});
+    Check(away->hash==made->hash && away->footings.at(id)->stay==first.buried->stay,"offscreen separation records the same base");
+}
 // What is all in the ground is no block: let go of, it would be under the ground from the first. Only of ground nobody knows can that be.
 void Sunken() {
+    ReloadFooting();
     for(const bool known:{true,false}) {
         Net w;Machine m(1,w);
         m.even=false;

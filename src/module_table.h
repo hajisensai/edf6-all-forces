@@ -86,6 +86,7 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
+#include "frame_seam.h"
 #include "render_device.h"
 #include "wind_runtime.h"
 #include "render_arrays.h"
@@ -98,6 +99,7 @@
 #include "nan_watch.h"
 #include "cling_hit.h"
 #include "sync_load_probe.h"
+#include "airframe_shape.h"
 #include "fixed_wing.h"
 #include "physical_recoil.h"
 #include "loadtime.h"
@@ -113,6 +115,9 @@
 #include "unit_stats.h"
 #include "wheel_probe.h"
 #include "scene_pool.h"
+#include "snapshot_probe.h"
+#include "picture_modes.h"
+#include "picture_shadow.h"
 #include "floatgun.h"
 #include "firstperson.h"
 #include "thermal.h"
@@ -210,6 +215,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
+    M(kPicture,"picture recording",nullptr) \
+    M(kSnapshotProbe,"snapshot measurement",nullptr) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
     M(kSimLod,"sim lod",nullptr) \
@@ -387,7 +394,9 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kPerfProbe,"perf probe",kLoadOnly) \
     M(kSceneMeasure,"scene measure",kLoadOnly) \
     M(kPerfD0,"perf d0",kLoadOnly) \
+    M(kFrameSeam,"frame seam",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
+    M(kAirframeShape,"airframe shape",nullptr) \
     M(kFixedWing,"fixed wing",kLoadOnly) \
     M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
     M(kLoadTime,"load time","the launch's load count and the load in progress: a load spans the mission start's reset (loadtime.h)") \
@@ -514,6 +523,8 @@ constexpr InstallEntry kInstalls[]={
         Log("BONES bounds and draw pose: AVX=%d",InstallNativePoseSync());
         Log("PHYSICS attachment and collision: %u/%u native paths optimized",InstallNativeBodyMath(),kNativeBodyMathSites);
     }},
+    // Snapshot binding needs the recording observer installed by InstallNativePoseSync above.
+    {IP::kBeforeAppInit,Id::kPicture,&Install<&picture::Install>},
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
@@ -686,7 +697,9 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kSceneMapPoses,&Install<&scenedraw::InstallMapPoses>},
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
+    {IP::kLast,Id::kSnapshotProbe,&Install<&snapshot::InstallProbe>},   // Exclusive measurement reader on the shared completed-step dispatcher.
     {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
+    {IP::kLast,Id::kFrameSeam,&Install<&InstallFrameSeam>},  // after the render wait; chain over voxel and scene measurement
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
     // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)
@@ -709,7 +722,10 @@ constexpr ResetEntry kResets[]={
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
     {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
     {RP::kMissionState,Id::kSimLod,&Call<&simlod::Reset>},
+    {RP::kMissionState,Id::kAirframeShape,&Call<&airframe::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
+    {RP::kMissionState,Id::kPicture,&Call<&picture::DropShadow>},
+    {RP::kMissionState,Id::kSnapshotProbe,&Call<&snapshot::ResetProbe>},
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
     {RP::kMissionState,Id::kGunShake,&Call<&ResetGunShake>},

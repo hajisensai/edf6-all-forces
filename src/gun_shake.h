@@ -16,9 +16,8 @@
 // Where it goes in (gun_shake.cpp): only the matrix the picture is projected from. System::Update records the picture
 // first (0x1198FA4), then runs the steps. The shake is written into the player camera's world matrix (+0x220) at the
 // recording's projection (0x118DFF0 reads it) and taken out as the recording returns, before any step. The aim never
-// sees it: the camera step, the turret camera and the shots all run in the steps; the HUD pass's view-projection
-// (+0x490, what CameraRay / LastViewProj and the lock-on read) is built from the camera's own copy (+0xB00), which its
-// slot 3 took before the projection. So the crosshair and the HUD's marks stay still while the picture shakes.
+// sees it: the camera step, turret camera and shots all run in the steps. The marker renderer and the follower gauge
+// use a local display projection for world positions only. CameraRay, lock-on and reticles keep the original matrix.
 //
 // The vehicle's own shake from FireRecoil (+0x670, 0x62EA10) is not doubled: that value goes seat +0x2F0 -> soldier
 // +0x320 -> camera +0x260 -> the pad's motor (0x104550 -> 0x1182A00) and never into the camera's matrix (its native shake
@@ -33,6 +32,8 @@ bool InstallGunShake() noexcept;
 void ResetGunShake() noexcept;
 // Game thread, after each round of any weapon (heli.cpp's hook on the shot entry 0x696FD0: local and replayed rounds).
 void GunShakeShot(const unsigned char* weapon) noexcept;
+// Render thread, at the follower gauge. False leaves the caller's projection untouched.
+bool GunShakeWorldView(const void* camera,const float* aim,float* display) noexcept;
 
 namespace gunshake {
 constexpr float kDeg=3.14159265358979f/180.0f,kTau=6.28318530717959f;

@@ -52,6 +52,7 @@
 #include "carrierlaser.h"
 #include "heli.h"
 #include "hud.h"
+#include "gun_shake.h"
 #include "jet.h"
 #include "map.h"
 #include "netprobe.h"
@@ -905,9 +906,16 @@ unsigned char* CreateSub(const float* m,InitParam* param) noexcept {
 void __fastcall GaugeHook(void* hud,void* viewProj,void* owner,void* r9,void* fifth) {
     const auto draw=reinterpret_cast<GaugeFn>(image+kGaugeFn);
     bool hide=false;
-    __try { hide=MapHidesStockHud(At<const void*>(hud,0x18)); }  // HUiHud's owning camera, as the other stock HUDs use
+    const void* camera=nullptr;
+    __try {
+        camera=At<const void*>(hud,0x18);
+        hide=MapHidesStockHud(camera);
+    }
     __except(EXCEPTION_EXECUTE_HANDLER){}
-    if(!hide)draw(hud,viewProj,owner,r9,fifth);
+    alignas(16) float shaken[16];
+    auto* const aim=static_cast<const float*>(viewProj);
+    const bool corrected=GunShakeWorldView(camera,aim,shaken);
+    if(!hide)draw(hud,corrected?shaken:viewProj,owner,r9,fifth);
     __try {
         const Snapshot& shot=Latest();
         // The game thread still publishing (the step count), and not under the pause menu (an explicit state).
@@ -916,8 +924,8 @@ void __fastcall GaugeHook(void* hud,void* viewProj,void* owner,void* r9,void* fi
         int count=0;
         for(int i=0;fresh && i<kMaxSubs;++i)
             if(shot.sub[i].shown)panels[count++]=shot.sub[i].panel;
-        KeepPlayerViewProj(At<const void*>(hud,0x18),static_cast<const float*>(viewProj));   // this pass's player (split screen)
-        HudDraw(static_cast<const float*>(viewProj),r9,fifth,panels,count);
+        KeepPlayerViewProj(camera,aim);
+        HudDraw(aim,r9,fifth,panels,count,corrected?shaken:nullptr);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 

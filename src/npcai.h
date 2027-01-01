@@ -205,6 +205,9 @@ void NpcPostInput(unsigned char* vehicle) noexcept;
 bool PrepareNpcVehicleAi(unsigned char* vehicle) noexcept;
 // A tank's post moved to `at` (a map command); false when the vehicle keeps no post now.
 bool NpcPostCommand(const void* vehicle,const float* at) noexcept;
+// An accepted movement order on this hull (not a deployment waypoint,
+// fire order or autonomous goal). SupportDispatchTick hands the wheel over.
+bool NpcVehicleHasMapPost(const void* vehicle) noexcept;
 // Store an arrival destination until the assigned real driver boards the support vehicle.
 bool NpcPrepareVehiclePost(unsigned char* vehicle,const float* at) noexcept;
 // Verified navigation waypoint: stop within this explicit radius, independent of TankPostHold.

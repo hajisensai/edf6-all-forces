@@ -50,28 +50,61 @@ bool recordOpen=false;   // from the recording's call to its return, until its f
 int recordState=0;   // 0 not tried, 1 in, -1 refused
 
 // System_RecordDraw's call; rdx / r8 passed through whole, its result too.
-using RecordDrawFn=void*(*)(void*,std::uint64_t,std::uint64_t);
+using RecordDrawFn=renderrecord::Draw;
+renderrecord::Halves halves{};
+thread_local bool collecting=false;
+thread_local bool drawingCopy=false;
 void* RecordHook(void* sys,std::uint64_t a,std::uint64_t b) {
     for(const renderrecord::Before before:recordBefores)
         if(before)before();
-    recordOpen=true;
-    void* const r=reinterpret_cast<RecordDrawFn>(image+kRecordDraw)(sys,a,b);
-    recordOpen=false;
+    void* result;
+    if(halves.front && halves.enabled()) {
+        collecting=true;
+        __try {halves.front(sys,a,b);}
+        __finally {collecting=false;}
+        void* const copy=halves.window(sys);
+        drawingCopy=copy!=nullptr;
+        // Only the back half consumes the first projection. On a rejected
+        // view, still run the native back exactly once on the real System.
+        recordOpen=true;
+        __try {result=halves.back(copy?copy:sys,a,b);}
+        __finally {
+            recordOpen=false;
+            if(drawingCopy){drawingCopy=false;halves.complete();}
+        }
+    } else {
+        recordOpen=true;
+        result=reinterpret_cast<RecordDrawFn>(image+kRecordDraw)(sys,a,b);
+        recordOpen=false;
+    }
     for(int i=static_cast<int>(renderrecord::Slot::kCount);i-->0;)
         if(recordAfters[i])recordAfters[i]();
-    return r;
+    return result;
 }
 
 // Each projection 0x1197B50 (scope_lens.cpp's hook calls it first): the recording's first, once.
 void ProjectHook(void* camera,const int* rect) {
     const bool first=recordOpen;
     recordOpen=false;
+    void* const owner=drawingCopy ? const_cast<void*>(halves.identity(camera)) : camera;
+    // The sampler, gun shake and occlusion box turns must all see the
+    // same private image. No transient write through the simulation key.
+    const bool privateView=owner!=camera && halves.privateProjection && halves.privateProjection();
     for(const renderrecord::Project project:recordProjects)
-        if(project)project(camera,rect,first);
+        if(project)project(privateView ? camera : owner,rect,first);
+    if(owner!=camera)halves.syncInputs(camera);
 }
 }  // namespace
 
 namespace renderrecord {
+bool FrontHalf() noexcept {return collecting;}
+bool DrawingCopy() noexcept {return drawingCopy;}
+bool InstallSplit(Halves parts) noexcept {
+    if(recordState<=0 || halves.front || !parts.front || !parts.back ||
+       !parts.enabled || !parts.window || !parts.complete || !parts.identity || !parts.syncInputs)return false;
+    halves=parts;
+    return true;
+}
 bool Install() noexcept {
     if(recordState)return recordState>0;
     recordState=-1;

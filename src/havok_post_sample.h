@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -66,5 +67,75 @@ inline Sample Inspect(const unsigned char* range) noexcept {
         available=entries<total-base ? entries : total-base;
     }
     return result;
+}
+
+// Only the consumer of the largest live range calls this. Heap-backed
+// scratch belongs to that consumer and can be released before reporting.
+constexpr unsigned kTallySlots=1024,kTopPairs=8;
+struct PairCount {unsigned a=0,b=0,n=0;};
+struct Tally {
+    PairCount top[kTopPairs]{};
+    unsigned walked=0,dropped=0;
+};
+inline bool Earlier(const PairCount& x,const PairCount& y) noexcept {
+    return x.a!=y.a ? x.a<y.a : x.b<y.b;
+}
+inline void CountPair(PairCount* bins,unsigned& used,Tally& tally,unsigned a,unsigned b) noexcept {
+    if(a==b)return; // no pair of distinct bodies
+    if(a>b)std::swap(a,b);
+    if(used==kTallySlots) {
+        // Once the key set is fixed, a binary search avoids a 1024-slot
+        // scan per overflow event. Repeats of existing keys still count.
+        const PairCount key{a,b,0};
+        auto* entry=std::lower_bound(bins,bins+used,key,Earlier);
+        if(entry==bins+used || entry->a!=a || entry->b!=b)++tally.dropped;
+        else ++entry->n;
+        return;
+    }
+    unsigned slot=(a*0x9E3779B1u ^ b*0x85EBCA77u)>>22;
+    while(bins[slot].n) {
+        if(bins[slot].a==a && bins[slot].b==b){++bins[slot].n;return;}
+        slot=(slot+1)&(kTallySlots-1);
+    }
+    bins[slot]={a,b,1};
+    if(++used==kTallySlots)std::sort(bins,bins+used,Earlier);
+}
+
+inline Tally TallyPairs(const unsigned char* range,PairCount* bins) noexcept {
+    Tally out{};
+    if(!range || !bins)return out;
+    const unsigned total=Read<unsigned>(range,12);
+    if(!total || total>kBlockLimit*(kPayload/16))return out;
+    std::fill_n(bins,kTallySlots,PairCount{});
+    auto* block=Read<const unsigned char*>(range,0);
+    unsigned offset=Read<std::uint16_t>(range,8),entries=Read<std::uint16_t>(range,10);
+    unsigned used=0;
+    for(unsigned i=0;block && i<kBlockLimit;++i) {
+        if((offset&15u) || offset>=kPayload || !entries || entries>total-out.walked ||
+           entries>(kPayload-offset)/16)break;
+        const unsigned stop=out.walked+entries;
+        while(out.walked<stop && offset<=kPayload-16) {
+            const auto* record=block+0x20+offset;
+            const unsigned size=Read<std::uint16_t>(record,0);
+            if(!size || (size&15u) || size>kPayload-offset)break;
+            Command cmd{};
+            cmd.channel=record[3];
+            cmd.type=Read<std::uint16_t>(record,4);
+            if(cmd.Pair())CountPair(bins,used,out,Read<unsigned>(record,8),Read<unsigned>(record,12));
+            offset+=size;
+            ++out.walked;
+        }
+        if(out.walked!=stop || out.walked==total || i+1==kBlockLimit)break;
+        const auto* next=Read<const unsigned char*>(block,8);
+        if(!next || next==block)break;
+        block=next;
+        offset=0;
+        entries=(std::min)(total-out.walked,unsigned(Read<std::uint16_t>(block,0)));
+    }
+    // Malformed input stops the walk but preserves the validated prefix.
+    std::partial_sort_copy(bins,bins+kTallySlots,out.top,out.top+kTopPairs,[](const PairCount& a,const PairCount& b) {
+        return a.n!=b.n ? a.n>b.n : Earlier(a,b);
+    });
+    return out;
 }
 } // namespace crew::perfprobe::postsample

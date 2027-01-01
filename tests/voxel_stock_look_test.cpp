@@ -2,6 +2,7 @@
 // by the def's kind (0x157BBF, 0x157C4C, 0x1584BC, 0x157BFF), a part as 0x17C9F0 begins it, its bodies as 0x17F3C0 walks them, a
 // wrapper as 0x17E720 follows it.
 #include "building_split_whole.h"
+#include "building_retry.h"
 #include "voxel_stock_look.h"
 #include <Windows.h>
 #include <algorithm>
@@ -69,11 +70,62 @@ const void* stuck=nullptr;                               // the wrapper the game
 void __fastcall PutIn(void* w) { ++puts_;if(w!=stuck)static_cast<Byte*>(w)[kInHere]=1; }
 void __fastcall TakeOut(void* w) { ++takes;if(w!=stuck)static_cast<Byte*>(w)[kInHere]=0; }
 bool Has(const std::string& s,const char* what) { return s.find(what)!=std::string::npos; }
+
+// The map's second pass on the same Preload. A slot 3 hides a part of this placement;
+// only another Structure construction can put it back. No access to a running game.
+void Retry() {
+    using namespace crew;
+    using Word=std::uint16_t;
+    buildingretry::Visibility saved;
+    alignas(16) Byte p[0x330]{},info[0x100]{},ordinary[17*0x50]{},extra[0x50]{},foundation[0x50]{};
+    const auto set=[&](Byte* items,std::size_t i,Word value) { Put<Word>(items,i*0x50+0x24,value); };
+    const auto flags=[&](Byte* items,std::size_t i=0) { return At<Word>(items,i*0x50+0x24); };
+    const auto place=[&] { return saved.Placed(info,image); };
+    Put<const Byte*>(p,0,image);
+    Put<const Byte*>(p,8,p+8);Put<const Byte*>(info,0x30,p+8);
+    Put<const Byte*>(p,0x18,p+0x18);Put<const Byte*>(info,0x50,p+0x18);
+    Put<const Byte*>(p,0x20,p+0x20);Put<const Byte*>(info,0x40,p+0x20);
+    Put<unsigned>(p,0x3C,1057);Put<unsigned>(info,0x58,1057);
+    Put<const Byte*>(info,0x60,p);
+    Put<Byte*>(p,0xC0+0x78,ordinary);Put<std::size_t>(p,0xC0+0x88,17);
+    Put<Byte*>(p,0x180+0x78,extra);Put<std::size_t>(p,0x180+0x88,1);
+    Put<Byte*>(p,0x240+0x78,foundation);Put<std::size_t>(p,0x240+0x88,1);
+    for(unsigned i=0;i<17;++i)set(ordinary,i,0x83);
+    set(ordinary,11,0x42);set(extra,0,1);set(foundation,0,1);
+    CHECK(!place() && flags(ordinary,11)==0x42);
+    for(unsigned i:{10u,12u,13u,14u,15u,16u})set(ordinary,i,0x82);
+    set(extra,0,0);set(foundation,0,0x2400);
+    // A different placement, descriptor or preloader type cannot amend this one.
+    CHECK(!saved.Placed(nullptr,image) && !saved.Placed(info,image+1));
+    Put<unsigned>(info,0x58,2853);CHECK(!place());Put<unsigned>(info,0x58,1057);
+    Put<const Byte*>(info,0x50,p+0x28);CHECK(!place());Put<const Byte*>(info,0x50,p+0x18);
+    Put<const Byte*>(info,0x40,nullptr);CHECK(!place());Put<const Byte*>(info,0x40,p+0x20);
+    Put<const Byte*>(info,0x30,nullptr);CHECK(!place());Put<const Byte*>(info,0x30,p+8);
+    // A missing or malformed last group must not publish either of the other two.
+    Put<Byte*>(p,0x240+0x78,nullptr);CHECK(!place());Put<Byte*>(p,0x240+0x78,foundation);
+    Put<std::size_t>(p,0x240+0x88,8193);CHECK(!place());Put<std::size_t>(p,0x240+0x88,1);
+    CHECK(flags(ordinary,16)==0x82 && !flags(extra) && flags(foundation)==0x2400);
+    saved.NewPreload(1057,extra); // Streamed fragment: different allocation with the same local number.
+    CHECK(place()==8 && flags(extra)==1 && flags(foundation)==0x2401);
+    for(unsigned i=0;i<17;++i)CHECK(flags(ordinary,i)==(i==11 ? 0x42 : 0x83));
+    CHECK(!place());
+    // The next retry starts from the same original mask, not from what the last hit left.
+    set(ordinary,3,0x24);CHECK(place()==1 && flags(ordinary,3)==0x25);
+    // Fresh constructor in the same memory. Never inherit the old permission.
+    set(ordinary,3,0x24);saved.NewPreload(1057,p);CHECK(!place() && flags(ordinary,3)==0x24);
+    set(ordinary,10,0);CHECK(place()==1 && flags(ordinary,10)==1 && flags(ordinary,3)==0x24);
+    // A replacement render table also loses the old permission.
+    alignas(16) Byte other[17*0x50]{};
+    Put<Byte*>(p,0xC0+0x78,other);CHECK(!place() && !flags(other,10));
+    Put<std::size_t>(p,0xC0+0x88,0);Put<Byte*>(p,0xC0+0x78,nullptr);
+    CHECK(!place());set(extra,0,0);CHECK(place()==1 && flags(extra)==1);
+}
 }  // namespace
 
 int main() {
     const auto memory=std::make_unique<Byte[]>(16);
     crew::image=memory.get();
+    Retry();
     BodyLook look;
     std::string why;
     {   // A building's def is of kind 1: 0x1060C0, layer 0xF. The third live round asked for 0x11 and found none.

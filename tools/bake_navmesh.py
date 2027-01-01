@@ -62,7 +62,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument('--max-climb', type=float, default=None, help='Override agent max climb height in meters')
     ap.add_argument('--max-slope', type=float, default=45.0, help='Max walkable slope in degrees')
     ap.add_argument('--export-obj', help='Optional path to export small-agent baked NavMesh as .OBJ')
-    ap.add_argument('--only', choices=('small', 'large'), help='Bake only NAVMESH (small) or NAVMESH_H (large)')
+    ap.add_argument('--only', choices=('small', 'large'), help='Bake only NAVMESH_H (small) or NAVMESH (large)')
     args = ap.parse_args(argv)
 
     root = args.game_dir or gamedir.find_or_dev()
@@ -90,13 +90,9 @@ def main(argv: list[str]) -> int:
         verts = verts * np.float32(args.scale)
 
     os.makedirs(args.out_dir, exist_ok=True)
-    variants = []
-    if args.only != 'large':
-        variants.append(('NAVMESH', False))
-    if args.only != 'small':
-        variants.append(('NAVMESH_H', True))
-
-    for suffix, large in variants:
+    for suffix, large in import_navmesh.AGENT_MESHES:
+        if args.only and large != (args.only == 'large'):
+            continue
         cfg = import_navmesh.BakeConfig(
             large=large,
             cell_size=args.cell_size,

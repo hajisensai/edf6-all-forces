@@ -296,6 +296,9 @@ src/distant_pose.h	Eyes.Lens	eye,near2,forward	scratch	首个投影时使用的�
 src/distant_pose.h	Storage	first,last	elsewhere	原点移动时 distant::Reset 作废全部历史，下一次 Draw 重新写入本帧首尾骨骼后才允许同帧复用
 src/distant_pose.h	Clip	root	elsewhere	frame_rate_view.cpp 的原点移动回调调用 distant::Reset，舍弃整个历史，下一帧重取视觉采样
 src/frame_rate_view.cpp	Camera	prev,cur,shown	moved	相机前后两步矩阵的平移部分由 frame_rate_view.cpp 钩子平移；shown 是当帧写出的结果
+src/picture_camera_logic.h	PictureCamera	world,fov	frame	只在本次录制窗口内有效，下一窗口按已平移的相机重新构造
+src/picture_camera_logic.h	Pair	prev,cur	frame	窗口内复制已经由 frame_rate_view.cpp 原点回调平移的前后两步矩阵
+src/picture_camera_logic.h	Input	world,marks,fov	frame	本帧窗口入口的原始相机与世界标记，用于校验画面操作未影响模拟
 src/frame_rate_view.cpp	Root	prev,cur	moved	骑乘 / 步行根的前后两步矩阵，frame_rate_view.cpp 钩子平移其平移部分
 src/gear.cpp	Gear	bind	local	起落架骨骼的绑定矩阵，父骨骼系
 src/gravity.cpp	Near	at	frame	一次扫描的栈上结果
@@ -326,6 +329,10 @@ src/ground_scorch.h	Field.Grid	x,z,step	scratch	生成贴片时临时取的格�
 src/ground_scorch.h	Field.Cell	h	moved	焦痕格的高度和 x0..z1 由 Field::MoveOrigin 平移并重新分格，ground_scorch_runtime.cpp 钩子调用并立即重出贴片
 src/ground_scorch_runtime.cpp	BlastMark	at,radius	moved	排队的爆点和正在采样的爆点，ground_scorch_runtime.cpp 钩子平移并重建合并格；radius 是长度
 src/ground_scorch_runtime.cpp	Probe	x,z,y	moved	分几帧采样的地面探点，ground_scorch_runtime.cpp 钩子平移前 count 个
+src/picture_draw_inputs.h	CameraInput	reference	frame	录制窗口内核对投影的相机矩阵，仅在当前 epoch 使用
+src/picture_draw_inputs.h	BenchView	matrix	mission	开发用空测试场的投影记录，连同玩家标识、帧号和本轮编号原样回传，不参与位置计算
+src/picture_inset_logic.h	RecorderRequest	field,world	frame	窗口内复制的录像机画中画请求，供本次副视口绑定
+src/picture_inset_logic.h	InsetPlan	field,world	frame	副视口世界矩阵与当前影子槽和窗口代数绑定，窗口变化即失效
 src/gun_shake.cpp	Written	before,shown	frame	渲染记录期间写进相机的矩阵和原值，记录一返回就还原并清掉
 src/gunmuzzle.h	Airframe	centre,half	local	机体坐标里的包围盒
 src/gunmuzzle.h	Motion	vel,spin	vector	速度和角速度
@@ -547,6 +554,12 @@ src/perf_bodies_logic.h	Body	lo,hi	scratch	暴涨快照内扫掠的包围盒，�
 src/perf_census.cpp	WaveSnapshot.Entry	x,y,z	scratch	一次快照的临时列表，统计距离后写日志
 src/physical_recoil.h	Impulse	j,torque	vector	冲量和力矩
 src/physics.cpp	Frame	pos,up,physLin,physAng,outLin,outAng	moved	发射日志里每帧的底盘位置 pos，physics.cpp 钩子平移；其余是方向和速度
+src/picture_poses_logic.h	Table	alpha_,shift_	vector	Interpolation and origin displacement only, rebuilt from pinned snapshots for each recording.
+src/picture_rounds_logic.h	Clock	origin	world	Step origin copied from the pinned snapshot header.
+src/picture_rounds_logic.h	Frame.Bound	pos,end,previous,other	frame	Per-window shot. Before converts the previous origin at bind time.
+src/picture_rounds_logic.h	Frame.Position	pos,end	local	Historical rows stay in their own frame of reference. Before applies the old minus new origin.
+src/picture_rounds_logic.h	Frame.Strip	kept	frame	Private copy of this recording's newest two trail positions, invalid after the fence.
+src/picture_rounds_logic.h	Point	xyz	type	The enclosing history or per-window receipt sets the lifetime.
 src/pickup.h	Box	pos	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
 src/pickup.h	Picker	pos	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
 src/pickup.h	Rules	centre	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
@@ -610,6 +623,8 @@ src/qmark.cpp	Tracked	enemyAt	moved	qmark.cpp 的 originShift 钩子在找到敌
 src/qmark.h	QMarkView	at	frame	每步从 ownPoint / tracked / 收件箱重新发布的 HUD 快照；源头由钩子平移
 src/qmark_protocol.h	State	enemyAt	moved	收到后存进收件箱的那份由 qmark.cpp 钩子调 Link::MoveOrigin 平移；在途消息由 plugin_net 的原点标签管
 src/qmark_protocol.h	State	pointAt	moved	收到后存进收件箱的那份由 qmark.cpp 钩子调 Link::MoveOrigin 平移；在途消息由 plugin_net 的原点标签管
+src/render_landing.h	Draw	lo,hi	local	炸坑重绘顶点的模型空间累计范围，帧末使用当时的世界矩阵扩大剔除盒
+src/render_landing.h	Look	box,world,obb	elsewhere	流式叶子暂存的局部盒、世界矩阵和遮挡盒，移原点时 MoveLeaves 与远景显隐按新原点重算，帧末再发布
 src/ride_motion.h	Suspension	last,lastUp,filteredUp,correction	moved	由 firstperson.cpp 的 seatMotion 跨帧持有，上一步位置 last 应由该文件的钩子平移；其余三项是方向和修正量
 src/room_preview_logic.h	Rgba	v	vector	颜色
 src/room_preview_logic.h	CameraShift	base	local	整备预览镜头的基准，菜单场景内
@@ -728,6 +743,19 @@ src/smokecap.cpp	Slot	vp	mission	尾焰截帧工具在空测试场里用的开�
 src/smokecap.cpp	-	shotFrom,shotAim	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
 src/smokecap.cpp	-	skyOffset	vector	天空球顶点与机位之差，是偏移量；截帧开发工具
 src/smokecap.cpp	Sample	p	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
+src/snapshot.h	SnapshotHeader	origin	world	Absolute origin stamped at publication. Never shifted with local data.
+src/snapshot.h	RootRow	rot	vector	Orientation quaternion.
+src/snapshot.h	RootRow	pos	local	Frozen relative to the containing snapshot's origin.
+src/snapshot.h	RootRow	centre,radius	local	Culled against the camera of the same snapshot. Radius is a distance.
+src/snapshot.h	BoneRow	m	local	Immutable matrix in snapshot coordinates. BlendBone adjusts the previous row by the origin delta.
+src/snapshot.h	CameraRow	world	local	Immutable camera in snapshot coordinates. SetViews adjusts the previous camera by the origin delta.
+src/snapshot_capture.cpp	Last	pos,up,ahead	moved	Origin callback adds the offset to the last position. The other members are directions.
+src/snapshot_capture.cpp	-	origin	world	Cumulative inverse shift recorded in each new SnapshotHeader.
+src/snapshot_picture.h	Instance	world	frame	Output of this picture only. Cleared or regenerated on the next Make.
+src/snapshot_picture.h	Picture.Volume	eye,right,up,ahead,sideX,sideZ,topY,topZ,reach	frame	SetViews rebuilds the eye and planes each picture.
+src/snapshot_picture.h	Picture.Box	centre,radius	local	Make rebases the picture's cached boxes from sceneryOrigin_ into the current snapshot.
+src/snapshot_picture.h	Picture	alpha_,shift_	vector	Blend factor and displacement from previous snapshot to current.
+src/snapshot_picture.h	Picture	sceneryOrigin_	world	Absolute origin of the last picture's cached scenery.
 src/sortie_plan.h	RunSpec	x,z,half	vector	进场航向的单位向量与扫射线半长，不是位置
 src/sortie_plan.h	Line	at	moved	喷气机把航线存在 sortie.line / ferryLine 里跨帧飞，由 jet.cpp 的钩子移
 src/sortie_plan.h	Line	dir	vector	航线方向
@@ -972,7 +1000,6 @@ src/weapon_view_logic.h	WeaponView	pos_	type	列表光标（栏 / 行），不�
 src/world_text.h	Frame	right,down,forward	vector	屏幕朝向的三条轴
 src/world_text.h	Standee	right,down,normal	vector	立牌的三条轴
 src/world_text.h	Plate	origin,rowX,rowY,normal,away	scratch	一次绘制里现算的牌面原点和行向量
-src/worldmap.cpp	Geometry	vp	local	世界地图界面的视口矩形
 src/zw_heat_logic.h	Zone	pos	moved	辐射区中心持续到区域消失，zw_vehicle_gear.cpp 的钩子在 left 大于 0 时移
 src/zw_heat_logic.h	HazeBall	dx,dy,dz,radius	local	雾团相对区域中心的偏移
 src/zw_hover_logic.h	WaterIn	vel,spin	vector	速度与角速度
@@ -1232,6 +1259,12 @@ src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根�
 src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
 src/streamworld_shift_dormant.inc	Sample	centre,pose	scratch	单人地理探针在同一次原点变动前后核对未加入物理世界的刚体中心和姿态，随本次调用结束释放
 src/havok_cast_contact.h	Contacts	hit,normal	local	连续碰撞当步的接触点和法线，只写进对应采样日志，不参与后续碰撞或空间查询
+src/picture_effects_batch.h	Track	world_	frame	GPUFX 批次核验用的本次录制世界矩阵，发布仅限本窗口，栅栏后失效
+src/picture_effects_logic.h	End	position	frame	仅供本次录制的线粒子顶点副本，窗口编号和步号变化后不再可用
+src/picture_effects_logic.h	Line	velocity	vector	线粒子移动端速度
+src/picture_effects_logic.h	Lines	drag,acceleration	vector	线粒子阻力系数与每步加速度
+src/picture_weather.h	Key	origin	world	快照捕获时的世界原点，跨窗口核对是否仍处于同一坐标系
+src/picture_weather.h	HeightGrid	x,z,sx,sz,empty	local	天气高度格绑定快照原点，原点或对象代变化即拒绝复用，已持有的视口只读旧帧
 src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生粒子 64 字节绘制记录，直接读写原版环和快照，插件没有另存位置
 src/particle_ring.h	Entry	velocity,deltaAngle,deltaSize,extra,animation,rate	vector	原生粒子速度、角度、尺寸和动画增量，不表示空间坐标
 src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
@@ -1356,6 +1389,7 @@ src/sazabi_arms.inc	CutPath	start,step	scratch	单次挥砍的插值段
 src/sazabi_pose.h	PoseInput	cutTarget	local	机体根节点坐标
 src/wing_energy.h	V	x,y,z	type	能量带向量
 src/wing_energy.h	Pair	unit	vector	能量带的单位方向
+src/airframe_shape_logic.h	Box	low,high	local	飞行碰撞盒的两个角始终相对于机体模型，移动世界原点不改变其数值
 src/body506.cpp	ClearEntry	p	frame	按当前逻辑步缓存的离地高度查询点，每步 SceneStep 变化时自动清空，原点变更只在步间发生
 src/bullet_expand_cull_logic.h	Sweep	finv,fseLo,fseHi,fslack	scratch	一次子弹扫掠在栈上预计算的浮点 slab 预筛参数，本次查询用完
 src/bullet_step_logic.h	Job	to	scratch	一段扫掠内的局部终点与半径，扫掠返回后不再读
@@ -1372,3 +1406,4 @@ src/wheel_probe_logic.h	Answer	from	frame	仅用于本步投射起点的距离�
 src/unit_stats_logic.h	Track	hp,from	moved	unit_stats.cpp 的原点钩子平移卡住检测的起点 from，hp 为血量
 src/scene_draw/occlusion_logic.h	Camera	view,proj	local	遮挡历史的镜头：原点按整块平移后眼位跳变远超 Usable 的 5 米上限，旧深度当场作废，由下一帧重取；proj 是投影
 src/scene_draw/occlusion_logic.h	Translation	delta	vector	新旧两个眼位之差，每个视图现算，当帧用完；原点平移那帧超过 5 米，Usable 直接作废
+src/picture_umbra_logic.h	Change	values	frame	离线验证的可见性变换只属于当前录制窗口，按窗口代号重放并清空；失败后整窗拒绝，不用于后续帧

@@ -199,6 +199,12 @@ const wchar_t* title = (const wchar_t*)(a + *(const i32*)(a + 8));   // 第 0 �
 - UI 阶段的视口是否为整块后台缓冲：各镜头视口命令 `0x118D810` 进来时存下 `ctx+0x398`、设镜头视口、画完 `0x118D9CB` 还原（H）；UI 命令在它们之后，所以视口 = 进入镜头前的那个，即 `0x112FC10` 设的全屏 `(0,0,目标宽,目标高)`（**M**，实机日志打印一次 `ctx+0x398` 与后台缓冲尺寸核对）。
 - 渲染目标：沿用当前绑定的 RT（原版 UI 画在哪我们就画在哪），不要自己 `OMSetRenderTargets`；深度：原版 UI 用的深度状态在 `ctx` 缓存里，地图用自己的「不测深度」状态并在结束时还原。
 
+### 插件选关页的 16:9 布局
+
+原版使用上面的拉伸投影。插件两次绘制选关页时都按 `src/ui_fit.h` 的 `Fit` 居中，在等比区域外只铺背景和栏底。地图瓦片和图钉限制在等比区域内，瓦片级别按该区域实际宽度选择。3440×1440 的内容宽 2560 像素，左右各留 440 像素。1280×1024 的内容高 720 像素，上下各留 152 像素。
+
+`src/worldmap.h` 的 `Page` 同时保留视口和渲染目标尺寸。鼠标从客户区缩放到渲染目标，扣除视口原点与居中留边，再按绘制比例换回设计坐标。边带不能起始点击或延续拖动。输入法候选窗把搜索框左下角按相反顺序变换回客户区。离线验证见 `tests/worldmap_test.cpp` 与 `tests/menu_render_test.cpp`。
+
 ## 7. 需实机确认
 
 1. Draw 槽 2 钩子里先画地图：HQ 背景（HUiBG）在地图下、选关保留的两块窗口在地图上、`MissionSelectNotOpen` / `PlayGoDownload` / `CLEAR_MSG_A` 对话框在地图上。
@@ -372,6 +378,7 @@ const wchar_t* title = (const wchar_t*)(a + *(const i32*)(a + 8));   // 第 0 �
 - **选关跟随光标行**：`Describe` 每帧取光标所在行的 `MissionTheme`，把配色和背景层交给整屏（`ChromeCanvas` 的 `c.set`、海面底色 `uiskin::ScreenBase(bg)`），原版窗口 / 按钮 / 光标 / 格子贴图都按这个配色换套。原版 HUiBG 的层由原版自己换：选关刷新在 `0x8A5A79` 调 `0x840A30(row)`、在 `0x8A5AA7` 调 `0x8406E0(row, dl=1)`。插件只换自己画的部分，不额外调这两个函数（H 静态；实机切换时机 M）。
 - **贴图**：安装器 `tools/ui_skin.py` 从玩家的 Root.cpk `UI/` 里取原版 DDS（`WINDOW09_COMMON` / `BUTTON02_MAIN` / `CURSOR01` / `WEAPONSEL_CELLBASE`，各有基础 / .B / .C 三套），写成 `Mods/Plugins/EDF6VehicleCrew.uiskin.bin`。插件 `src/ui_skin.cpp` 读一次这个文件，按 `ui_skin_logic.h Slices` 切片绘制：窗口和格子用 9 宫格，按钮和光标用 3 段。文件缺失或尺寸不符时记一行日志，这些部件不画，不画手绘替代（安装坏了，「不做兼容层」）。
 - **字体**：原版菜单字体（游戏启动时用 AddFontMemResourceEx 从自带字体文件加载）。简中 `AR UDJingXiHeiG30 BD`，繁中 `AR UDJingXiHeiB5 BD`，其它语言 `FTT-NewCezanne DB`（`src/ui_text.cpp FaceFor`）。这几款本身是粗体，粗体标签也用 FW_NORMAL，否则 GDI 会再加粗一次。
+- **缺字检查**　`menu_text_fonts` 用本机 `Root.cpk` 的三种菜单字体，在独立进程中注册字体并用 WARP 离线绘制。英、简中、繁中、日文各选一个原字体缺字、另一种字体全段都能显示的例子。逐像素核对整行、自动换行及整备界面已分行的段落。对照图由指定字体的字形编号直接绘制，避免系统逐字补全。没有游戏字体或 WARP 时报告跳过。
 - **推断（未实机）**：
   - 按钮、光标的 3 段切法是插件的近似：原版用网格包住这些贴图来拼按钮。
   - `Geometry` 里各部件的边距是按贴图 alpha 的外接框量出来的。

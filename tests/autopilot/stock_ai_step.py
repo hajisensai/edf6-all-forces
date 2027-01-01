@@ -56,8 +56,8 @@ AWAY = (757.0, 40.0, -296.0)     # the navigation of both agents ends at x 607
 PROBE = 'probe streamworld aistep x={:.0f} y={:.0f} z={:.0f}'.format(*AWAY)
 PROBE_S, ROWS_OF = 150.0, 9
 ENDED = ('AISTEP done', 'AISTEP stop:', 'AISTEP request refused')
-# Where each point of the mission stands on this map: on the one connected walkable ground of the big agents, open for the radius that
-# bigworld_mission gives the point, level within 2 m (found off line in the archives' NAVMESH_H). The sites are 280-820 m off.
+# Positions were selected on the connected NAVMESH_H surface (world 0), level within 2 m.
+# These spots are 280-820 m away. They do not certify world 1 clearance.
 SPOTS = {
     'heli': (8.0, 9.2, -309.0), 'player': (-11.0, 9.99, -296.0), 'tank_1': (32.0, 5.11, -312.0), 'tank_2': (-16.0, 9.9, -316.0),
     'apc': (22.0, 15.34, -338.0), 'patrol': (-8.0, 10.31, -332.0), 'squad_1': (12.0, 9.96, -284.0), 'squad_2': (-27.0, 9.89, -296.0),

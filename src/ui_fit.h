@@ -1,7 +1,7 @@
 #pragma once
 // How the 1920 x 1080 design space of a plugin page lies in the screen's viewport. Pure; tests/armory_ui_test.cpp.
-//  - The stock UI and the world map stretch it over the whole viewport (Stretch).
-//  - The 整备 screen keeps its proportions (Fit): the largest centred 16:9, so an ultrawide or a 16:10 screen has round
+//  - The stock UI stretches it over the whole viewport (Stretch).
+//  - 整备 and the world map mission select use the largest centred 16:9 (Fit), so ultrawide and 16:10 screens have round
 //    pictures and unstretched letters; what is left at the sides (or above and below) is covered by the parts a page
 //    draws past the design space (kBleed: its background and bars).
 // One mapping for the painter (ui_gpu.cpp), the pointer (armory.cpp ReadPointer) and the 3D view's rect (room_ui.cpp

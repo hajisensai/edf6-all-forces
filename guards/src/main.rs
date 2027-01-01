@@ -30,15 +30,19 @@ guards!(
     input_source_guard,
     online_gate_bridge_guard,
     online_gate_guard,
+    picture_reads_guard,
     player_identity_guard,
     radar_dots_guard,
     redirect_owner_guard,
     rescue_support_guard,
     seh_finally_guard,
     sound_async_guard,
+    streamworld_landing_guard,
     streamworld_parked_guard,
     streamworld_props_voxel_guard,
+    terrain_landing_guard,
     unit_step_guard,
+    worm_carry_guard,
 );
 
 fn main() -> ExitCode {

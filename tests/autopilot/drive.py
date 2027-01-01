@@ -66,6 +66,9 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
           --place SRC=DEST  SRC put at <game>/Mods/DEST for the run (e.g. a build's EDF6VehicleCrew.dll over the
                            installed one, or an SGO the build needs); the original bytes are kept and put back
                            byte for byte afterwards (repeatable)
+          --installed      test the installed plugins and print each digest. Otherwise a plugin not supplied
+                           by --place must match this worktree's build. Laptop runs place each unspecified
+                           plugin from this build automatically unless --installed was given.
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
           --calls 0|1|2    D3D11 calls: off, counts or sampled timing (default EDF6_D3D_CALLS or 1).
                            --ini D3DCalls=N takes precedence. Recording affects frame times. 0 is written to the
@@ -113,6 +116,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import hashlib
+import io
 import json
 import math
 import ctypes.wintypes as wt
@@ -362,7 +366,11 @@ def silence_fault(game: str) -> str | None:
     when it was asked to play (--audible)."""
     if os.path.lexists(os.path.join(plugins(game), NAME + AUDIBLE)):
         return None
-    log = rows(game)
+    return muted_log_fault(rows(game))
+
+
+def muted_log_fault(log: list[str]) -> str | None:
+    """Require measured silence both during capture and on offline replay."""
     for row in log:
         if 'AUDIO LEAK' in row or 'AUDIO mute FAILED' in row:
             return row.strip()
@@ -513,6 +521,68 @@ def _sha(path: str) -> str | None:
         return None
 
 
+def plugin_written(dest: str, payload: bytes) -> str | None:
+    """Digest of the one automatic edit to a temporary crew ini (npcai.cpp WriteHintShown).
+
+    Mirror src/ini_text.h Rewrite on raw bytes. Editing from parsed settings instead could
+    discard comments, normalize newlines or silently accept someone else's changes.
+    """
+    if dest.replace('\\', '/').lower() != 'plugins/edf6vehiclecrew.ini':
+        return None
+    if len(payload) >= 2 and payload[0] in (0xfe, 0xff):
+        return None  # The plugin refuses UTF-16.
+    bom = b'\xef\xbb\xbf' if payload.startswith(b'\xef\xbb\xbf') else b''
+    nl = b'\r\n' if b'\r\n' in payload or b'\n' not in payload else b'\n'
+    written = b'CommandHintShown=1'
+
+    def trim(data: bytes) -> bytes:
+        return data.lstrip(b' \t').rstrip(b' \t\r\n')
+
+    lines = []
+    insert = None
+    crew = found = False
+    for raw in io.BytesIO(payload[len(bom):]):  # LF is the only separator, even in binary comments.
+        line = trim(raw)
+        if line.startswith(b'['):
+            header, close, _ = line[1:].partition(b']')
+            if close and trim(header):
+                crew = trim(header).lower() == b'vehiclecrew'
+        elif crew and not line.startswith((b'#', b';')):
+            key, eq, _ = line.partition(b'=')
+            if eq and trim(key).lower() == b'commandhintshown':
+                if found:
+                    continue
+                raw = written + (nl if raw.endswith(b'\n') else b'')
+                found = True
+        lines.append(raw)
+        if crew and line:
+            insert = len(lines)
+    if not found:
+        if insert is None:
+            if lines and not lines[-1].endswith(b'\n'):
+                lines[-1] += nl
+            lines.append(b'[VehicleCrew]' + nl)
+            insert = len(lines)
+        elif not lines[insert-1].endswith(b'\n'):
+            lines[insert-1] += nl
+        lines.insert(insert, written + nl)
+    return hashlib.sha256(bom + b''.join(lines)).hexdigest()
+
+
+def _placement_hashes(dest: str, payload: bytes) -> dict[str, str]:
+    hashes = {'payload_sha256': hashlib.sha256(payload).hexdigest()}
+    plugin = plugin_written(dest, payload)
+    if plugin:
+        hashes['plugin_sha256'] = plugin
+    return hashes
+
+
+def _ours(entry: dict) -> set[str]:
+    """Only recorded whole-file digests. A missing destination never matches a missing field."""
+    names = ('payload_sha256', 'previous_sha256', 'plugin_sha256', 'previous_plugin_sha256')
+    return {entry[name] for name in names if entry.get(name)}
+
+
 def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> None:
     """`payload` put at <game>/Mods/`dest` for one run (`--place`, `--ini`, `--loadout`; `new`: only where no file is,
     FileExistsError otherwise). A transaction on disk: the original (when there is one) is copied into placed_dir and
@@ -538,10 +608,10 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
     # Record the unique sibling before creating it: restore can remove even a half-written file after a kill.
     temp = f'{NAME}.{os.urandom(16).hex()}.tmp'
     staged = os.path.join(os.path.dirname(path), temp)
-    digest = hashlib.sha256(payload).hexdigest()
+    hashes = _placement_hashes(dest, payload)
     kept, stamp = _backup(game, path, original) if original is not None else (None, None)
     entries.append({'dest': dest, 'kept': kept, 'original_sha256': original, 'mtime_ns': stamp,
-                    'payload_sha256': digest, 'made_dirs': made, 'temp': temp})
+                    'made_dirs': made, 'temp': temp, **hashes})
     created = False
     try:
         _write_manifest(game, entries)
@@ -551,7 +621,7 @@ def place_file(game: str, dest: str, payload: bytes, *, new: bool = False) -> No
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        if _sha(staged) != digest:
+        if _sha(staged) != hashes['payload_sha256']:
             raise OSError(f'{dest}: staged payload digest mismatch')
         if original is not None:
             if _sha(path) != original:
@@ -587,19 +657,31 @@ def replace_placed(game: str, dest: str, payload: bytes) -> None:
     if entry is None:
         raise RuntimeError(f'{dest} was not placed for this run')
     path = os.path.join(game, 'Mods', dest)
-    if _sha(path) != entry['payload_sha256']:
+    now = _sha(path)
+    if now not in _ours(entry):
         raise RuntimeError(f'{dest} changed outside the test; left untouched')
-    # A crash on either side of replace must leave the current bytes recognisable by restore_placed.
-    digest = hashlib.sha256(payload).hexdigest()
-    pending = dict(entry, previous_sha256=entry['payload_sha256'], payload_sha256=digest)
+    # Journal both sides of the swap, including a possible hint write on either side.
+    # If the last swap was interrupted before publication, retain the pair actually on disk.
+    pending = entry.copy()
+    previous = pending.pop('previous_sha256', None)
+    previous_plugin = pending.pop('previous_plugin_sha256', None)
+    if now in _ours(pending):
+        previous = pending['payload_sha256']
+        previous_plugin = pending.get('plugin_sha256')
+    pending.pop('plugin_sha256', None)
+    pending.update(_placement_hashes(dest, payload))
+    pending['previous_sha256'] = previous
+    if previous_plugin:
+        pending['previous_plugin_sha256'] = previous_plugin
     _write_manifest(game, [pending if e is entry else e for e in entries])
     try:
-        modfiles.atomic_write(path, payload, expect=entry['payload_sha256'])
+        modfiles.atomic_write(path, payload, expect=now)
     except modfiles.ChangedMeanwhile:
         _write_manifest(game, entries)
         raise
-    entry['payload_sha256'] = digest
-    entry.pop('previous_sha256', None)
+    pending.pop('previous_sha256')
+    pending.pop('previous_plugin_sha256', None)
+    entries[entries.index(entry)] = pending
     _write_manifest(game, entries)
 
 
@@ -652,7 +734,7 @@ def restore_placed(game: str) -> bool:
                 os.remove(staged)
         kept = os.path.join(placed_dir(game), e['kept']) if e['kept'] else None
         now = _sha(path)
-        if now in (e['payload_sha256'], e.get('previous_sha256', '')) and now != e['original_sha256']:
+        if now in _ours(e) and now != e['original_sha256']:
             if kept is None:
                 os.remove(path)
                 print('removed', path)
@@ -670,6 +752,8 @@ def restore_placed(game: str) -> bool:
                 if _sha(path) != e['original_sha256']:
                     raise OSError(f'{path}: restored digest mismatch')
                 print('restored', path, 'byte for byte')
+            if now != e['payload_sha256'] and now in (e.get('plugin_sha256'), e.get('previous_plugin_sha256')):
+                print('recognized the plugin write to CommandHintShown')
         elif now != e['original_sha256']:
             print('changed by someone else during the run: left as it is:', path,
                   f'(its original kept at {kept})' if kept else '')
@@ -1519,15 +1603,14 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
             options['calls_upload'] = False
             i += 1
             continue
-        if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot'):
+        if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot', '--installed'):
             if argv[i] != '--cycle-reboot':
                 options[argv[i][2:].replace('-', '_')] = True
             else:
                 cycle_reboot = True
             i += 1
             continue
-        if argv[i] in ('--cmd', '--loadout', '--shots', '--key', '--place', '--ini', '--every', '--cycle',
-                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts', '--calls', '--calls-out'):
+        if argv[i] in live_place.DRIVE_VALUE_OPTIONS:
             if i + 1 >= len(argv):
                 raise SystemExit(argv[i] + ' needs a value')
             if argv[i] == '--cmd':
@@ -1637,6 +1720,26 @@ def main(argv: list[str]) -> int:
         return command_main(argv)
 
 
+def require_this_build(game: str, place: tuple[str, ...], installed: bool) -> None:
+    """Check the profile that will actually be loaded, before installing the autopilot or changing its files."""
+    issues = []
+    for name in live_place.unplaced_plugins(place, installed):
+        current = _sha(os.path.join(plugins(game), name))
+        on_disk = current[:12] if current else 'missing'
+        if installed:
+            print(f'testing the installed {name} {on_disk}')
+            continue
+        source = 'build/Mods/Plugins/' + name
+        expected = _sha(os.path.join(ROOT, source))
+        if expected is None:
+            issues.append(f'{name} build missing, installed {on_disk}. Run build.cmd to build first.')
+        elif current != expected:
+            issues.append(f'{name} built {expected[:12]}, installed {on_disk}. Add --place {source}=Plugins/{name}')
+    if issues:
+        raise SystemExit('\n'.join(['Worktree plugin check failed before launch.', *issues,
+                                   'Use --installed without plugin placements to test the installed versions.']))
+
+
 def command_main(argv: list[str]) -> int:
     game = gamedir.find_or_dev()
     cmd = argv[0] if argv else ''
@@ -1668,6 +1771,7 @@ def command_main(argv: list[str]) -> int:
         args, options = run_options(argv[1:])
         global BELOW_NORMAL
         BELOW_NORMAL = not options.pop('normal_priority', False)
+        installed = options.pop('installed', False)
         difficulty = int(args[1]) if len(args) > 1 else 1
         tour = options.pop('tour', None)
         result: dict = {'entered': 0, 'error': None}
@@ -1680,6 +1784,7 @@ def command_main(argv: list[str]) -> int:
             options['during'] = tour_during(game, tour['missions'], difficulty, tour['count'], tour['stay'], loadouts,
                                             options['gate'], result)
         with test_mount(game):
+            require_this_build(game, options['place'], installed)
             rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
                      int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
         if tour:

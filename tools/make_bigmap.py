@@ -243,7 +243,7 @@ def build_navmesh(root: str, mac_bytes: bytes, mad_bytes: bytes) -> dict[str, by
     import nvmd
 
     out: dict[str, bytes] = {}
-    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+    for suffix, large in import_navmesh.AGENT_MESHES:
         tpl = stock_file(root, f'IG_HEIGEN601.{suffix}.HKT')
         nav = import_navmesh.bake_map(mac_bytes, mad_bytes, large=large)
         hkt_blob = import_navmesh.hkt(tpl, nav)

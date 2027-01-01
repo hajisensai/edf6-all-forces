@@ -36,6 +36,38 @@ void NoteRootRefusal(framerate::Refusal) noexcept { ++refusals; }
 }  // namespace frameobjects
 // R1's deferred hit poses (frame_rate_tick_pose.cpp, patched code: not run here): installed with the view, flushed at
 // each fence after the blends go.
+namespace picture {
+Modes active;
+bool owned=false;
+int draws=0,restored=0;
+float fraction=0;
+camera::Frame display;
+bool cameraBeforePose=false,roundCamera=false,roundHeld=false,retiredBeforeCamera=false;
+float roundPhase=-1.f;
+bool particlesBound=false,particlesRetired=false;
+void ProjectParticles(float alpha) noexcept {
+    particlesBound=roundHeld && display.drawn && !owned && alpha==roundPhase;
+}
+void FinishParticles() noexcept {if(particlesBound)particlesRetired=roundHeld && display.drawn;}
+void DrawRounds(float alpha) noexcept {
+    roundCamera=display.drawn && !owned;roundPhase=alpha;roundHeld=true;
+}
+void RestoreRounds() noexcept {
+    if(roundHeld)retiredBeforeCamera=display.drawn;
+    roundHeld=false;
+}
+void DrawCameras(float phase) noexcept {
+    display.Draw(2);
+    cameraBeforePose=!owned && display.alpha==phase;
+}
+void FinishCameras() noexcept {display.Open(0,1.f);}
+bool PictureEye(const void* id,float out[3]) noexcept {return display.Eye(2,id,out);}
+float PictureAlpha(float phase) noexcept {return display.epoch?display.alpha:phase;}
+const Modes& Now() noexcept {return active;}
+bool OwnsPoses() noexcept {return owned;}
+void DrawPoses(float alpha) noexcept {++draws;owned=true;fraction=alpha;}
+void RestorePoses() noexcept {++restored;owned=false;}
+}
 namespace tickpose {
 int installs=0,flushes=0;
 bool Install() noexcept { ++installs; return true; }
@@ -640,6 +672,55 @@ void RootIdentity() {
 // 4b. Where the poses are written: not at BeginFrame (System::Update deletes objects after it), not at the render
 // recording's call (0x1198FA4: the recording copies the poses again before it draws), at its first projection, once; the
 // end fence puts them back.
+void CameraWindow() {
+    Reset();
+    const M4 a=Pose(0.f,0,0,0),b=Pose(.4f,4,0,2);
+    TickTo(cam,a,.8f);TickTo(cam,b,1.f);
+    picture::camera::Pair pair;
+    Check(picture::CameraSteps(cam,pair) && !picture::CameraSteps(cam2,pair),"only stepped cameras have a pair");
+    std::memcpy(cam2,cam,sizeof cam);
+    framerateview::BeginFrame(0,.25f);
+    picture::active.rounds=picture::active.poses=picture::active.camera=true;
+    picture::display.Open(2,.25f);
+    Check(picture::display.Bind(cam,&pair,cam2,false,&pair),"camera window attached");
+    Record();
+    // Even a further callback using the owner identity cannot write the real camera.
+    Project(cam);
+    float eye[3]{};
+    Check(picture::cameraBeforePose && FrameRateAlpha()==.25f && FrameRateDrawnEye(cam,eye) && eye[0]==1.f,
+          "projection takes the private image before the pose turn");
+    Check(Same(World(cam),b.m,64) && Fov(cam)==1.f && !Find(cam)->written &&
+          Near(World(cam2),Pose(.1f,1,0,.5f).m),"no live camera blend or pending restore");
+    Fence();
+    Check(!FrameRateDrawnEye(cam,eye) && Same(World(cam),b.m,64),"fence retires the private image");
+    Check(picture::particlesBound && picture::particlesRetired,"particle subset stays inside the round lifetime");
+    Check(picture::roundCamera && picture::roundPhase==.25f && picture::retiredBeforeCamera && !picture::roundHeld,
+          "rounds project after camera, before poses and retire before the camera");
+    picture::active={};
+}
+void SnapshotWindow() {
+    Reset();
+    picture::active.poses=true;
+    const auto samples=frameobjects::samples,legacy=frameobjects::poses,flushed=tickpose::flushes;
+    recordProjections=2;
+    Frame0(.25f);
+    Check(picture::draws==1 && picture::fraction==.25f && picture::owned,"one snapshot draw at the first projection");
+    Check(frameobjects::samples==samples && frameobjects::poses==legacy,"no live object sampling beside a snapshot");
+    picture::active.poses=false;
+    Fence();
+    Check(!picture::owned && picture::restored==1 && tickpose::flushes==flushed+1,
+          "restore at the fence follows the owner even after a switch");
+    picture::active.poses=true;
+    BeginTick(1);
+    Check(picture::draws==1 && frameobjects::samples==samples,"a stepped frame keeps the recorded matrices");
+    Fence();
+    picture::active.poses=false;
+    recordProjections=1;
+    Frame0(.25f);
+    Check(frameobjects::samples==samples+1 && frameobjects::poses==legacy+1,"legacy path resumes after disable");
+    Fence();
+}
+
 void RecordPoint() {
     Reset();
     stepImage=ImageFor(reinterpret_cast<std::uintptr_t>(&StandInStep),kCameraStep);
@@ -863,6 +944,8 @@ int main() {
     CameraCuts();
     PrevCur();
     Roots();
+    SnapshotWindow();
+    CameraWindow();
     RecordPoint();
     Riding();
     RootSampling();

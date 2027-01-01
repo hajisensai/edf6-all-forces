@@ -1,5 +1,8 @@
 #include "perf_bodies.h"
+#include "havok_post_sample.h"
 #include "perf_body_player.h"
+#include "aircraft_class.h"
+#include "perf_wake.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "perf_census.h"
@@ -15,6 +18,10 @@
 namespace crew {
 unsigned char* image=nullptr;
 Config config{};
+const void* flightTable=nullptr;
+#ifdef EDF6_TEST_AIRCRAFT_CLASS
+bool aircraft::OwnTable(const void* table) noexcept {return flightTable && table==flightTable;}
+#endif
 const Config& Cfg() noexcept { return config; }
 int Edf41RoboBody(const void*) noexcept { return -1; }
 std::string logText;
@@ -47,6 +54,45 @@ namespace {
 using namespace crew::perfbodies;
 unsigned checks;
 #define CHECK(expr) do { ++checks; if(!(expr)){std::fprintf(stderr,"FAIL %s:%d %s\n",__func__,__LINE__,#expr);std::exit(1);} } while(false)
+
+void CheckCommandPairs() {
+    namespace ps=crew::perfprobe::postsample;
+    using edf::Put;
+    unsigned char blocks[2][0xF00]{},range[16]{};
+    ps::PairCount bins[ps::kTallySlots]{};
+    Put(range,0,blocks[0]);Put(range,8,std::uint16_t{16});
+    Put(range,10,std::uint16_t{5});Put(range,12,13u);
+    Put(blocks[0],8,blocks[1]);Put(blocks[1],0,std::uint16_t{10});
+    const auto add=[](unsigned char* record,unsigned a,unsigned b,unsigned type=0) {
+        Put(record,0,std::uint16_t{16});record[3]=4;
+        Put(record,4,static_cast<std::uint16_t>(type));Put(record,8,a);Put(record,12,b);
+    };
+    for(unsigned i=0;i<5;++i)add(blocks[0]+0x30+16*i,i%2?8u:0u,i%2?0u:8u);
+    for(unsigned i=0;i<8;++i)add(blocks[1]+0x20+16*i,i<3?0xFF000002u:2u,14u,i==7?12u:1u);
+    blocks[1][0x20+6*16+3]=3;
+    const auto result=ps::TallyPairs(range,bins);
+    CHECK(result.walked==13 && !result.dropped);
+    CHECK(result.top[0].n==5 && !result.top[0].a && result.top[0].b==8);
+    CHECK(result.top[1].n==3 && result.top[1].a==2 && result.top[1].b==14);
+    CHECK(result.top[2].n==3 && result.top[2].a==14 && result.top[2].b==0xFF000002u);
+    CHECK(!result.top[3].n);
+    Put(blocks[1],0x30,std::uint16_t{17});
+    auto partial=ps::TallyPairs(range,bins);
+    CHECK(partial.walked==6 && partial.top[0].n==5 && partial.top[1].n==1);
+    Put(blocks[1],0x30,std::uint16_t{0xEE0});
+    CHECK(ps::TallyPairs(range,bins).walked==6);
+    Put(blocks[0],8,blocks[0]);
+    CHECK(ps::TallyPairs(range,bins).walked==5);
+    Put(range,8,std::uint16_t{3});
+    CHECK(!ps::TallyPairs(range,bins).walked && !ps::TallyPairs(nullptr,bins).walked);
+
+    std::fill_n(bins,ps::kTallySlots,ps::PairCount{});
+    unsigned used=0;
+    ps::Tally full{};
+    for(unsigned i=0;i<ps::kTallySlots+3;++i)ps::CountPair(bins,used,full,12,40+i);
+    ps::CountPair(bins,used,full,40,12);
+    CHECK(used==ps::kTallySlots && full.dropped==3 && bins[0].n==2);
+}
 
 void CheckClock() {
     using edf::Put;
@@ -136,6 +182,46 @@ void CheckClock() {
     CHECK(crew::logText.find("rest=0")!=std::string::npos);
     CHECK(crew::logText.find("CACHECLASS a=none/- b=none/- caches=1")!=std::string::npos);
     CHECK(crew::logText.find("CACHE a=none/-#00000000 b=none/-#00000000")!=std::string::npos);
+    unsigned char shapes[2][0x54]{},compound[2][0xB0]{};
+    for(unsigned i=0;i<2;++i) {
+        shapes[i][0x18]=11;shapes[i][0x19]=3;
+        Put(shapes[i],0x50,i?482:338);
+        Put(compound[i],0x50,i);Put(compound[i],0x54,1u);compound[i][0x88]=1;
+        Put(compound[i],0x78,shapes[i]);
+        Put(compound[i],0x8C,(0xC012u<<15)|(i?6u:3u));
+        for(unsigned k=0;k<3;++k)Put(compound[i],0x60+4*k,2.f);
+    }
+    Put(world,0x38,compound[0]);Put(world,0x40,2u);
+    Put(block,0x20,1u);Put(block,0x24,0u);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find(" compounds=1")!=std::string::npos);
+    CHECK(crew::logText.find("children=338/482 product=162916 depth=2.00 layers=3/6")!=std::string::npos);
+    CHECK(crew::logText.find("same_group=1 same_owner=0")!=std::string::npos);
+    Put(compound[0],0x70,3.f);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find(" compounds=0")!=std::string::npos);
+    CHECK(crew::logText.find("BURST COMPOUND")==std::string::npos);
+    Put(compound[0],0x70,0.f);
+    Put(compound[0],0x8C,3u);
+    Put(compound[1],0x8C,6u);
+    Put(shapes[0],0x50,100000);
+    Put(shapes[1],0x50,120000);
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("product=12000000000")!=std::string::npos);
+    CHECK(crew::logText.find("same_group=0")!=std::string::npos);
+    Put(block,0x20,0x01000001u);  // the slot still exists but its generation changed
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find("BURST COMPOUND")==std::string::npos);
+    Put(block,0x20,1u);
+    Put(compound[0],0x78,std::uintptr_t{1});
+    ++missionId;
+    burst();
+    CHECK(crew::logText.find(" compounds=-1")!=std::string::npos);
+    CHECK(crew::logText.find("PERF BODIES FAULT")==std::string::npos);
     Put(module,0x20B2958,std::uintptr_t{});
     AfterStep({});
 }
@@ -496,6 +582,17 @@ void CheckCaches() {
         return ok;
     };
     CHECK(walk() && out.total==10 && !out.cut && !out.strangers);
+    unsigned char shape[0x54]{};
+    shape[0x18]=11;shape[0x19]=3;Put(shape,0x50,77);
+    for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x78,shape);
+    CHECK(walk() && out.compounds[0].product==5929);
+    CHECK(out.compounds[0].a==1 && out.compounds[0].b==2);
+    CHECK(out.compounds[1].a==1 && out.compounds[1].b==8192);
+    CHECK(out.compounds[2].a==1 && out.compounds[2].b==32768);
+    CHECK(out.compounds[3].a==2 && out.compounds[3].b==8192 && !out.compounds[4].product);
+    shape[0x19]=4;
+    CHECK(walk() && !out.compounds[0].product);
+    for(unsigned i:{1u,2u,8192u,32768u})Put(bodies[i],0x78,std::uintptr_t{0});
     CHECK(out.pairs[0].a==1 && out.pairs[0].b==2 && out.pairs[0].caches==9);
     CHECK(out.pairs[0].layersA==0xC0 && out.pairs[0].layersB==(1u<<17));
     CHECK(out.pairs[1].a==1 && out.pairs[1].b==1 && out.pairs[1].caches==1);
@@ -534,7 +631,7 @@ void CheckCaches() {
 void CheckCacheClasses() {
     using edf::Put;
     static Owners owners{};
-    unsigned char keys[18]{1,2,2,1};
+    unsigned char keys[18+sizeof(void*)]{1,2,2,1};
     unsigned char world[0x634]{},manager[0x40]{},block[0xF00]{},bodies[18][0xB0]{};
     const unsigned char* blocks[]={block};
     Put(world,0x38,&bodies[0][0]);Put(world,0x40,18u);Put(world,0x510,manager);
@@ -648,9 +745,165 @@ void CheckRead() {
     owners.Clear();
     CHECK(!owners.overflow);
 }
+// Exercise the production write table chain and the same AfterStep entry
+// as the game. None of the six stubs changes the simulated physics state.
+struct Forwarded {
+    void* receiver;
+    std::uint32_t id;
+    const float *first,*second;
+    int mode;
+    unsigned count;
+};
+Forwarded called{};
+void __fastcall TestVector(void* object,std::uint32_t id,const float* value,int mode) {
+    called={object,id,value,nullptr,mode,called.count+1};
+}
+void __fastcall TestPoint(void* object,std::uint32_t id,const float* value,const float* point,int mode) {
+    called={object,id,value,point,mode,called.count+1};
+}
+bool __fastcall TestActivate(void* object,std::uint32_t id,int mode) {
+    called={object,id,nullptr,nullptr,mode,called.count+1};
+    return mode==0;
+}
+std::string WakeLine(const char* id) {
+    const auto where=crew::logText.find(std::string(" id=")+id+" round=");
+    if(where==std::string::npos)return {};
+    const auto from=crew::logText.rfind("PERF BODIES WAKE ",where);
+    return crew::logText.substr(from,crew::logText.find('\n',where)-from);
+}
+void CheckWake() {
+    using edf::Put;
+    using namespace crew;
+    auto** slots=reinterpret_cast<void**>(image+0x18BC740);
+    for(unsigned i:{21u,22u,24u,25u})slots[i]=reinterpret_cast<void*>(&TestVector);
+    slots[26]=reinterpret_cast<void*>(&TestPoint);
+    slots[41]=reinterpret_cast<void*>(&TestActivate);
+    slots[31]=reinterpret_cast<void*>(&CheckClock);
+    config.debug=true;config.perfProbe=1;config.perfCombat=false;
+    CHECK(!perfwake::Install(0x20B2960));
+    config.perfCombat=true;config.debug=false;
+    CHECK(!perfwake::Install(0x20B2960));
+    config.debug=true;config.perfProbe=0;
+    CHECK(!perfwake::Install(0x20B2960));
+    config.perfProbe=2;
+    CHECK(!perfwake::Install(0x20B2960));
+    config.perfProbe=1;
+    slots[41]=image+0x300; // an unexpected address in the engine must refuse the whole plan
+    CHECK(!perfwake::Install(0x20B2960) && slots[21]==reinterpret_cast<void*>(&TestVector));
+    slots[41]=reinterpret_cast<void*>(&TestActivate);
+    CHECK(perfwake::Install(0x20B2960) && slots[31]==reinterpret_cast<void*>(&CheckClock));
+    auto vector=[&](unsigned i){return reinterpret_cast<decltype(&TestVector)>(slots[i]);};
+    const auto point=reinterpret_cast<decltype(&TestPoint)>(slots[26]);
+    const auto activate=reinterpret_cast<decltype(&TestActivate)>(slots[41]);
+
+    constexpr unsigned bodies=8000;
+    static unsigned char data[bodies][0xB0]{},moves[bodies][0x80]{},rests[bodies][0x20]{};
+    unsigned char world[0x730]{},scene[0x70]{},manager[0x398]{};
+    unsigned char map[32]{},props[0x28]{},object[2][kDead+1]{};
+    static const unsigned char* owners[bodies]{};
+    static unsigned bits[(bodies+31)/32]{};
+    Put(image,0x20B2958,scene);Put(scene,0x68,world);Put(world,0x20,image+0x18BC9C0);
+    // A loading-screen world has no arrays or owner map yet.
+    ++missionId;logText.clear();
+    AfterStep({});
+    CHECK(logText.find("WAKE FAULT")==std::string::npos);
+    Put(world,0x38,data[0]);Put(world,0x40,bodies);
+    Put(world,0x178,moves[0]);Put(world,0x180,bodies);
+    Put(world,0x728,manager);Put(manager,0x388,rests[0]);Put(manager,0x390,bodies);
+    Put(world,0xD8,map);Put(world,0xE4,1u);Put(map,8,props);
+    Put(props,8,bits);Put(props,0x18,bodies);Put(props,0x20,owners);
+    for(auto& obj:object)Put(obj,0,slots);
+    object[0][kDead]=1;
+#ifdef EDF6_TEST_AIRCRAFT_CLASS
+    Name observed{};
+    NameOwner(object[0],observed.cls,observed.sgo);
+    CHECK(std::string(observed.cls)=="Test");
+    const std::string file=observed.sgo;
+    flightTable=slots;
+    NameOwner(object[0],observed.cls,observed.sgo);
+    CHECK(std::string(observed.cls)=="EDF6VC_FixedWing" && file==observed.sgo);
+#endif
+    for(unsigned i=0;i<bodies;++i) {
+        Put(data[i],0x50,0xB3000000u+i);data[i][0x88]=1;
+        Put(data[i],0x54,8u);Put(data[i],0x80,i);
+        Put(moves[i],0x4C,17); // packed solver index, not shared island 17
+        Put(rests[i],0x10,-1);
+        owners[i]=object[i&1];bits[i/32]|=1u<<(i%32);
+    }
+    const auto snapshot=std::vector<unsigned char>(&data[0][0],&data[0][0]+sizeof data);
+    LARGE_INTEGER begin,end,hz;
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&begin);
+    perfwake::Choose(world);
+    QueryPerformanceCounter(&end);
+    const auto ms=1000.*double(end.QuadPart-begin.QuadPart)/double(hz.QuadPart);
+    std::printf("perf_wake selection 8000 bodies: %.3f ms\n",ms);
+    CHECK(logText.find("PERF BODIES WATCH round=1 count=8")!=std::string::npos);
+    CHECK(!std::memcmp(data,snapshot.data(),sizeof data));
+    // Mission reset revokes an incomplete round and starts a new one.
+    ++missionId;
+    logText.clear();
+    Put(world,0x40,9u);
+    bits[0]&=~(1u<<6);  // body 6 has no owner
+    Put(data[3],0x80,1u); // share motion 1
+    Put(data[5],0x54,12u); // keyframed body
+    Put(data[7],0x54,9u); // fixed body
+    Put(moves[8],0x70,0.1f); // not still
+    Put(rests[0],0x10,0);Put(rests[1],0x10,0);
+    auto* writer=world+0x18;
+    AfterStep({});
+    CHECK(logText.find("PERF BODIES WATCH round=1 count=6")!=std::string::npos);
+    const float value[4]={1,2,3,0},at[4]={3,4,5,0};
+    constexpr unsigned id=0xB3000002;
+    for(unsigned i:{21u,22u,24u,25u}) {
+        vector(i)(writer,id,value,7);
+        CHECK(called.receiver==writer && called.id==id && called.first==value && called.mode==7);
+    }
+    point(writer,id,value,at,23);
+    CHECK(called.receiver==writer && called.id==id && called.first==value && called.second==at && called.mode==23);
+    CHECK(!activate(writer,id,1) && called.mode==1);
+    CHECK(activate(writer,id,0) && called.id==id);
+    for(int i=0;i<6;++i)vector(21)(writer,id,value,-1);
+    vector(21)(world,id,value,5);
+    vector(21)(writer,0xB4000002,value,9);
+    CHECK(called.count==15);
+    for(unsigned i=0;i<120;++i) {
+        if(i==61)Put(data[4],0x50,0xB4000004u);
+        if(i==31)Put(data[6],0x54,0u);
+        rests[0][0xB]=static_cast<unsigned char>(i%5);
+        rests[6][0xB]=0xFF;
+        Put(world,0x630,100u+i);
+        AfterStep({});
+    }
+#ifdef EDF6_TEST_AIRCRAFT_CLASS
+    CHECK(WakeLine("B3000000").find("class=EDF6VC_FixedWing")!=std::string::npos);
+#endif
+    CHECK(WakeLine("B3000000").find("mates=120")!=std::string::npos);
+    CHECK(WakeLine("B3000000").find("fate=island gone=0")!=std::string::npos);
+    CHECK(WakeLine("B3000001").find("fate=alive")!=std::string::npos);
+    CHECK(WakeLine("B3000002").find("writes=7,1,1,1,1,1")!=std::string::npos);
+    CHECK(WakeLine("B3000002").find("mates=0")!=std::string::npos);
+    CHECK(WakeLine("B3000002").find("fate=written")!=std::string::npos);
+    CHECK(WakeLine("B3000004").find("steps=61")!=std::string::npos && WakeLine("B3000004").find("gone=1")!=std::string::npos);
+    CHECK(WakeLine("B3000006").find("class=none sgo=-")!=std::string::npos);
+    CHECK(WakeLine("B3000006").find("asleep=89 never=120")!=std::string::npos);
+    CHECK(WakeLine("B3000006").find("fate=sleepable")!=std::string::npos);
+    CHECK(WakeLine("B3000005").empty() && WakeLine("B3000007").empty() && WakeLine("B3000008").empty());
+    ++missionId;
+    logText.clear();AfterStep({});
+    Put(manager,0x390,1u);
+    AfterStep({});AfterStep({});Report();
+    CHECK(logText.find("PERF BODIES WAKE FAULT")!=std::string::npos);
+    CHECK(logText.find("PERF BODIES FAULT")==std::string::npos);
+    CHECK(logText.find("PERF BODIES total=")!=std::string::npos);
+    CHECK(activate(writer,id,0));
+    Put(image,0x20B2958,std::uintptr_t{0});
+    AfterStep({});
+}
 }  // namespace
 
 int main() {
+    CheckCommandPairs();
     CheckClock();
     CheckTally();
     CheckSweep();
@@ -662,5 +915,6 @@ int main() {
     CheckCaches();
     CheckCacheClasses();
     CheckRead();
+    CheckWake();
     std::printf("perf_bodies: %u checks passed\n",checks);
 }

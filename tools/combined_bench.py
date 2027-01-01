@@ -27,6 +27,7 @@ import gamedir
 import live_place
 import perfrun
 import perf_report
+import picture_receipts
 import render_stacks
 import rootcpk
 import steel_tide
@@ -114,7 +115,7 @@ def record_load(out, run):
 
 
 def _cpu_spans(windows):
-    """A paused sample's cpu covers the longest raw file, including the busy tail."""
+    """The clean spans between pauses, or the CPU sample itself if there were no pauses."""
     if 'spans' in windows:
         return windows['spans']
     return [windows['cpu']] if 'cpu' in windows else []
@@ -135,10 +136,9 @@ def _period(spans, previous, end):
     return None
 
 
-def _hud_inside(run, spans, previous, end):
-    if 'spans' in run['windows']:
-        return _period(spans, previous, end) is not None
-    return 0 <= end <= spans[0][1]
+def _hud_inside(spans, previous, end):
+    """A HUD row covers the time since the preceding HUD row, including before sampling started."""
+    return _period(spans, previous, end) is not None
 
 
 def summarize(out):
@@ -237,7 +237,7 @@ def summarize170(out):
                 if sample := hud.match(raw):
                     h, minute, seconds, *values = map(float, sample.groups())
                     elapsed = (h*3600+minute*60+seconds-base+43200)%86400-43200
-                    if _hud_inside(run, spans, previous_hud, elapsed):
+                    if _hud_inside(spans, previous_hud, elapsed):
                         scopes.append((elapsed+start-run['deployed'], values))
                     previous_hud = elapsed
                 continue
@@ -416,7 +416,8 @@ def summarize160(out):
     previous_hud = None
     local = time.localtime(start)
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
-    rows, scopes, surfaces, msaa, issues = [], [], [], [], []
+    rows, scopes, surfaces, msaa = [], [], [], []
+    issues = _picture_problems(run, out/'vehiclecrew.log')
     resolved = set()
     primer_actors, primer_samples = set(), {}
     surface_trial = bool(run.get('measure_surface'))
@@ -467,7 +468,7 @@ def summarize160(out):
                 else:
                     issues.append('invalid MSAA measurement: ' + body[:150])
             elif sample := _PHASES.fullmatch(body):
-                if _hud_inside(run, spans, previous_hud, elapsed):
+                if _hud_inside(spans, previous_hud, elapsed):
                     scopes.append((rel, list(map(float, sample.groups()))))
                 previous_hud = elapsed
             elif row is not None and body.startswith('PERF '):
@@ -947,15 +948,36 @@ def _paired_table(steps):
     return lines
 
 
-def steps_table(out, marks):
+def _picture_problems(marks, log, effective=None):
+    """Use the original launch as the baseline of each independent hot reload."""
+    steps = marks.get('steps') or []
+    requests = picture_receipts.profiles(marks.get('ini', ()), [s['ini'] for s in steps] or [()], effective)
+    if not requests:
+        return []
+    timeline = picture_receipts.Timeline(log.splitlines()) if isinstance(log, str) else picture_receipts.Timeline.read(log)
+    anchor = None
+    if 'start_tod' in marks and 'cpu' in marks.get('windows', {}):
+        anchor = (marks['windows']['cpu'][0], marks['start_tod'])
+    problems = []
+    for i, (row, wanted) in enumerate(zip(steps or [marks], requests), 1):
+        if effective is None:
+            # An offline report can be read on a machine with another ini.
+            wanted = row.get('picture', {}).get('request', wanted)
+        if why := timeline.attach(wanted, row, field='invalid' if steps else 'error', anchor=anchor):
+            problems.append(f'step {i}: {why}' if steps else why)
+    return problems
+
+
+def steps_table(out, marks, effective=None):
     """Use whole reporting periods inside each clean CPU window."""
     log = (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')
     rows = list(_step_rows(log))
     steps = marks.get('steps', [])
     views = view_rows(log)
+    _picture_problems(marks, log, effective)
     for step in steps:
         if why := view_problem(step, *views, bool(marks.get('bench_view')), marks.get('steps_end')):
-            step['invalid'] = why
+            step.setdefault('invalid', why)
     invalid = [f'- 第 {i} 段无效：{step["invalid"]}' for i, step in enumerate(steps, 1) if step.get('invalid')]
     reported = list(steps)
     lines = [_table_row('step', 'ini', *_STEP_COLUMNS.values()), '|---|---|' + '---:|'*len(_STEP_COLUMNS)]
@@ -1009,9 +1031,11 @@ def steps_table(out, marks):
     else:
         head = ['# 未完成', '']
         if invalid:
-            head += ['画面不是预定的战场，不给判定：', '', *invalid, '']
+            head += ['测量段的视角或画面模式无效，不给判定。', '', *invalid, '']
         lines[:0] = head
-        marks.setdefault('error', 'invalid step view' if invalid else 'incomplete step capture')
+        picture_failed = any((s.get('picture') or {}).get('problem') for s in steps)
+        reason = 'invalid picture mode' if picture_failed else 'invalid step view' if invalid else 'incomplete step capture'
+        marks.setdefault('error', reason)
     for i, step in enumerate(steps, 1):
         path = out / f'step-{i:02d}' / 'stacks.txt'
         if path.is_file() and (marks.get('worker_done') or step.get('complete')):
@@ -1074,6 +1098,11 @@ def _parse_args(argv):
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.step:
+        # A step never re-enters the mission, even when several settings change.
+        keys = perfrun.switch_names([setting for _, changes in args.step for setting in changes])
+        blocked = keys.intersection(k.lower() for k in perfrun.FIXED | perfrun.REENTRY)
+        if blocked:
+            parser.error('--step needs hot-reloadable settings, cannot change ' + ', '.join(sorted(blocked)))
         args.seconds = sum(seconds + args.step_stacks for seconds, _ in args.step)
         if args.stacks or args.pve:
             parser.error('--step takes neither --stacks nor --pve')
@@ -1326,7 +1355,9 @@ def main():
             if args.step:
                 if busy.over:
                     marks['ended'] = busy.over
-                steps_table(out, marks)
+                steps_table(out, marks, effective)
+            else:
+                _picture_problems(marks, out/'vehiclecrew.log', effective)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
                 temp = out/'temporary'/path
@@ -1335,7 +1366,8 @@ def main():
         print(marks)
         if marks['busy']['pauses'] or busy.over:
             print(perfrun.paused_text(marks['busy']), 'Budgets include whole periods inside clean spans only.')
-        if not any(step.get('invalid') for step in marks.get('steps', [])):
+        if not (marks.get('picture') or {}).get('problem') and not any(
+                step.get('invalid') for step in marks.get('steps', [])):
             print('90 Hz:', summarize(out))
             print('170 Hz:', summarize170(out))
         status = 0 if args.burrow else report160(out)

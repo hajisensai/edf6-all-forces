@@ -65,6 +65,7 @@ SOURCE_PATH = [os.path.normpath(os.path.join(HERE, p)) for p in ('.', '../pylib'
 for _p in reversed(SOURCE_PATH):
     sys.path.insert(0, _p)
 
+import allforces_launch  # noqa: E402
 import edf41src  # noqa: E402
 import gamedir  # noqa: E402
 import modfiles  # noqa: E402
@@ -2377,7 +2378,6 @@ def main(argv: list[str]) -> int:
         if not game:
             return 1
         if os.environ.get('EDF6_ISOLATED_PROFILE') == '1':
-            import allforces_launch
             if not allforces_launch.is_mounted(game) and not modfiles.game_running():
                 if not allforces_launch.is_installed(game):
                     print(tr('尚未安装全军出击（Mods-AllForces 未找到）。', 'All Forces is not installed yet (Mods-AllForces not found).'))
@@ -2429,7 +2429,6 @@ def write_game(mode: str, game: str) -> int:
             print(said)
     isolated = os.environ.get('EDF6_ISOLATED_PROFILE') == '1'
     if isolated:
-        import allforces_launch
         ctx = allforces_launch.mounted(game)
     else:
         ctx = contextlib.nullcontext()
@@ -2673,6 +2672,9 @@ def run() -> int:
             print(tr('\n未完成：{e_code}',
                      '\nNot finished: {e_code}').format(e_code=e.code))
         code = 0 if e.code in (None, 0) else 1
+    except allforces_launch.ProfileBusy as e:
+        print(e)
+        code = 1
     except OSError as e:
         if e.errno == errno.ENOSPC or getattr(e, 'winerror', None) == 112:
             print(tr('\n未完成：目标磁盘空间不足，无法继续写入文件。请清理游戏所在磁盘的可用空间后重新运行安装器'

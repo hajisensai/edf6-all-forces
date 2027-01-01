@@ -149,6 +149,7 @@ import live_place  # noqa: E402
 from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
 import busy_gate  # noqa: E402
 import perf_standard  # noqa: E402
+import picture_receipts  # noqa: E402
 import step_ab_report  # noqa: E402
 
 # bench: soldiers by default (the same S at every E, so the slope is the enemies'); seconds after E is reached before
@@ -657,10 +658,12 @@ def wait_population(game: str, log: str, timeout: float, gate=None, want: int = 
 
 
 # Changing these requires a new physics world or a new mission load. Re-enter for A and B alike.
-REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread'}
+# CoarseFor selects a shape at construction. A hot change cannot replace bodies in flight.
+REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread', 'AirframeCoarseShape'}
 # FIXED is read once in a launch, the device's or a hook's making: a new value in the ini is loaded and changes nothing (or, installed off,
-# cannot come on).
+# cannot come on). Do not exclude a live option just because its hook has to be installed at startup.
 FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'D3DCalls', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix', 'TexturePool',
+         'StepAb', 'SceneWorkers', 'PerfPreferCores', 'PictureSplit', 'SnapshotProbe',
          'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent', 'VehicleWelding', 'BigWorld', 'TerrainShare',
          'Edf41Sound', 'Edf41Ai', 'Edf41Mother', 'Edf41Mother401', 'Edf41Robo'}
 
@@ -712,9 +715,14 @@ def wait_reload(log: str, mark: tuple[int, int], timeout: float, gate=None) -> s
     return f'the plugin did not reload the ini within {timeout:.0f} s (no CONFIG reloaded row): the leg would be the last one'
 
 
-def check_wave_window(plan, opts: dict, marks: dict, log: str) -> None:
-    """A successful spawn before warm-up is insufficient when the battle is empty during the measurement."""
+def check_wave_window(plan, opts: dict, marks: dict, log: str, *, modes=None, timeline=None) -> None:
+    """A successful spawn or installation before warm-up is insufficient if the sample changed underneath."""
     window = marks.get('windows', {}).get('cpu')
+    if window:
+        if modes is None and picture_receipts.requested(opts.get('ini', ())):
+            modes, = picture_receipts.profiles(opts['ini'], [()])
+        if modes:
+            (timeline or picture_receipts.Timeline.read(log)).attach(modes, marks)
     if spans := marks.get('windows', {}).get('spans'):   # paused in between: the battle went on all through it
         window = [spans[0][0], spans[-1][1]]
     if window and plan and not marks.get('error') and os.path.isfile(log):
@@ -761,6 +769,9 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     plan = plan_for(scenario)
     warm = warm_for(scenario, opts['warm'])
     settings, mode = launch_settings(opts)
+    modes = {}
+    if not opts.get('cycle') and picture_receipts.requested(settings):
+        modes, = picture_receipts.profiles(settings, [()], drive.ini_with(game, settings))
     marks: dict = {'d3dCalls': mode}
     log = plugin_log(game)
     # the plugin appends to its log across launches: only what this launch writes is this run's
@@ -844,7 +855,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     marks = dict(marks)   # a snapshot: the sampling thread may still run when the game ended first
     busy_ended(busy, [marks])
     if not cycle:
-        check_wave_window(plan, opts, marks, os.path.join(out, 'vehiclecrew.log'))
+        check_wave_window(plan, opts, marks, os.path.join(out, 'vehiclecrew.log'), modes=modes)
     run = dict(scenario=scenario, variant=variant, dll=kept or dll, built=dll, **loaded,
                warm=warm, edf_dll=os.path.join(game, 'EDF.dll'), drive_rc=rc, skipped=skipped, cycle=cycle, busy=busy.summary(),
                **marks)
@@ -1223,8 +1234,13 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
         for d, piece in zip(dirs, split_log(data, start, reached)):
             with open(os.path.join(d, name), 'wb') as f:
                 f.write(piece)
+    # A mode change is logged once. A second B in ABBA may have no
+    # PICTURE line in its slice, although the process is still in B.
+    requests = picture_receipts.profiles(launch_ini, [leg['ini'] for leg in legs], state['ini'])
+    timeline = picture_receipts.Timeline.read(os.path.join(out, 'vehiclecrew.log')) if requests else None
     for i, (leg, d, marks) in enumerate(zip(legs, dirs, legmarks)):
-        check_wave_window(plans[i], opts, marks, os.path.join(d, 'vehiclecrew.log'))
+        check_wave_window(plans[i], opts, marks, os.path.join(d, 'vehiclecrew.log'),
+                          modes=requests[i] if requests else {}, timeline=timeline)
         run = dict(scenario=leg['scenario'], variant=leg.get('variant', ''), group=leg.get('group'), stay=leg['stay'], ini=leg['ini'], leg=i + 1, legs=len(legs), dll=kept or dll, built=dll,
                    **loaded, warm=warms[i], difficulty=difficulties[i], keys=leg['keys'],
                    edf_dll=os.path.join(game, 'EDF.dll'), drive_rc=rc, skipped=skipped[i], cycle=None,
@@ -1409,7 +1425,9 @@ def options(argv: list[str]) -> tuple[str, dict]:
             opts['difficulty'] = leg['difficulty']
         opts['ini'] += leg['ini']
     opts['legs'] = legs
-    if opts['dll'] == 'installed':
+    # Recovery only uses the originals saved alongside the lease. The
+    # build that placed the files can already have been moved or removed.
+    if opts['restore'] or opts['dll'] == 'installed':
         opts['dll'] = None
     elif opts['dll']:
         opts['dll'] = os.path.abspath(opts['dll'])
@@ -1490,13 +1508,64 @@ def store_keys(game: str, opts: dict, std: dict) -> list[tuple[str, dict]]:
     return out
 
 
+def _cached_picture_problem(opts: dict, name: str, hit: dict) -> str | None:
+    """Older entries predate activation checks. Verify their own evidence
+    without editing the store or starting a replacement measurement."""
+    key = hit['key']
+    scene = key['scene']['scenario']
+    asked = [*opts.get('ini', ()), *(opts.get('flip') or ())]
+    legs = opts.get('legs', ())
+    for folder, leg in zip(leg_names(legs), legs):
+        group = perf_standard.group_name(leg['scenario'], leg['group']) if opts.get('flip') else folder
+        if group == name:
+            asked.extend(leg['ini'])
+    if not picture_receipts.requested(asked):
+        return None
+
+    # The cache key already records the complete effective A settings.
+    # The unpublished picture keys do not exist in the shipped ini.
+    base = [f'{k}={v}' for k, v in key['ini'].items()]
+    flip = [f'{k}={v}' for k, v in key['flip']]
+    profiles = picture_receipts.profiles(base, [[], flip] if flip else [[]])
+    if not profiles:
+        return 'no effective picture settings'
+    out = hit['out']
+    groups = {}
+    try:
+        for group, run, _ in perf_standard._runs(out):
+            if run.get('scenario') == scene:
+                groups.setdefault(group, []).append(run)
+    except (OSError, ValueError, AttributeError):
+        return 'missing or invalid original run.json'
+    rows = groups.get(name) or (next(iter(groups.values())) if len(groups) == 1 else [])
+    if not rows or len(rows) != hit['result'].get('legs'):
+        return 'missing original picture sample(s)'
+    if flip and {r.get('variant') for r in rows} != {'A', 'B'}:
+        return 'missing original picture comparison side'
+    log = picture_receipts.Timeline.read(os.path.join(out, 'vehiclecrew.log'))
+    for run in rows:
+        if (run.get('sha256') or '') != key['dll'] or run.get('turret_sha256') != key['turret']:
+            return 'unmatched original picture build'
+        if not (run.get('windows') or {}).get('cpu'):
+            return 'missing original CPU window'
+        variant = run.get('variant') or ''
+        if variant not in (('A', 'B') if flip else ('',)):
+            return 'unmatched original A/B variant'
+        expected = profiles[1 if variant == 'B' else 0]
+        if why := log.check(expected, run):
+            return why
+    return None
+
+
 def kept_already(opts: dict, keys: list[tuple[str, dict]]) -> bool:
     """Prints the kept result of each thing this launch would measure; True when all of them are there (nothing to run). An A/B's
     scenarios that are kept leave its legs, the others run."""
     hits = {name: hit for name, key in keys if (hit := perf_standard.find(key))}
     if not hits or (len(hits) < len(keys) and not opts['flip']):
         return False
-    for hit in hits.values():
+    for name, hit in hits.items():
+        if why := _cached_picture_problem(opts, name, hit):
+            raise SystemExit(f'cannot verify kept measurement {hit["id"]}: {why}. No game started.')
         print(perf_standard.entry_text(hit, opts['stops']))
         if hit['stops'] != [s.text for s in opts['stops']]:
             print('the stop line that run was started with: ' + ('; '.join(hit['stops']) or 'none'))
@@ -1550,14 +1619,7 @@ def rotation(out: str, run: dict, stops: dict[str, float]) -> int:
     if not os.path.isfile(log):
         return 1
     with open(log, encoding='utf-8', errors='replace') as rows:
-        text, code = step_ab_report.report(rows, stops, step_ab_report.pauses_of(run))
-    if run.get('error'):
-        text += f'the run failed: {run["error"]}\n'
-        code = code or 1
-    held = run.get('population')
-    if held and not held['held']:
-        text = f'本局判定作废，敌人数没保持住: mean {held["mean"]:.0f} of {held["want"]}\n\n' + text
-        code = 1
+        text, code = step_ab_report.report_run(rows, stops, run)
     if (run.get('busy') or {}).get('pauses'):
         text += '\n' + paused_text(run['busy'])
     with open(os.path.join(out, 'rotation.md'), 'w', encoding='utf-8') as f:

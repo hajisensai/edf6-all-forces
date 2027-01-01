@@ -3,7 +3,9 @@
 // ship, a drop boat, an anchor, a generator, a time ship, a moving fortress part, a monster), a predicted hit built as the
 // plugin builds it, and the real override deciding. Then the plan (Assess) with its ray and lock points stood in.
 #include "../src/wastedfire.cpp"
+#include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <vector>
 #include "../src/config.h"
@@ -12,7 +14,17 @@ namespace crew {
 unsigned char* image=nullptr;
 Config config{};
 const Config& Cfg() noexcept { return config; }
-void Log(const char*,...) noexcept {}
+unsigned heldLines=0;
+char heldText[256]{};
+void Log(const char* format,...) noexcept {
+    constexpr char prefix[]="WASTEDFIRE %p: %d hits";
+    if(std::strncmp(format,prefix,sizeof(prefix)-1))return;
+    ++heldLines;
+    std::va_list args;
+    va_start(args,format);
+    std::vsnprintf(heldText,sizeof(heldText),format,args);
+    va_end(args);
+}
 ULONGLONG nowMs=1000;
 ULONGLONG GameMs() noexcept { return nowMs; }
 // Each ask a frame of its own (the cases change a target between asks), unless a case holds the frame: frameHeld
@@ -329,6 +341,43 @@ void Plans() {
     frameHeld=false;
     locks.clear();
 }
+// The real hit observer sees opaque identities. Even on a full log budget,
+// every hold is recorded and a damaging hit can clear it immediately.
+void HeldLog() {
+    ResetWastedFire();
+    nowMs=9000;
+    heldLines=0;
+    static int shooters[4],targets[200];
+    int quiet=0;
+    for(auto& s:shooters)planlog::Pass(planLog,&s,1,nowMs,&quiet);
+    const auto hold=[](const int* s,const int* t) {
+        for(int hit=0;hit<wastedfire::kWastedHits;++hit)WastedFireHit(s,t,false,1,2,0x80000001u);
+    };
+    for(auto& t:targets)hold(shooters,&t);
+    Check(heldLines==planlog::kPerSecond,"independent hold budget limited the burst");
+    Check(std::strstr(heldText,"teams 1 on 2, flags 80000001, 0 more held since")!=nullptr,
+          "line carries shooter and target teams and the complete target flags");
+    for(auto& t:targets)Check(Feedback(shooters,&t),"logging never suppresses a hold");
+    WastedFireHit(shooters,targets+199,true);
+    Check(!Feedback(shooters,targets+199),"actual damage clears an unlogged hold");
+    ++nowMs;
+    hold(shooters+1,targets);
+    nowMs+=1000;
+    hold(shooters+2,targets);
+    Check(heldLines==planlog::kPerSecond && Feedback(shooters+1,targets) && Feedback(shooters+2,targets),
+          "target log throttle is shared by different shooters, their holds remain separate");
+    nowMs+=2000;
+    hold(shooters+3,targets);
+    Check(heldLines==planlog::kPerSecond+1 && std::strstr(heldText,"2 more held since")!=nullptr,
+          "suppressed holds counted despite a crowd of other targets");
+    ResetWastedFire();
+    Check(!Feedback(shooters,targets),"mission change clears old holds");
+    hold(shooters,targets);
+    Check(heldLines==planlog::kPerSecond+2 && std::strstr(heldText,"0 more held since")!=nullptr,
+          "the new mission can log the same target immediately");
+    ResetWastedFire();
+    nowMs=1000;
+}
 // Feedback reads the game clock once a frame: a hold ends at the first frame past it, not within the frame it was
 // last read; WastedFireHit starts the hold at the exact time.
 void FeedbackClock() {
@@ -375,7 +424,8 @@ void BattleTables() {
 }  // namespace
 
 int main(int argc,char** argv) {
-    FeedbackClock();   // no EDF.dll needed
+    HeldLog();         // no EDF.dll needed
+    FeedbackClock();
     BattleTables();
     LockPointReuse();
     BattleLockPoints();

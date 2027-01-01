@@ -241,6 +241,7 @@ bool rayMeetsObjects=false;
 
 wastedfire::Book book{};
 planlog::Gate planLog{};   // the WASTEDFIRE plan lines (a shooter and target kind every 3 s, 4 a second in all)
+planlog::HeldGate heldLog{};   // per target, independent of prediction logs, protected by lock
 SRWLOCK lock=SRWLOCK_INIT;
 // book.latestHold as stored under the lock, for Feedback to read without it: past it no pair is held and the answer is
 // no, without the lock and the 256-pair scan (the AI asks a shooter and lock point at a time; nearly always no hold runs).
@@ -519,16 +520,19 @@ bool WastedOnEveryShooter(const void* target) noexcept {
     return false;
 }
 
-void WastedFireHit(const void* shooter,const void* target,bool hurt) noexcept {
+void WastedFireHit(const void* shooter,const void* target,bool hurt,
+                   std::int32_t shooterTeam,std::int32_t targetTeam,std::uint32_t flags) noexcept {
     const ULONGLONG ms=GameMs();
     AcquireSRWLockExclusive(&lock);
     const bool held=wastedfire::Hit(book,shooter,target,hurt,ms);
+    unsigned quiet=0;
+    const bool report=held && heldLog.Pass(target,ms,quiet);
     latestHoldMirror.store(book.latestHold,std::memory_order_relaxed);
     peekVersion.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&lock);
-    // One line a hold (a few a minute at most per pair): the evidence in a player's log that the AI held its fire.
-    if(held)Log("WASTEDFIRE %p: %d hits on %p hurt nothing: its fire at it held %.0f s",shooter,wastedfire::kWastedHits,target,
-                static_cast<double>(wastedfire::kWastedHoldMs)*0.001);
+    if(report)Log("WASTEDFIRE %p: %d hits on %p hurt nothing: its fire at it held %.0f s, "
+                  "teams %d on %d, flags %08X, %u more held since",shooter,wastedfire::kWastedHits,target,
+                  static_cast<double>(wastedfire::kWastedHoldMs)*0.001,shooterTeam,targetTeam,flags,quiet);
 }
 
 bool WastedFire(const void* shooter,const void* target) noexcept {
@@ -550,6 +554,7 @@ bool HoldFire(const void* shooter,const void* target,const float* from,float spe
 void ResetWastedFire() noexcept {
     AcquireSRWLockExclusive(&lock);
     book=wastedfire::Book{};
+    heldLog=planlog::HeldGate{};
     latestHoldMirror.store(0,std::memory_order_relaxed);
     peekVersion.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&lock);

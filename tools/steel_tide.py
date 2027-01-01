@@ -845,7 +845,7 @@ def private_map(game, source: Path, wide=False):
         within = (abs(soup[:, :, 0]) <= 1751) & (abs(soup[:, :, 2]) <= 1751)
     verts = soup[within.all(axis=1)].reshape(-1, 3).copy()
     tris = np.arange(len(verts), dtype=np.int32).reshape(-1, 3)
-    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+    for suffix, large in import_navmesh.AGENT_MESHES:
         # Keep the single tile below Recast's 24-bit compact span index.
         cfg = import_navmesh.BakeConfig(large=large, cell_size=1.9 if large else 1.7,
                                        tile_size_m=6500, edge_max_len=45, max_threads=1)

@@ -9,6 +9,7 @@
 // game's step, the death) are here too (body506.h).
 #include "body506.h"
 #include "aircraft_class.h"
+#include "airframe_shape.h"
 #include "fixed_wing.h"
 #include "layout.h"
 #include "objref.h"
@@ -186,10 +187,11 @@ bool __fastcall MakeAirframe(void** out,const float* extents,unsigned char* v) {
     if(void* shape=AirframeShape(v)) {
         // Match MakeBox's ownership contract: out owns one reference. The stock
         // body creator separately retains it in both cinfo shape references.
-        reinterpret_cast<RefFn>(image+kAddRef)(shape);
-        void* old=*out;*out=shape;
+        void* const coarse=airframe::CoarseFor(shape);
+        if(!coarse)reinterpret_cast<RefFn>(image+kAddRef)(shape);
+        void* old=*out;*out=coarse?coarse:shape;
         if(old)reinterpret_cast<RefFn>(image+kRelease)(old);
-        Log("BODY506 airframe compound: vehicle=%p mark=%.0f shape=%p",v,At<float>(v,kSpeedGain),shape);
+        Log("BODY506 airframe compound: vehicle=%p mark=%.0f shape=%p coarse=%p",v,At<float>(v,kSpeedGain),shape,coarse);
         return true;
     }
     // One diagnostic per legacy/unsupported aircraft (not stock helicopters).
@@ -200,6 +202,7 @@ bool __fastcall MakeAirframe(void** out,const float* extents,unsigned char* v) {
 }
 
 bool InstallAirframeShape() noexcept {
+    if(!airframe::Install())Log("BODY506 coarse unavailable: using full airframes");
     if(!bodyPartOk || !Matches(kShapeCall,kShapeCallCode,sizeof(kShapeCallCode)) ||
        !Matches(kGetShape,kGetShapeCode,sizeof(kGetShapeCode)))return false;
     // Called with rcx=shape handle, rdx=box extents. Tail-jump preserves the

@@ -55,6 +55,9 @@ int orderAt=0;
 std::uint64_t recordArgs[2]{};
 void* recordSys=nullptr;
 int recordCalls=0;
+void SnapshotTurn() noexcept { if(orderAt<7)order[orderAt++]='S'; }
+void SnapshotProject(void*,const int*,bool first) noexcept { if(orderAt<7)order[orderAt++]=first ? 'V' : 'v'; }
+void SnapshotAfter() noexcept { if(orderAt<7)order[orderAt++]='s'; }
 void FrameRateTurn() noexcept { if(orderAt<7)order[orderAt++]='R'; }
 void FirstPersonTurn() noexcept { if(orderAt<7)order[orderAt++]='F'; }
 void ShakeAfter() noexcept { if(orderAt<7)order[orderAt++]='s'; }
@@ -73,6 +76,7 @@ void Reset() {
     recordState=0;
     for(auto& b:recordBefores)b=nullptr;
     for(auto& p:recordProjects)p=nullptr;
+    for(auto& a:recordAfters)a=nullptr;
     recordOpen=false;recordProjections=0;
     matches=redirects=shares=0;sigOk=redirectOk=shareOk=true;redirectedTo=nullptr;projectHook=nullptr;
     image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&StandInRecord)-kRecordDraw);
@@ -131,6 +135,20 @@ void Both() {
     renderrecord::SetAfter(renderrecord::Slot::kGunShake,nullptr);
 }
 
+void SnapshotOrder() {
+    Reset();
+    Check(renderrecord::Install(),"install the shared owner");
+    using renderrecord::Slot;
+    renderrecord::Set(Slot::kFrameRate,&FrameRateTurn);
+    renderrecord::SetProject(Slot::kFrameRate,&FrameRateProject);
+    renderrecord::SetAfter(Slot::kFrameRate,&FrameRateAfter);
+    renderrecord::Set(Slot::kSnapshot,&SnapshotTurn);
+    renderrecord::SetProject(Slot::kSnapshot,&SnapshotProject);
+    renderrecord::SetAfter(Slot::kSnapshot,&SnapshotAfter);
+    recordProjections=1;
+    Frame();
+    Check(!std::strcmp(order,"SRGVPrs"),"the snapshot sees the original poses first and ends after restoration");
+}
 // Each alone (the frame rate off, or the first person off).
 void Alone() {
     Reset();
@@ -157,7 +175,8 @@ void Refused() {
     Check(!renderrecord::Install() && matches==1,"install: refused once, not retried by the next feature");
     renderrecord::Set(renderrecord::Slot::kFrameRate,&FrameRateTurn);
     renderrecord::SetProject(renderrecord::Slot::kFrameRate,&FrameRateProject);
-    Check(!recordBefores[0] && !recordProjects[0],"refused: nothing registers");
+    const auto rate=static_cast<int>(renderrecord::Slot::kFrameRate);
+    Check(!recordBefores[rate] && !recordProjects[rate],"refused: nothing registers");
     Reset();
     redirectOk=false;
     Check(!renderrecord::Install() && redirects==1,"install: a redirect refused");
@@ -168,14 +187,93 @@ void Refused() {
     Reset();
     renderrecord::Install();
     renderrecord::Set(renderrecord::Slot::kCount,&FrameRateTurn);
-    Check(!recordBefores[0] && !recordBefores[1],"a slot out of range is ignored");
+    for(const auto before:recordBefores)Check(!before,"a slot out of range is ignored");
+}
+int originalSystem=1,privateSystem=2,originalCamera=3,privateCamera=4;
+bool splitOn=false,available=true;
+int bound=0,finished=0,copied=0,projections=0;
+bool Enabled() noexcept {return splitOn;}
+void* Front(void* p,std::uint64_t x,std::uint64_t y) {
+    Check(p==&originalSystem && x==0x12345678ABCDEF01ull && y==17,"front receives original arguments");
+    Check(renderrecord::FrontHalf() && !renderrecord::DrawingCopy() && !recordOpen,"front is not a projection");
+    order[orderAt++]='a';
+    return nullptr;
+}
+void* Window(void* p) noexcept {
+    Check(!renderrecord::FrontHalf() && p==&originalSystem,"exit collection before binding");
+    order[orderAt++]='w';++bound;
+    return available?&privateSystem:nullptr;
+}
+void Finish() noexcept {order[orderAt++]='c';++finished;}
+const void* Owner(const void* p) noexcept {return p==&privateCamera ? &originalCamera:p;}
+void Copy(void* p) noexcept {
+    Check(p==&privateCamera && originalCamera==7 && renderrecord::DrawingCopy(),"capture after original turns");
+    privateCamera=originalCamera;++copied;
+}
+void Pose(void* p,const int*,bool first) noexcept {
+    Check(p==&originalCamera && first && !renderrecord::FrontHalf(),"one first projection uses owner");
+    ++projections;originalCamera=7;order[orderAt++]='p';
+}
+bool PrivateProjection() noexcept {return true;}
+bool adjusted=false;
+void PrivateMove(void* p,const int*,bool first) noexcept {
+    Check(first && p==&privateCamera && originalCamera==3,"weapon turn only receives the private image");
+    *static_cast<int*>(p)+=3;
+    adjusted=true;
+}
+void PrivateCheck(void* p,const int*,bool) noexcept {
+    Check(adjusted && p==&privateCamera && privateCamera==7 && originalCamera==3,
+          "occlusion turn sees the same changed image without writing the owner");
+}
+void MarkProjected(void* p) noexcept {
+    Check(p==&privateCamera && privateCamera==7 && originalCamera==3,"published without owner recopy");
+}
+void* Back(void* p,std::uint64_t x,std::uint64_t y) {
+    Check(p==(available?&privateSystem:&originalSystem) && x==0x12345678ABCDEF01ull && y==17,"back receives selected System");
+    Check(!renderrecord::FrontHalf() && renderrecord::DrawingCopy()==available,"original back on unavailable frame");
+    order[orderAt++]='b';
+    projectHook(available?&privateCamera:&originalCamera,nullptr);
+    Check(!available || privateCamera==7,"projection sees the latest input");
+    return &privateSystem;
+}
+void Split() {
+    Reset();
+    renderrecord::Halves parts{Front,Back,Enabled,Window,Finish,Owner,Copy};
+    Check(!renderrecord::InstallSplit(parts),"no owner, no split");
+    Check(renderrecord::Install() && !renderrecord::InstallSplit({}) &&
+          renderrecord::InstallSplit(parts) && !renderrecord::InstallSplit(parts),"single verified registration");
+    renderrecord::Set(renderrecord::Slot::kFrameRate,&FrameRateTurn);
+    renderrecord::SetAfter(renderrecord::Slot::kFrameRate,&FrameRateAfter);
+    Frame();
+    Check(!std::strcmp(order,"RGr") && !bound,"off still runs original once");
+    splitOn=true;
+    renderrecord::SetProject(renderrecord::Slot::kFrameRate,Pose);
+    for(int i=0;i<2;++i) {
+        available=i==0;
+        orderAt=0;std::memset(order,0,sizeof(order));
+        auto* const result=RecordHook(&originalSystem,0x12345678ABCDEF01ull,17);
+        Check(result==&privateSystem && !std::strcmp(order,available?"Rawbpcr":"Rawbpr"),"recording order, return and restore");
+        Check(!recordOpen && !renderrecord::DrawingCopy() && !renderrecord::FrontHalf(),"closed outside its recording");
+    }
+    Check(bound==2 && projections==2 && copied==1 && finished==1,"never replay the front or publish a failed binding");
+    available=true;originalCamera=3;privateCamera=4;orderAt=0;
+    halves.privateProjection=PrivateProjection;
+    halves.syncInputs=MarkProjected;
+    renderrecord::SetProject(renderrecord::Slot::kFrameRate,nullptr);
+    renderrecord::SetProject(renderrecord::Slot::kGunShake,PrivateMove);
+    renderrecord::SetProject(renderrecord::Slot::kFirstPerson,PrivateCheck);
+    RecordHook(&originalSystem,0x12345678ABCDEF01ull,17);
+    Check(adjusted && originalCamera==3 && privateCamera==7 && copied==1,"keeps the real camera untouched");
+    halves={};
 }
 }  // namespace
 
 int main() {
     Both();
+    SnapshotOrder();
     Alone();
     Refused();
+    Split();
     std::printf("render_record: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

@@ -4,7 +4,7 @@
 //  - Begin swaps the native pipeline out for a private one (D3D11.1 SwapDeviceContextState, as the scope's lens pass
 //    scope_pip_gpu.cpp does): xgl caches its state in the context object (ctx+0x80..), so every native binding comes
 //    back whole at End. The colour target is the one the native UI draw has bound (never a target of ours), the
-//    viewport the screen's (ctx+0x398): the design layout 1920 x 1080 stretched over it, as the stock UI is.
+//    viewport the screen's (ctx+0x398): a 1920 x 1080 layout, centred for fitted pages, stretched for stock overlays.
 //  - One shader pair compiled at run time (D3DCompile from the system's d3dcompiler_47.dll): a quad from four corners
 //    in a constant block, each corner its own colour (a gradient; one colour: solid), solid or textured (linear filter,
 //    clamped at the texture's edges, or repeated: Pattern).

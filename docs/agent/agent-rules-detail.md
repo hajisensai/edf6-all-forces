@@ -39,6 +39,7 @@
 ## 实机测试
 
 - 测前备份、测后逐字节还原：`drive.py` / `run_test.py` / `perfrun.py` 已经逐文件做了（带清单，结束后自动放回）。不要整份复制 `Mods/`（约 10 GB）或游戏目录再逐个算 sha256，那样每次测试要写十几 GB，硬盘会卡死。
+- `drive.py run` 默认核对两个正式插件。转发到笔记本时，未指定的插件由工具从本工作树临时放置。也可显式加 `--place build/Mods/Plugins/EDF6VehicleCrew.dll=Plugins/EDF6VehicleCrew.dll`，炮塔插件同理。明确要测已装版时用 `--installed`，不要与替换这两个插件的参数混用。
 - 游戏排队的细节见 README「实测排队」。
 - 笔记本实机测试（`tools/remote_live.py`，用机主自己的 Windows 账户、Steam 和 EDF6）：
   - 接入一台：`kit` 打出准备包，机主解压后双击「双击我.cmd」、点「是」，把窗口里的用户名和编号发回来；`connect 名字 用户名@编号` 记下这台并检查缺什么。笔记本开机自动连回我们的公网入口（反向隧道），那边不开端口；入口配置只在本机 `%APPDATA%\EDF6AllForces\remote-live-tunnel.json`，不进仓库。那边的 EDF6 必须先从 Steam 启动过一次、进到主菜单（Epic 联机组件在这一步安装和更新；没装时游戏报 `ErrorCode: 2_0`，更新失败时桌面弹 Epic 错误窗、游戏一直不启动）。插件用正常安装包在那边装一次。准备脚本会关掉插电时的自动睡眠（待机会断隧道、暂停安装和测试）；机主不想再借时双击同一个包里的「撤销.cmd」，隧道、公钥、SSH 服务和睡眠设置都还原（之后就连不上了，先确认没有中断未 `fetch` 的测试）。安装还要另下 3.5 GB EDF4.1 素材，那边连测试站慢时在本机下好再单路传过去；东西放那边的数据盘，C 盘只留目录链接。
@@ -47,7 +48,7 @@
   - 机主说这台随便用（自己不用）时，`open 名字` 登记：之后不再查空闲，测试和游戏都按正常优先级跑，游戏窗口显示在那边屏幕最前面，机主看得到在跑什么（仍不抢焦点、仍静音）；各台都有测试在跑时，后来的在本机等着，哪台先空就上哪台（最多 6 小时）；机主要保留的 Mods 类文件夹写进本机配置那台的 `keep`（如 `["MODS1"]`），少一个就当他正在换着玩，不跑；Steam 没开会先静默拉起；性能旧结果存在各台笔记本上，要沿用就用 `--on` 选同一台；`open 名字 off` 取消。
   - 性能只比同一台同一局（`--flip`），用 `--on 名字` 固定机器，不和别的机器比数字。
   - 那是别人的电脑：不放 GitHub、测试站、Sketchfab 的凭据；清硬盘先只读列出占用，机主点头再删，不删游戏原版文件。
-- 开关对照（性能 A/B）一次启动做完：`python tools/perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"`。每个规模先正常进场暖机（A），再在同一局里只改 ini、等插件热重载，按 B / B / A 各采 12 s 再采 8 s 栈（ABBA 让同局里场景的逐渐变化平摊到两边；不重进任务、不重新补满敌人），`summary.md` 末尾给每个阶段的 A/B 均值。只对运行中会重读的开关有效；只在启动时读的键（如 `FrameRateCap`）仍要分两次启动或 `--ab` 两份 DLL。游戏默认以低于正常优先级运行，桌面不卡；check.py 用 IDLE，测量时不抢游戏；整机忙且别的进程占了核的窗口在 summary 里标 `contended`，那一腿的墙钟数不能用（标准 ms 不受影响，见下节）；要原始优先级加 `--normal-priority`。
+- 开关对照（性能 A/B）一次启动做完：`python tools/perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"`。每个规模先正常进场暖机（A），再在同一局里只改 ini、等插件热重载，按 B / B / A 各采 12 s 再采 8 s 栈（ABBA 让同局里场景的逐渐变化平摊到两边；不重进任务、不重新补满敌人），`summary.md` 末尾给每个阶段的 A/B 均值。只对运行中会重读的开关有效；只在启动时读的键（如 `SceneWorkers`）仍要分两次启动或 `--ab` 两份 DLL。游戏默认以低于正常优先级运行，桌面不卡；check.py 用 IDLE，测量时不抢游戏；整机忙且别的进程占了核的窗口在 summary 里标 `contended`，那一腿的墙钟数不能用（标准 ms 不受影响，见下节）；要原始优先级加 `--normal-priority`。
 
 ### 固定性能标准（一次测完就定案）
 
@@ -59,7 +60,7 @@
 - 两份 DLL：各测一局，再 `python tools/perf_standard.py compare ID_A ID_B --stop "pre>=0.3"`。已有的局重新判：`perf_standard.py judge 输出目录 --stop ...`；查结果：`list` / `show ID`。
 - 同一 DLL、AutoTurret、场景、ini、标尺测过就直接打印旧结果，不开游戏；要重跑写 `--again "原因"`。结果在 `%APPDATA%\EDF6AllForces\perf-results.jsonl`，标准状态在同目录 `ruler-standard.json`（首次自动建立，换 CPU 或标尺版本自动重建）。键按本次真正生效的 ini 算（全局、场景 `ini=`、D3DCalls 模式，同键后者为准），在拿到租约、挂好安装之后才算。`--out` 指向非空目录会拒绝。
 - 不算数的段：敌人数没保持住、按键没执行、出错、整局运行失败。单个版本不出结论，A/B 整对剔除，剩下不够就是 UNCLEAR，报告写原因。渲染线程没采到（周期为 0 或没有自己的标尺读数）时 render / process 不出数、停止线判 UNCLEAR，游戏线程各项照常。
-- 只在启动时读的键（`tools/perfrun.py` 的 `FIXED`，含 `FrameD3D12`、`NativePresent12` 等渲染后端）不能 `--flip`，各开一局再 compare。
+- 只在启动时读的键（`tools/perfrun.py` 的 `FIXED`，如 `LivePerf`、`D3DCalls`、`SceneWorkers`）不能用 `--flip`，要分开启动再比较。`combined_bench --step` 在同一任务内切换，启动时或进入任务时才生效的键都不能用。
 
 怎么算：
 

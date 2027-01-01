@@ -262,7 +262,7 @@ struct Yard::Lump {                             // a block that fell
     void LaidAt(const Bounds& at) noexcept { if(!lay){lay=true;layAt=at;} }
     std::unique_ptr<Bearing> bearing;           // that question, while it is being asked
     // Guest: the host's last word, and how long to be there.
-    Pose target{};float left=0;bool told=false;
+    Pose target{};float left=0;bool told=false,descending=false;
     float struck=0;
     bool heldSaid=false;                        // that somebody in it keeps it soft
     double stillAt=0;                           // since when it has not moved: it is seen to lie, and nobody is stopped by it yet
@@ -311,6 +311,7 @@ struct Yard::House {
     std::uint64_t hash=0;
     net::BuildingState state;                   // as far as the worker is
     std::map<BodyId,std::shared_ptr<const Form>> forms;    // of its fallen
+    Footings footings;                          // of these same body numbers, retained across a local rebuild
     std::unique_ptr<Collider> collider;
     BodyLook look{};bool looked=false;
     std::vector<std::uint8_t> shed;             // of its origin's other parts: those that came down
@@ -1688,7 +1689,7 @@ std::uint32_t Yard::Own(BuildingKey key,std::uint32_t seq,const std::vector<net:
     if(seq!=0) {
         h->base=bodies;h->replaced=true;h->seq=seq;
         h->rests.clear();h->works.reset();++h->epoch;
-        h->state={};h->falls.clear();
+        h->state={};h->falls.clear();h->footings.clear();
     }
     for(net::Event e:after){e.leaves=0;h->rests.push_back(e);}
     h->want=true;
@@ -1729,7 +1730,7 @@ void Yard::Whole(BuildingKey key) noexcept {
         } else {
             Unready(h);
             h.works.reset();h.raw.clear();h.rests.clear();h.todo.clear();h.given.clear();h.base.clear();h.overloaded.clear();h.forms.clear();
-            h.state={};h.foot.clear();h.seq=0;h.hash=0;h.crushIn=0;++h.epoch;
+            h.state={};h.foot.clear();h.footings.clear();h.seq=0;h.hash=0;h.crushIn=0;++h.epoch;
             h.over=h.fetched=h.fetching=h.condemned=h.demolished=false;h.falls.clear();
             h.replaced=h.want=true;h.anew=0;h.retry=0;
         }
@@ -1743,6 +1744,7 @@ void Yard::Poses(BuildingKey key,const std::vector<net::BodyPose>& poses) {
         const auto b=h->lumps.find(p.body);
         if(b==h->lumps.end())continue;
         b->second.target=Unpack(h->place.at.pose,p.pose);
+        b->second.descending=p.motion.linear[1]<0;
         b->second.left=net::kPoseSeconds;b->second.told=true;
     }
 }
@@ -1867,6 +1869,7 @@ void Yard::Dispatch(House& h) {
             net::BuildingState s=h.state;
             for(net::FallenBody& f:s.fallen)f.at.pose=Pack(h.place.at.pose,Now(h,f));
             if(!net::Pack(s,&job.kept)){h.works.reset();if(host)Shut(h,"its state cannot be kept");else Fail(h,"its state cannot be kept");return;}
+            job.footings=h.footings;
         }
         job.source=h.place.at.origin->Take();
     }
@@ -1994,6 +1997,7 @@ void Yard::Word(House& h,Result& r) {
     h.account=r.account;h.told=h.told && r.events.empty();
     if(!r.shown && !r.events.empty())h.litter.reset();      // nobody saw it come down: made of what is missing when the building is back
     h.state=r.state;h.forms=r.forms;h.hash=r.hash;h.bytes=r.bytes;h.foot=r.foot;
+    h.footings=std::move(r.footings);
     h.plan=true;                                // what this step let go of comes down (Lower), and what fell has another way to go
     for(const net::Event& e:r.events)h.review=h.review || !(Wakes(e.carve) || (e.carve.kind==CarveKind::settle && e.carve.rest==static_cast<std::uint8_t>(Rest::lie)));
     for(auto it=h.mets.begin();it!=h.mets.end();)
@@ -2383,9 +2387,15 @@ void Yard::Move(House& h,float seconds) {
             continue;
         }
         if(!host && b.told) {
-            const float t=b.left>seconds ? seconds/b.left : 1.0f;
-            b.body->Follow(Between(b.body->Now(),b.target,t),seconds);
-            b.left-=seconds;
+            const Pose& at=b.body->Now();
+            Pose next=Between(at,b.target,b.left>seconds ? seconds/b.left : 1.0f);
+            // Stream-out planning can repeat the last height even with a
+            // downward speed. Leave one tick of the descent for that next
+            // word. Never lead the host, alter a turn, or delay Lie().
+            if(b.descending && seconds>0 && at.position[1]>b.target.position[1])
+                next.position[1]=at.position[1]+(b.target.position[1]-at.position[1])*(seconds/(b.left+seconds));
+            b.body->Follow(next,seconds);
+            b.left=(std::max)(0.f,b.left-seconds);
         }
         std::vector<Landing> landings;
         const double from=Ms();

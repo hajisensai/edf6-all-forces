@@ -58,6 +58,8 @@
 // frame without ticks that does not fit leaves the rest as stepped and asks for more at the next tick. Online: only what
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
+#include "picture_shadow.h"
+#include "snapshot_probe.h"
 #include "distant_pose.h"
 #include "sim_lod.h"
 #include "creep_probe.h"
@@ -716,6 +718,12 @@ void Restore() noexcept {
 }
 
 void SceneOver() noexcept {
+    // The release of group 2 may precede the next mission reset by
+    // many frames. End the entire binding epoch, including the pose
+    // read lease. DropShadow keeps GPU references through the fence.
+    // The probe can own the snapshot reader even if root blending is off.
+    picture::DropShadow();
+    snapshot::ProbeSceneOver();
 #if defined(EDF6VehicleCrew_EXPORTS)
     distant::Reset();
     simlod::Reset();

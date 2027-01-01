@@ -15,6 +15,14 @@
 namespace crew {
 unsigned char* image=nullptr;
 void Log(const char*,...) noexcept {}
+namespace picture {
+unsigned dropped=0;
+void DropShadow() noexcept {++dropped;}
+}
+namespace snapshot {
+unsigned ended=0;
+void ProbeSceneOver() noexcept {++ended;}
+}
 
 namespace thermal {
 std::map<const void*,std::vector<const void*>> modelsOf;
@@ -507,7 +515,10 @@ void Off() {
     List({&a});
     Tick();
     Check(bodies.empty() && Weaks(a.ctrl)==1,"off: Sample does nothing");
+    const auto prior=picture::dropped;
     frameobjects::SceneOver();
+    Check(picture::dropped==prior+1 && snapshot::ended==picture::dropped,
+          "scene end retires both potential snapshot owners even without interpolation");
     Frame(0.5f,nullptr,nullptr,nullptr);
     Check(!Take().posed,"off: Pose does nothing");
 }

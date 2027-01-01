@@ -15,3 +15,10 @@
 `docs/` 根目录只放这份索引。
 
 常用入口：[多语言](notes/i18n.md) · [常驻实机测试](notes/live-tests.md) · [模块登记](notes/module-registry.md) · [逆向总笔记](re/re-notes.md) · [代理细则](agent/agent-rules-detail.md)
+
+## 录制与模拟
+
+- [同线程录制、窗口有效期和测量开关](notes/picture-record.md)
+- [命令环与可见性写入](re/render-ring-writers-re.md) · [画面侧读取的活对象](re/picture-live-reads-re.md)
+- [粒子、天气和界面调用](re/picture-effects-ui-re.md) · [界面混合与回放限制](re/picture-ui-layer-re.md) · [插件自绘读写清单](notes/picture-draw-inputs.md)
+- [联机与 VR 插件的交接点](re/picture-thread-plugins-re.md) · [对象状态与抓取](re/object-flags-and-grab-re.md)

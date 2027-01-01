@@ -56,7 +56,7 @@ Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安
 
 按游玩顺序写各组 MOD 的每一关，与「剧情大纲」互补：大纲写世界线上发生什么，这里写每一关怎么打。导航里叫「关卡策划」；原来的 `/plan.html`（原版任务排序与意见）不再放进导航，页面和数据保留。
 
-- 每关：关卡名、状态（构思中 / 制作中 / 待测试 / 已完成）、**对应大纲步骤**（`book` + `step`，同组大纲里的一步）、借用的原版地图（424 关可搜索、可按系列缩小）、作战目标、敌人、剧情与演出、衔接下一关。
+- 每关：关卡名、状态（构思中 / 制作中 / 待测试 / 已完成）、**对应大纲步骤**（`book` + `step`，同组大纲里的一步）、借用的原版地图（433 关可搜索、可按系列缩小）、作战目标、敌人、剧情与演出、衔接下一关。
 - 两种看法：**按顺序**（战役编号）和**按世界线**（大纲 → 世界线 → 步骤，每步下面是它的关卡，还没关卡的步骤显示为空位；拖一关到别的步骤就改关联）。上方按状态统计并可筛选，进度条按状态分段。
 - 就地编辑（点关卡展开，没有弹窗）；打字即存进本机草稿（localStorage），关掉标签页也不丢，顶部列出所有没保存的草稿；`Ctrl+S` 保存，`Esc` 收起。
 - 每次保存带上编辑时的 `version`：别人先存了就返回 409，页面给三个选择：用我的覆盖 / 看对方的版本（丢掉我的）/ 复制我的内容。那一关被删了可以「另存为新关卡」。
@@ -142,6 +142,7 @@ secret `ACCOUNTS = "user:password:role[:组名],..."`（role `tester` / `dev`；
 - 接口（都要开发者）：`GET /api/decisions[?sig=]`、`POST /api/decisions {items}`（同 id 跳过）、`GET|POST /api/decisions/:id`（网页拍板 `{v, text, base}`）、
   `POST /api/decisions/:id/note|close|verdict|files`、`GET|DELETE /api/decisions/:id/files/:n`；`GET /api/dev/reports?status=&q=&before=`、`GET /api/dev/reports/:id`、`POST /api/report_note`。
 - 已有库执行一次 `migrations/0011-decisions.sql`（可重复执行；把已有的开发者回复补进时间线）。测试 `test/decisions.test.mjs`。
+- `testhub.py leftover` 通过 `POST /api/decisions/:id/leftover` 一次登记已确定要做的遗留，新卡直接进入待执行。重复提交只显示已有卡片所在的队列和决定。旧版中断后留在待拍的记录也不会因此改变。更新 CLI 前需先更新 Worker。
 - 以前用 `testhub.py leftover` 登的【遗留】反馈仍是普通反馈，不自动搬；新的遗留都进拍板台。
 
 ## 部署
@@ -156,6 +157,12 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 本地：`.dev.vars` 写 `ACCOUNTS=` 与 `SESSION_SECRET=`，`wrangler d1 execute edf6-testhub --local --file schema.sql`，再 `wrangler dev`。
 `schema.sql` 全是 `IF NOT EXISTS`，加了新表后对线上库再执行一次即可，不动已有数据。
 给已有表加列走 `migrations/`（按编号各执行一次，`--file migrations/0001-report-status.sql`）：`schema.sql` 已含这些列，新建的库不用执行。
+
+已有库须先执行一次 `migrations/0016-dev-only-reports.sql`，再部署新版 Worker。迁移期间暂停自动上传调用记录。新库直接使用 `schema.sql`，无需再运行这条迁移。
+
+开发者提交的 `[d3d-calls] ` 开头的反馈仅开发者可见，包括之后补传的 ZIP。普通测试员不能通过填写同样的标题或表单字段设置权限。旧库没有保存提交时的角色，迁移仅匹配无机器标识、首行为完整月报标题且符合自动提交格式或带调用记录 ZIP 的反馈。安装器反馈仍仅开发者可见。
+
+新版上传工具只向测试站已确认的私有月报追加记录。旧站未支持私有记录时，工具保留本地文件并报告未上传，不会发出 ZIP。
 
 测试：在 `test/` 下 `node --test *.test.mjs`（Node 22.5+，用内置 `node:sqlite` 加载真实 `schema.sql` 模拟 D1）。
 

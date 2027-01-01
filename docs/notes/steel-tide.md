@@ -126,6 +126,8 @@ cargo run --release --manifest-path sim/Cargo.toml -- run build/sim/steel.json -
 
 ## 生成与安装
 
+钢铁洪流的专用地形不经过普通地图的安装器重建。旧包需要用新版 `fleet` 重新生成并安装，才能让世界 0 的人类读取 `NAVMESH_H`、世界 1 的大型单位读取 `NAVMESH`。单独更换 DLL 不会更新这四个导航文件。
+
 使用同一工作区生成的主插件、陆舰插件和完整的全军出击测试场，包含 4.1 移植单位、武库鸟及飞机资源。安装命令会检查关卡引用的 SGO。`fleet` 只取输入包里的陆舰文件，重做任务、地图和本关单位，输入必须是同一修订号的战舰包。修订号变了要用 `build` 从模型重新生成，命令见 [feature-land-battleship.md](../plans/feature-land-battleship.md)。以下命令从已初始化的 MSVC 环境运行。
 
 ```powershell

@@ -171,12 +171,45 @@ void PlanLog() {
     Check(burst==kPerSecond,"more shooters than the table: kPerSecond lines that second");
     Check(Pass(many,&crowd[0],kFortress,10000,&q),"the next second: lines again");
 }
+// A stream of unrelated hits must not evict the recently reported targets
+// or start a new budget just because the clock crossed a second boundary.
+void HeldLines() {
+    using namespace crew::planlog;
+    static int targets[1500];
+    HeldGate one{};
+    unsigned quiet=0;
+    Check(one.Pass(targets,0,quiet) && !quiet,"first hold logs even at the start of a mission");
+    for(unsigned i=1;i<=25;++i)Check(!one.Pass(targets,i*100,quiet),"one target, repeated holds are quiet");
+    Check(one.Pass(targets,kEveryMs,quiet) && quiet==25,"next line reports all suppressed holds on its target");
+    Check(one.Pass(targets,2*kEveryMs,quiet) && !quiet,"the suppressed count was consumed");
+
+    HeldGate crowd{};
+    std::uint64_t last[1500]{},recent[kPerSecond]{};
+    bool bounded=true,perTarget=true;
+    int total=0;
+    for(std::uint64_t ms=999;ms<10999;ms+=16) {
+        for(int i=0;i<1500;++i) {
+            if(!crowd.Pass(&targets[i],ms,quiet))continue;
+            if(last[i] && ms-last[i]<kEveryMs)perTarget=false;
+            if(total>=kPerSecond && ms-recent[total%kPerSecond]<1000)bounded=false;
+            recent[total%kPerSecond]=last[i]=ms;
+            ++total;
+        }
+    }
+    Check(total>0 && total<=10*kPerSecond && bounded,"1500 targets: at most four holds in any sliding second");
+    Check(perTarget,"1500 targets: no target logged twice within three seconds");
+    HeldGate boundary{};
+    for(int i=0;i<kPerSecond;++i)Check(boundary.Pass(targets+i,999,quiet),"first burst logged");
+    Check(!boundary.Pass(targets+5,1000,quiet),"no second burst across a wall-clock boundary");
+    Check(boundary.Pass(targets+5,1999,quiet),"the oldest slot reopens after one full second");
+}
 }  // namespace
 
 int main() {
     Run();
     EarlyOut();
     PlanLog();
+    HeldLines();
     std::printf("wasted_fire_check: %d cases, %d failed\n",cases,failures);
     return failures ? 1 : 0;
 }

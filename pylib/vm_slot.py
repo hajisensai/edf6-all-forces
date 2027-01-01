@@ -237,6 +237,22 @@ def hold(name, snap, repo, autocrlf):
     return failure
 
 
+def bash_executable():
+    """Use Git for Windows' shell, even when System32 contains the WSL launcher."""
+    if os.name != 'nt':
+        return 'bash'
+    # Git reports <root>/mingw64/libexec/git-core (or <root>/libexec/git-core).
+    # The Git Bash wrapper sets up the same path translations as our SSH shell.
+    core = Path(git('.', '--exec-path'))
+    if core.is_absolute() and core.name == 'git-core' and core.parent.name == 'libexec':
+        prefix = core.parent.parent
+        for root in (prefix, prefix.parent):
+            shell = root / 'bin' / 'bash.exe'
+            if shell.is_file():
+                return str(shell)
+    raise FileNotFoundError(f'Git Bash not found for git --exec-path {core}')
+
+
 def run(path, token, command):
     die_together()
     path = Path(path)
@@ -250,7 +266,7 @@ def run(path, token, command):
         except (OSError, ValueError) as exc:
             print(f'槽位核对失败 {path}: {exc}', file=sys.stderr)
             return 5
-        return subprocess.run(['bash', '-c', command], cwd=path).returncode
+        return subprocess.run([bash_executable(), '-c', command], cwd=path).returncode
 
 
 if __name__ == '__main__':

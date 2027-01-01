@@ -1402,7 +1402,7 @@ void Trace(Deployment& d) noexcept {
         const float draw=NearDrawDistance();
         Log("SUPPORT TRACE %llu: catalog %u, %u units, age %.0f s, started %d assigned %d delivered %d withdrawing %d, stuck %.0f s, draw %.0f m",
             static_cast<unsigned long long>(d.id),d.plan.catalogId,d.plan.count,static_cast<float>(now-d.born)*0.001f,d.started,d.assigned,
-            d.delivered,d.withdrawing,d.stuckSince ? static_cast<float>(now-d.stuckSince)*0.001f : 0.0f,draw);
+            d.delivered,d.withdrawing,!d.delivered && d.stuckSince ? static_cast<float>(now-d.stuckSince)*0.001f : 0.0f,draw);
         for(unsigned i=0;i<d.plan.count;++i) {
             const ObjRef& ref=d.objects[i];
             if(!Alive(ref)){Log("SUPPORT TRACE %llu   #%u gone",static_cast<unsigned long long>(d.id),i);continue;}
@@ -2634,6 +2634,16 @@ void SupportDispatchTick() noexcept {
         }
         // A paradropped hull sets off once down, the drill transport once out of the ground (support_arrival.h).
         if(!deployed.started && boarded && !ArrivalSettled(deployed.objects[0].obj))continue;
+        // A crewed tank belongs to the player from the first accepted
+        // drive order. End the entry route *before* its next waypoint
+        // can replace that order. Leave passenger and empty deliveries
+        // alone: their dismount and return are still owed.
+        if(ground && !drill && kind==SupportVehicleKind::tank && mode==SupportCrewMode::soldiers &&
+           (deployed.started || boarded) && NpcVehicleHasMapPost(deployed.objects[0].obj)) {
+            deployed.started=deployed.delivered=true;
+            Log("SUPPORT deployment %llu: crewed tank handed over to its map route",static_cast<unsigned long long>(deployed.id));
+            continue;
+        }
         if(!deployed.started && boarded) {
             bool started=true;
             for(unsigned i=0;i<deployed.plan.count;++i) {
