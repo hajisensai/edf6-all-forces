@@ -511,6 +511,8 @@ void CrossRegionTransport() {
                 const float u=axis==0 ? 2048.f:544.f,v=axis==1 ? 2048.f:544.f;
                 Check(std::abs(x->At(u,2,v).flow.heat)>0,"no cold gap on a shared face");
             }
+            Check(d.forwardJ>=0 && d.reverseJ>=0 &&
+                  std::abs(d.forwardJ+d.reverseJ-d.exchangedJ)<.00001*(1.+d.exchangedJ),"signed face totals cover all completed transfers");
             Check(d.seamColumns>=16 && !d.uncovered && !d.noReceiver &&
                   d.exchangeErrorJ<=1.e-5*d.exchangedJ+.001,"adjacent domains debit and credit the same energy");
             const double sx=FineHeat(*x),sy=FineHeat(*y);

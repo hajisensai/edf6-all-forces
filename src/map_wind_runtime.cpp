@@ -1,6 +1,7 @@
 // One persistent worker advances the entire outdoor domain and its pressure
 // zones. The game thread only collects a budgeted set of terrain probes and
 // object state. The pressure solve never holds a lock needed by drawing.
+#include "streamworld_logic.h"
 #include "worker_end.h"
 #include "map_wind_runtime.h"
 #include "scene.h"
@@ -89,6 +90,7 @@ struct Totals {
     std::size_t eligible=0,extra=0,peak=0,missing=0,noReceiver=0,peakBytes=0;
     std::size_t deferred=0,replayed=0,expired=0;
     double source=0,applied=0,limited=0,exchanged=0,exchangeError=0;
+    double forwardJ=0,reverseJ=0;
     double debit=0,credit=0,projection=0,lowChange=0,leg=0,highReturn=0,heldPeak=0,clipped=0,recovery=0;
     std::size_t transfers=0;
     RejectedSource rejected;
@@ -100,6 +102,7 @@ struct Totals {
         peak=(std::max)(peak,d.extraBlocks);peakBytes=(std::max)(peakBytes,d.extraStateBytes);
         source+=d.sourceJ;applied+=d.appliedJ;limited+=d.limitedJ;
         exchanged+=d.exchangedJ;exchangeError+=d.exchangeErrorJ;
+        forwardJ+=d.forwardJ;reverseJ+=d.reverseJ;
         transfers+=d.transferCount;debit+=d.debitedJ;credit+=d.creditedJ;
         projection+=d.projectionErrorJ;lowChange+=d.lowChangeJ;leg+=d.chargeErrorJ;
         highReturn+=d.returnedJ;heldPeak=(std::max)(heldPeak,d.storedJ);clipped+=d.lowLimitJ;recovery+=d.recoveryErrorJ;
@@ -198,6 +201,29 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
             }
         });
     }
+#ifdef EDF6VehicleCrew_EXPORTS
+    // Simulate one missed solver dispatch, never pause gameplay or the
+    // machine clock. Wait until an actual connected volume is measured.
+    static const bool hitchTest=[] {
+        wchar_t option[2]{};
+        return GetEnvironmentVariableW(L"EDF6_WIND_HITCH",option,2)==1 && option[0]==L'1' &&
+               GetModuleHandleW(L"EDF6Autopilot.dll");
+    }();
+    static std::uint64_t heldMission=0,resumedSerial=0;
+    if(hitchTest && Cfg().debug && ConfirmedOfflineSession() && current && lastDispatch &&
+       current->stats.rampMass>0 && current->stats.deckZones>=2 && heldMission!=generation) {
+        if(now-lastDispatch<1200)return;
+        heldMission=generation;resumedSerial=serial+1;
+        Log("WIND delayed serial=%llu elapsed_ms=%llu",static_cast<unsigned long long>(resumedSerial),
+            static_cast<unsigned long long>(now-lastDispatch));
+    }
+    if(hitchTest && current && resumedSerial && current->grid->serial==resumedSerial) {
+        const auto& result=current->stats;
+        Log("WIND resumed serial=%llu zones=%u links=%u mass=%.9f imbalance=%.9f",
+            static_cast<unsigned long long>(resumedSerial),result.deckZones,result.rampLinks,result.rampMass,result.maxImbalance);
+        resumedSerial=0;
+    }
+#endif
     if(lastDispatch && now-lastDispatch<kStepMs)return;
     if(!first && !PlayAreaMeasured() && !structures)return;
     // Never queue a backlog. If a worker is still starting the previous
@@ -211,9 +237,31 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     frame->datum=datum;frame->streamed=streamed;
     frame->inflow={wind.x,wind.y,wind.z,0};
     frame->ground=floor;frame->buildings=structures;frame->forces=batch.data;
+#ifdef EDF6VehicleCrew_EXPORTS
+    // Optional offline stimulus. Use the same 3x3 streamed eye lattice as
+    // TileSurvey, with room coordinates even after a floating-origin shift.
+    // Only the input is controlled: ground, scheduling, admission, limits,
+    // exchange and receipts remain those of the running mission.
+    static const bool seamTest=[] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"EDF6_WIND_SEAM",value,2)==1 && value[0]==L'1' &&
+               GetModuleHandleW(L"EDF6Autopilot.dll");
+    }();
+    if(seamTest && streamed && first && !second && Cfg().debug && ConfirmedOfflineSession() && frame->serial%4==0) {
+        const auto key=streamworld::BlockOf(double(first[0])-moved[0],double(first[2])-moved[2]);
+        const double x=streamworld::BlockOriginX(key)+2.*streamworld::kBlock;
+        const double z=streamworld::BlockOriginZ(key)+544.;
+        windground::Cell point{};
+        if(windground::StreamFloor(x,z,point)==windground::Result::found && point.known) {
+            const float drive=(frame->serial/40)%2 ? -24.f : 24.f;
+            frame->forces.push_back({{float(x),point.y+6.f,float(z)},64.f,{drive,0,0,1.5f},0});
+            Log("WIND fixture serial=%llu x=%.1f z=%.1f drive=%.1f",static_cast<unsigned long long>(frame->serial),x,z,drive);
+        }
+    }
+#endif
     tileSurvey.Prepare(*frame);
     if(Cfg().debug)frame->receipt=completions.Begin(generation,frame->serial);
-    submittedForces+=static_cast<unsigned>(batch.data.size());
+    submittedForces+=static_cast<unsigned>(frame->forces.size());
     batch.data.clear();++submissions;
     engine->request=std::move(frame);lastDispatch=now;
     guard.unlock();engine->ready.notify_one();
@@ -265,13 +313,13 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         "deferred_peak=%zu replayed=%zu expired=%zu continuity=1 streamed=%u generation=%llu "
         "seam_precision=2 seam_pairs=%zu seam_debit_J=%.9f seam_credit_J=%.9f seam_leg_J=%.9f "
         "seam_float_error_J=%.9f seam_low_change_J=%.9f seam_return_J=%.9f seam_peak_J=%.9f seam_clipped_J=%.9f seam_recovery_error_J=%.9f "
-        "observed=%u receipt_fallback=%zu",
+        "seam_forward_J=%.9f seam_reverse_J=%.9f observed=%u receipt_fallback=%zu",
         static_cast<unsigned long long>(grid.serial),joined,totals.eligible,totals.extra,totals.peak,totals.missing,
         totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
         totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()),
         totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired,activeStream ? 1u : 0u,
         static_cast<unsigned long long>(current->mission),totals.transfers,totals.debit,totals.credit,totals.leg,
-        totals.projection,totals.lowChange,totals.highReturn,totals.heldPeak,totals.clipped,totals.recovery,observed,completions.MissingStorage());
+        totals.projection,totals.lowChange,totals.highReturn,totals.heldPeak,totals.clipped,totals.recovery,totals.forwardJ,totals.reverseJ,observed,completions.MissingStorage());
     if(const auto& r=totals.rejected;r.serial) {
         const auto& pulse=r.pulse;
         Log("WIND receiver serial=%llu rejected=%zu overflow=%u point=(%.5f,%.5f,%.5f) radius=%.5f "

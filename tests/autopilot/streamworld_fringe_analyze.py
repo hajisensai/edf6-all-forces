@@ -261,6 +261,32 @@ def mesh_evidence(text: str, mode: str = '', clip: str = '') -> dict:
                 passes={str(k):v for k,v in totals.items()},installed=installed)
 
 
+def seam_receipts(rows: list[dict]) -> dict:
+    forward = reverse = total = 0.
+    windows = 0
+    errors = []
+    for sample in rows:
+        if not sample.get('seam_pairs'):
+            continue
+        try:
+            f, r, q = (sample[k] for k in ('seam_forward_J','seam_reverse_J','seam_J'))
+            if not all(math.isfinite(v) and v >= 0 for v in (f,r,q)) or not q:
+                raise ValueError
+            if (abs(f+r-q) > .00001*q or abs(sample['seam_debit_J']-q) > .00001*q or
+                    abs(sample['seam_credit_J']-q) > .00001*q or atmosphere_run.seam_problem(sample)):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            errors.append('incomplete or unbalanced directional heat receipt')
+            continue
+        forward += f
+        reverse += r
+        total += q
+        windows += 1
+    if not (windows and forward > 0 and reverse > 0):
+        errors.append('missing nonzero heat on both sides of streamed tile boundaries')
+    return dict(forward_J=forward, reverse_J=reverse, exchanged_J=total, windows=windows, errors=errors)
+
+
 def lifecycle(result: dict, text: str) -> bool:
     """An atlas release occurs *after* the per-scene observation, during NEXT.
 
@@ -310,6 +336,12 @@ def lifecycle(result: dict, text: str) -> bool:
         elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
             problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}, "
                             f"expected {slots}/{slots}, observed {span['released']}")
+    if result.get('seam_fixture'):
+        samples = [row for entry in result['entries'] for row in entry.get('wind_sources', [])]
+        result['seam_measurement'] = seam_receipts(samples)
+        problems.extend(result['seam_measurement']['errors'])
+        if 'WIND fixture serial=' not in text:
+            problems.append('no controlled tile stimulus')
     requested = result.get('window_probe_request')
     if requested is not None:
         evidence = {'player': atmosphere_run.player_window_evidence,

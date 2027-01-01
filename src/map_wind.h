@@ -86,6 +86,7 @@ struct Diagnostics {
     std::size_t deferred=0,replayed=0,expired=0;
     std::size_t seamColumns=0;
     double exchangedJ=0,exchangeErrorJ=0;
+    double forwardJ=0,reverseJ=0; // lower to higher tile coordinates, and back
     double projectionErrorJ=0,lowChangeJ=0,chargeErrorJ=0,debitedJ=0,creditedJ=0;
     double returnedJ=0,storedJ=0,lowLimitJ=0,recoveryErrorJ=0;
     std::size_t transferCount=0;

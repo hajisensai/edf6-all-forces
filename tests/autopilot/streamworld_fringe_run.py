@@ -539,14 +539,13 @@ def excursion(game, gate, read, timeout: float) -> dict:
 
 
 @contextmanager
-def island_dispatch(enabled):
+def probe_environment(enabled, key, value):
     if not enabled:
         yield
         return
     import os
-    key = 'EDF6_SW_ISLANDS'
     previous = os.environ.get(key)
-    os.environ[key] = 'dispatch'
+    os.environ[key] = value
     try:
         yield
     finally:
@@ -581,6 +580,7 @@ def main() -> int:
     ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 512000, 516000, 600000, 700000, 720000, 728000),
                     default=180000, help='outbound route length in metres, limited to 516 km on each axis')
     ap.add_argument('--battle-angle', type=int, default=0, help='degrees from positive X towards positive Z, 0 to 359')
+    ap.add_argument('--seam-pulses', action='store_true', help='apply controlled bidirectional heat pulses on streamed tile edges')
     ap.add_argument('--island-dispatch', action='store_true', help='enable native island dispatch for an offline engagement')
     ap.add_argument('--battle-return', action='store_true', help='fly home after the 50 s observation and verify the original squad')
     ap.add_argument('--battle-round-sync', action='store_true',
@@ -717,7 +717,10 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
-    with gamelease.lease(game, 'Streaming map verification'), window_probe(args.window_probe), island_dispatch(args.island_dispatch):
+    with (gamelease.lease(game, 'Streaming map verification'),
+          window_probe(args.window_probe),
+          probe_environment(args.island_dispatch, 'EDF6_SW_ISLANDS', 'dispatch'),
+          probe_environment(args.seam_pulses, 'EDF6_WIND_SEAM', '1')):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         with drive.test_mount(game), tempfile.TemporaryDirectory(prefix='earth-',dir=out) as local_tmp:
@@ -981,6 +984,7 @@ def main() -> int:
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
                 result['window_probe_request'] = args.window_probe
+                result['seam_fixture'] = args.seam_pulses
                 if os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0'):
                     from render_coverage import environment_digest
                     expected = drive.ini_text_with((mods/'Plugins/EDF6VehicleCrew.ini').read_bytes(), settings)

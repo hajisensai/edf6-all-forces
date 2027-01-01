@@ -51,12 +51,15 @@ def sealed_evidence(entry: dict) -> bool:
 
 
 @contextmanager
-def observation(enabled: bool, player: bool = False, visit: bool = False, trace: bool = False):
+def observation(enabled: bool, player: bool = False, visit: bool = False, trace: bool = False, hitch: bool = False):
     key = 'EDF6_WIND_WINDOW_PROBE'
     old = os.environ.get(key)
     trace_key = 'EDF6_DXR_TRACE'
     prior_trace = os.environ.get(trace_key)
+    prior_hitch = os.environ.get("EDF6_WIND_HITCH")
     try:
+        if hitch:
+            os.environ["EDF6_WIND_HITCH"] = "1"
         if trace:
             os.environ[trace_key] = '1'
         if enabled or player:
@@ -65,6 +68,10 @@ def observation(enabled: bool, player: bool = False, visit: bool = False, trace:
             os.environ.pop(key, None)
         yield
     finally:
+        if prior_hitch is None:
+            os.environ.pop("EDF6_WIND_HITCH", None)
+        else:
+            os.environ["EDF6_WIND_HITCH"] = prior_hitch
         if prior_trace is None:
             os.environ.pop(trace_key, None)
         else:
@@ -710,6 +717,7 @@ def main():
                     help='require active ray composition and a resolved MDB building for each selected urban map')
     ap.add_argument('--stay', type=int, default=22)
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--vent-hitch', action='store_true', help='hold one solver submission for 1.2 s after real deck flow starts')
     ap.add_argument('--trace-residency', action='store_true', help='record per-submission DXR fence and supersession evidence')
     ap.add_argument('--visit-window', action='store_true', help='move the offline soldier beside a flowing window once per scene')
     args = ap.parse_args()
@@ -730,7 +738,7 @@ def main():
         ap.error('Expected stock, EDF 4.1 or EDF 5 zero-based rows and the built crew DLL')
     out = args.out.resolve()
     game = gamedir.find_or_dev()
-    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window, args.visit_window, args.trace_residency):
+    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window, args.visit_window, args.trace_residency, args.vent_hitch):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         out.mkdir(parents=True, exist_ok=False)
@@ -782,6 +790,14 @@ def main():
                                 evidence['problems'].append('missing whole-map velocity field or ground survey')
                             if any(c.get('failures',1) or c['flowing']>c['open'] or c['open']>c['ports'] for c in cells):
                                 evidence['problems'].append('solver failure or inconsistent opening count')
+                        if args.vent_hitch:
+                            delay = [wind_numbers(r) for r in data.splitlines() if 'WIND delayed serial=' in r]
+                            resume = [wind_numbers(r) for r in data.splitlines() if 'WIND resumed serial=' in r]
+                            evidence['vent_hitch'] = dict(delay=delay, resume=resume)
+                            if not (len(delay)==len(resume)==1 and delay[0]['elapsed_ms']>=1200 and
+                                    delay[0]['serial']==resume[0]['serial'] and resume[0]['zones']>=2 and
+                                    resume[0]['links']>=1 and resume[0]['mass']>0 and 0<=resume[0]['imbalance']<.0001):
+                                evidence['problems'].append('unverified ventilation after delayed dispatch')
                         result['entries'].append({'row': int(row) if row.isdecimal() else row, **evidence})
                         print(row, evidence['maps'], evidence['range'], flush=True)
                 except Exception as exc:

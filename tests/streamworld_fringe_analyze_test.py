@@ -72,6 +72,20 @@ class RenderAssetReceipt(unittest.TestCase):
 
 
 class AirEvidence(unittest.TestCase):
+    def test_directional_seam_requires_both_measured_legs(self):
+        from streamworld_fringe_analyze import seam_receipts
+        from atmosphere_run import SEAM_DETAIL
+        record = dict.fromkeys(SEAM_DETAIL, 0.)
+        record.update(steps=5, seam_pairs=2, seam_precision=2, seam_J=4., seam_error_J=0.,
+                      seam_debit_J=4., seam_credit_J=4., seam_forward_J=4., seam_reverse_J=0.)
+        reverse = dict(record, seam_forward_J=0., seam_reverse_J=4.)
+        self.assertTrue(seam_receipts([])['errors'])
+        self.assertTrue(seam_receipts([record])['errors'])
+        self.assertFalse(seam_receipts([record, reverse])['errors'])
+        for bad in (dict(reverse, seam_credit_J=3.9), dict(reverse, seam_reverse_J=5.),
+                    dict(reverse, seam_precision=1), dict(reverse, seam_forward_J=float('nan'))):
+            self.assertTrue(seam_receipts([record, bad])['errors'])
+
     def test_requested_window_coverage_cannot_pass_without_readbacks(self):
         for mode in ('player', 'secondary'):
             report = dict(targets=[], entries=[], window_probe_request=mode)
