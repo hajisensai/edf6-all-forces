@@ -515,6 +515,7 @@ void Draw(State& s,IDXGISwapChain* chain,ID3D11Device* device,ID3D11DeviceContex
     ComPtr<ID3D11RenderTargetView> target;
     if(FAILED(device->CreateRenderTargetView(colour.Get(),&rd,&target)))return;
     s.view->Clear();
+    s.view->open=true;
     if(s.open) {
         wchar_t where[armory::kTextMost]{};
         const Ready r=s.courier.Look();

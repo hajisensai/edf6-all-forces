@@ -5245,6 +5245,50 @@
    ],
    "scripts": []
   },
+  "feedback_box": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "feedback_core": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "feedback_installer": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "plugin-core",
+    "plugin-native",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_feedback_core.py"
+   ]
+  },
+  "feedback_send": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "ferry_line": {
    "labels": [
     "plugin-core",

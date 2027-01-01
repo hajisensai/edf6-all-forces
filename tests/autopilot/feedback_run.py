@@ -211,6 +211,8 @@ def mission_steps(s: Steps, result: dict):  # noqa: ANN201
             s.ask('text ' + escaped(TEXT))
             time.sleep(2)
             boxed = s.picture('5-before-send')
+            shown = panel_difference(before, boxed)
+            s.check('the box is drawn', shown > 15, f'{shown:.1f}')
             s.site.plan[:] = [429, 201, 'hang']
             s.ask('send')
             failed = s.row('FEEDBACK result: failed', 60)

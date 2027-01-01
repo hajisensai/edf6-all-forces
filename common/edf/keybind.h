@@ -130,7 +130,7 @@ inline constexpr Slot kSlots[]={
     {0x53,11,0,Owner::crew,L"MapKey",0x4D},
     {0x54,11,1,Owner::crew,L"DamageStatsKey",0x49},
     {0x55,11,2,Owner::crew,L"RoomLoadoutKey",0x71},
-    {0x56,13,10,Owner::crew,L"PlayerJetChuteCutKey",0x58},
+    {0x56,11,8,Owner::crew,L"PlayerJetChuteCutKey",0x58},
     {0x57,14,2,Owner::turret,L"AutoAimKey",0x4A},
     {0x58,12,0,Owner::crew,L"FreeLookKey",0x43},   // C since 2026-11-10 (kSteps; the middle button is the Grape's horn)
     {0x59,12,1,Owner::crew,L"HighCamKey",0x4C},    // L since 2026-11-10 (C went to free look)
@@ -139,7 +139,7 @@ inline constexpr Slot kSlots[]={
     {0x5C,12,5,Owner::crew,L"SightRangeDownKey",0x22},
     {0x5D,12,2,Owner::crew,L"VehicleThermalKey",0x4E},
     {0x5E,11,9,Owner::crew,L"SeatNextKey",0x46},
-    {0x5F,11,10,Owner::crew,L"PlayerJetSwitchKey",0x52},
+    {0x5F,13,10,Owner::crew,L"PlayerJetSwitchKey",0x52},
     {0x60,11,11,Owner::crew,L"VehicleSecondarySwitchKey",0x54},
     {0x61,13,6,Owner::crew,L"GunshipGunnerKey",0x56},
     {0x62,13,7,Owner::crew,L"GunshipGatlingKey",0x02},
@@ -184,7 +184,7 @@ inline constexpr Slot kSlots[]={
     {0x89,11,7,Owner::crew,L"AmmoFuzeKey",0x50},
     {0x8A,13,9,Owner::crew,L"WindCanopyKey",0},
     {0x8B,15,6,Owner::crew,L"NixMeleeKey",0x56},
-    {0x8C,11,8,Owner::crew,L"FeedbackKey",0x79},   // F10: no other plugin, EDF6Coop or stock key has it
+    {0x8C,11,10,Owner::crew,L"FeedbackKey",0x79},   // F10: no other plugin, EDF6Coop or stock key has it
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;
