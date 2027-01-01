@@ -28,8 +28,9 @@ function search(q) {
   const id = /^#?(\d{1,9})$/.exec(s);
   if (id) return { sql: ' AND r.id = ?', args: [Number(id[1])] };
   const like = '%' + s.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
-  return { sql: " AND (r.note LIKE ? ESCAPE '\\' OR r.author LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\'"
-    + " OR r.machine_id LIKE ? ESCAPE '\\')", args: [like, like, like, like] };
+  return { sql: " AND (r.note LIKE ? ESCAPE '\\' OR r.author LIKE ? ESCAPE '\\'"
+    + " OR r.author IN (SELECT user FROM profiles WHERE name LIKE ? ESCAPE '\\') OR c.title LIKE ? ESCAPE '\\'"
+    + " OR r.machine_id LIKE ? ESCAPE '\\')", args: [like, like, like, like, like] };
 }
 
 export async function listReports(env, url, statuses) {

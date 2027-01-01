@@ -85,7 +85,7 @@ function originalNode(x) {
   return h('details', { class: 'dorig', open: true }, h('summary', {}, '原文'),
     text ? h('div', { class: 'body' }, text) : null,
     r ? h('p', { class: 'dorig-links' },
-      h('a', { href: '/dev?id=' + r.id }, `反馈 #${r.id}`), ` · ${r.author} · ${RESULTS[r.result] || r.result} · ${REPORT_STATUS[r.status] || r.status} · ${fmtTime(r.at)}`,
+      h('a', { href: '/dev?id=' + r.id }, `反馈 #${r.id}`), ` · ${People.name(r.author)} · ${RESULTS[r.result] || r.result} · ${REPORT_STATUS[r.status] || r.status} · ${fmtTime(r.at)}`,
       r.files.length ? [' · 附件：', r.files.map((f, i) => [i ? '、' : '', h('a', { href: '/file/' + f.id }, f.name), ` (${fmtSize(f.size)})`])] : null) : null);
 }
 
@@ -135,9 +135,9 @@ function card(x) {
     x.pros ? h('div', {}, h('b', { class: 'up' }, '好处'), ' ', x.pros) : null,
     x.cons ? h('div', {}, h('b', { class: 'err' }, '代价'), ' ', x.cons) : null) : null,
   x.resolution ? h('div', { class: 'dres' }, h('b', {}, `处理结果（${x.state === 'dropped' ? '撤回' : '已结'}）`), h('div', { class: 'body' }, x.resolution)) : null,
-  x.verdict ? h('p', { class: 'muted dverdict' }, `${x.verdict_by || '开发者'} 定为${verdictText(x)} · ${fmtTime(x.verdict_at)}`) : null,
+  x.verdict ? h('p', { class: 'muted dverdict' }, `${x.verdict_by ? People.name(x.verdict_by) : '开发者'} 定为${verdictText(x)} · ${fmtTime(x.verdict_at)}`) : null,
   x.notes.map((n) => h('div', { class: 'msg ' + (n.author === 'claude' ? 'claude' : 'dev') },
-    h('b', {}, n.author === 'claude' ? 'Claude' : (n.account || '开发者')), ' ', h('span', { class: 'muted' }, fmtTime(n.created_at)),
+    h('b', {}, n.author === 'claude' ? 'Claude' : (n.account ? People.chip(n.account) : '开发者')), ' ', h('span', { class: 'muted' }, fmtTime(n.created_at)),
     h('div', { class: 'body' }, n.body))),
   closed ? null : h('div', { class: 'dform' }, ta,
     h('div', { class: 'vrow' },
@@ -490,5 +490,5 @@ async function sync(first) {
 setInterval(() => sync(), SYNC_MS);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
 window.addEventListener('focus', () => { if (Date.now() - lastSync > 3000) sync(); });
-api('/api/missions').then((d) => { document.getElementById('me').textContent = meText(d.me); }).catch(() => {});
+api('/api/missions').then((d) => { People.showMe(document.getElementById('me'), d.me); }).catch(() => {});
 sync(true);
