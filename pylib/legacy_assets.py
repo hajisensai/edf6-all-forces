@@ -29,14 +29,14 @@ def _cas(data: bytes) -> bytes:
 KEPT = ('.DDS',)   # members the same in all three games (every member of EDF5's 611 archives is a .dds or a .mdb)
 
 
-def _member(name: str, stored: bytes, map_part: bool) -> bytes:
+def _member(name: str, stored: bytes, map_part: bool, *, procedural: bool = False) -> bytes:
     ext = os.path.splitext(name)[1].upper()
     if ext in KEPT:
         return stored
     if ext not in ('.MDB', '.CAS'):
         raise ValueError(f'archive member {name}: no converter for {ext} members')
     raw = mdb.cmpl_decompress(stored)
-    out = mdb_legacy.mdb_from_legacy(raw, map_part=map_part) if ext == '.MDB' else _cas(raw)
+    out = mdb_legacy.mdb_from_legacy(raw, map_part=map_part, procedural=procedural) if ext == '.MDB' else _cas(raw)
     return mdb.cmpl_compress(out) if stored[:4] == b'CMPL' else out
 
 
@@ -53,11 +53,11 @@ def _read_archive(data: bytes) -> mdb.Rab:
     return rab
 
 
-def convert_archive(data: bytes, map_part: bool = False) -> bytes:
+def convert_archive(data: bytes, map_part: bool = False, *, rigid_models: frozenset[str] = frozenset()) -> bytes:
     """A RAB / MRAB with its models and animations converted, its textures as they were."""
     rab = _read_archive(data)
     for f in rab.files:
-        f.stored = _member(f.name, f.stored, map_part)
+        f.stored = _member(f.name, f.stored, map_part, procedural=f.name.lower() in rigid_models)
     # Members in the order they came, grouped by folder or not: 30 of 4.1's archives interleave TEXTURE members with
     # MODEL ones (OBJECT/DEIROI401.MRAB, ALIENTRAILER401.MRAB, ARMYANDENGINEER.MRAB) and so do 22 of EDF6's own, which
     # it loads (MAP/NW_HAIKYO601.RAB ...). Grouping is insert_member's invariant, for adding a member; nothing is added.

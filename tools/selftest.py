@@ -14045,6 +14045,32 @@ def edf41_trees_real() -> None:
         print('skip  edf41_trees_real: no EDF4.1 / EDF5 / EDF6 here')
         return
     g41, _g5, g6 = games
+    import edf41_maps
+    import legacy_assets
+    import mdb
+    mountain = bigmap.Marc.parse(map_legacy.mac_from_legacy(_game_read(g41, 'MAP/SK_SANGAKU01.MAC')))
+    trunks = edf41_maps.procedural_tree_models(mountain)
+    assert {'sk_tree10m01a.mdb', 'sk_sugi20ma.mdb'} <= trunks
+    assert 'sk_bush01a.mdb' not in trunks  # no procedural leaf particles
+    only_dead = bigmap.Marc(mountain.version, [(n, d) for n, d in mountain.files if n.endswith('09.trb')])
+    assert only_dead.files and not edf41_maps.procedural_tree_models(only_dead)
+    source = _game_read(g41, 'MAP/SK_SANGAKU01.RAB')
+    before = {f.name: f.stored for f in mdb.rab_read(legacy_assets.convert_archive(source, True)).files}
+    converted = mdb.rab_read(legacy_assets.convert_archive(source, True, rigid_models=trunks))
+    seen = set()
+    for f in converted.files:
+        if f.name.lower() not in trunks:
+            assert f.stored == before[f.name]
+            continue
+        seen.add(f.name.lower())
+        model = mdb.mdb_read(f.data)
+        for ob in model.objects:
+            for me in ob.meshes:
+                assert me.flags == bytes(4)
+                blend = next(e for e in me.elems if e.name == 'BLENDINDICES')
+                assert not any(me.vdata[blend.offset::me.vsize])
+                assert model.materials[me.material].shader in ('snd_BRDF_Map_Common', 'snd_Map_Simple_Clip')
+    assert seen == trunks
     trb41 = dict(map_legacy.parse_marc_lenient(_game_read(g41, 'MAP/NW_KASENJIKI01.MAC'))[1])
     for name, host in (('sk_tree10m01.trb', 'IG_2000MCITY'), ('sk_tree3m01.trb', 'NW_KITAGUNICITY')):
         six = bigmap.Marc.parse(_game_read(g6, f'MAP/{host}.MAC')).get(name)
