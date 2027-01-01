@@ -52,6 +52,40 @@ def address(at,target):
     assert x.address+x.size+x.operands[1].mem.disp==target,(hex(at),hex(target))
     checks+=1
 
+# The chassis spring uses the normal of the support triangle. Verify both
+# the live call site and the split feeding the original multiply + add.
+tilt=(ROOT/'src/edf41deiroi.cpp').read_text(encoding='utf8').split('bool InstallTiltLimit()',1)[1].split('\n}',1)[0]
+def block(label):
+    body=tilt.split('char '+label+'[]={',1)[1].split('};',1)[0]
+    return bytes(int(s,16) for s in re.findall(r'0x[0-9A-F]{2}',body))
+
+for at,name in [(0x31B275,'head'),(0x31B282,'stock'),(0x31B295,'scale'),(0x31B2B0,'add')]:
+    data=block(name)
+    assert img[at:at+len(data)]==data
+    checks+=1
+call(0x31F2E2,0x31C8F0)
+code=list(md.disasm(block('split'),0x31B282))
+assert [(i.mnemonic,i.op_str) for i in code[:3]]==[
+    ('movaps','xmm2, xmm0'),('minss','xmm0, xmm1'),('subss','xmm2, xmm0')]
+assert all(i.mnemonic=='nop' for i in code[3:]) and code[-1].address+code[-1].size==0x31B295
+def scalar(at):
+    i=instruction(at)
+    assert i.operands[1].mem.base==capstone.x86.X86_REG_RIP
+    return struct.unpack_from('<f',img,i.address+i.size+i.operands[1].mem.disp)[0]
+limit,spring=scalar(0x31B27A),scalar(0x31B295)
+assert abs(limit-1.4137167)<1e-6 and abs(spring-.02)<1e-7
+exact(0x31B2B0,'addss','xmm0, xmm2')
+previous=0.
+for n in range(18001):
+    angle=n*3.141592653589793/18000
+    bounded=min(angle,limit)
+    correction=bounded*spring+(angle-bounded)
+    assert 0<=correction-previous<.00018
+    assert angle-correction<=limit*(1-spring)+1e-12
+    if angle<=limit:assert correction==angle*spring
+    previous=correction
+    checks+=1
+
 source=(ROOT/'src/enemy_control_deiroi.cpp').read_text(encoding='utf8')
 for at,raw in re.findall(r'\{(0x[0-9A-F]+),\{([^}]+)\}\}',source):
     data=bytes(int(v,16) for v in raw.split(','))
