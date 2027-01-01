@@ -20,6 +20,45 @@ import perfrun
 import remote_live
 
 
+class FieldPreflight(unittest.TestCase):
+    def test_laptop_inventory_never_combines_profiles(self):
+        import remote_live_agent
+        with tempfile.TemporaryDirectory() as game:
+            active, resting = (Path(game, profile) for profile in ('Mods', 'Mods-AllForces'))
+            for root in (active, resting):
+                (root / 'MAP').mkdir(parents=True)
+                (root / '.edf6vc_files.json').touch()
+            for ext in ('MAC', 'MAD', 'STREAM'):
+                (active / 'MAP' / ('AF_STEELTIDE.' + ext)).touch()
+            (resting / 'MAP/AF_STEELTIDE.FRINGE').touch()
+            self.assertEqual(remote_live_agent.field_profiles(game), [])
+            (active / 'MAP/AF_STEELTIDE.FRINGE').touch()
+            self.assertEqual(remote_live_agent.field_profiles(game), ['Mods'])
+
+    def test_missing_or_mismatched_stream_fails_before_launch(self):
+        import streamworld
+        import streamworld_manifest as manifest
+        name = check.steel_tide.PLAIN
+        with tempfile.TemporaryDirectory() as temp:
+            mods = Path(temp)
+            (mods / 'MAP').mkdir()
+            with self.assertRaisesRegex(FileNotFoundError, 'AF_STEELTIDE.STREAM'):
+                check.prepare(temp, mods)
+            points = [1., 2.]
+            profile = SimpleNamespace(kind=1, seed=42, streamed_core=True, sea=0.,
+                                      x0=0, x1=100, z0=0, z1=100, cols=2, rows=2,
+                                      west=points, east=points, north=points, south=points, core=points * 2)
+            fringe = manifest.pack(name, profile)
+            (mods / f'MAP/{name}.FRINGE').write_bytes(fringe)
+            path = mods / f'MAP/{name}.STREAM'
+            pool = streamworld.pack_stream(streamworld.default_stream(streamworld.STEEL_POOL))
+            path.write_bytes(pool)
+            with self.assertRaisesRegex(ValueError, 'do not match'):
+                check.require_streamed_field(mods)
+            path.write_bytes(manifest.bind_pool(pool, fringe))
+            check.require_streamed_field(mods)
+
+
 class TemporaryGame(unittest.TestCase):
     def setUp(self):
         self.context = contextlib.ExitStack()

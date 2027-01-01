@@ -62,10 +62,25 @@ def sources() -> dict[str, Path]:
             FLEET: build / 'tools/EDF6LandBattleship.dll', AUTOPILOT: Path(perfrun.AUTOPILOT)}
 
 
+def require_streamed_field(mods: Path):
+    """Both scenes need STREAMWORLD live evidence. Do not launch on a plain-only install."""
+    import streamworld
+    import streamworld_manifest as manifest
+
+    name = steel_tide.PLAIN
+    stream = (mods / f'MAP/{name}.STREAM').read_bytes()
+    fringe = (mods / f'MAP/{name}.FRINGE').read_bytes()
+    manifest.inspect(name, fringe)
+    pool = streamworld.pack_stream(streamworld.default_stream(streamworld.pool_count(name)))
+    if stream != manifest.bind_pool(pool, fringe):
+        raise ValueError(f'{name}: streaming pool and terrain profile do not match')
+
+
 def prepare(game: str, mods: Path):
     # We need the installed map to match before either entry. The ant scene
     # deliberately has no battle units. For the second entry restore the
     # version-matched mission and spawn points together under the drive gate.
+    require_streamed_field(mods)
     make_land_battleship.plugin()
     if not steel_airfield.aligned((mods / MAP).read_bytes()):
         raise ValueError('The installed Steel Tide airfield does not match this build')
