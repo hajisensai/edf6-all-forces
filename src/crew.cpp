@@ -1020,11 +1020,11 @@ void SlowLog(int cls,const void* v,LONGLONG stock,LONGLONG plugin) noexcept {
 ULONGLONG tickFrame=0;
 // Diagnostics of things under the ground (the user, 2026-10-04: everything falls through it now and then, the
 // player too; the RE found no single cause, docs/re/bigworld-re.md): an object is under the terrain when a map ray
-// from kProbeUp over it comes down on ground more than kUnder over it, and nothing is under it within kUnderFloor
+// from kProbeUp over it hits a fixed floor above it and there is no fixed floor below, as in recovery
 // (a bridge or a roof over it has ground under it too). Each object's going under and coming back up is logged
 // (UNDERGROUND), at most one line per kUnderLogMs: where, the surface over it, its fall speed, a soldier's support
 // state; coming up, the jump (the game's put-back, 0x5A9E50, moves a vehicle up but keeps its fall speed).
-constexpr float kProbeUp=400.0f,kUnder=2.5f,kUnderFloor=20.0f;
+constexpr float kProbeUp=400.0f;
 constexpr ULONGLONG kUnderLogMs=5000,kUnderEveryMs=100;
 constexpr std::size_t kHumanSupport=0x711;   // CharacterControl_Walk +0x91: 2 on the ground, 1 sliding, 0 in the air
 struct UnderWatch { const void* object; float y; ULONGLONG ms,loggedAt; bool under; };
@@ -1039,6 +1039,7 @@ ULONGLONG playerRecoverFailMs=0;
 OriginShiftHook undergroundOriginShift([](const float* off) noexcept {
     underground::ShiftOrigin(playerRecover,off);
     underground::ShiftOrigin(vehicleRecover,off);
+    if(off)for(auto& w:underWatch)if(w.ms)w.y+=off[1];
 });
 
 bool HumanInVehicle(const unsigned char* human) noexcept {
@@ -1052,6 +1053,24 @@ bool PlayerRidesVehicle(unsigned char* v) noexcept {
     return false;
 }
 
+void ProbeFloors(underground::Sample& s,bool needBelow) noexcept {
+    const float* p=s.pos;
+    const float upFrom[3]={p[0],p[1]+kProbeUp,p[2]},upTo[3]={p[0],p[1]-1.0f,p[2]};
+    float aboveHit[3]{};
+    if(MapGroundRay(upFrom,upTo,aboveHit)>=0.0f && std::isfinite(aboveHit[1])) {
+        s.hasSurfaceAbove=true;
+        s.surfaceAboveY=aboveHit[1];
+    }
+    // A new diagnostic track without overhead needs no second ray.
+    if(!needBelow && !underground::Overhead(s))return;
+    const float down[3]={p[0],p[1]-3000.0f,p[2]};
+    float belowHit[3]{};
+    if(MapGroundRay(p,down,belowHit)>=0.0f && std::isfinite(belowHit[1])) {
+        s.hasGroundBelow=true;
+        s.groundClearance=p[1]-belowHit[1];
+    }
+}
+
 underground::Sample SampleUnderground(const unsigned char* obj,bool isHuman,ULONGLONG ms) noexcept {
     underground::Sample s{};
     const float* p=reinterpret_cast<const float*>(obj+kPosition);
@@ -1061,19 +1080,8 @@ underground::Sample SampleUnderground(const unsigned char* obj,bool isHuman,ULON
     s.pos[0]=p[0];s.pos[1]=p[1];s.pos[2]=p[2];
     s.valid=true;
     s.ms=ms;
-    const float down[3]={p[0],p[1]-3000.0f,p[2]};
-    float belowHit[3]{};
-    if(MapGroundRay(p,down,belowHit)>=0.0f && std::isfinite(belowHit[1])) {
-        s.hasGroundBelow=true;
-        s.groundClearance=p[1]-belowHit[1];
-    }
-    const float upFrom[3]={p[0],p[1]+kProbeUp,p[2]},upTo[3]={p[0],p[1]-1.0f,p[2]};
-    float aboveHit[3]{};
-    if(MapGroundRay(upFrom,upTo,aboveHit)>=0.0f && std::isfinite(aboveHit[1])) {
-        s.hasSurfaceAbove=true;
-        s.surfaceAboveY=aboveHit[1];
-    }
-    const bool overhead=s.hasSurfaceAbove && (s.surfaceAboveY>p[1]+underground::kUnderOverhead);
+    ProbeFloors(s,true);
+    const bool overhead=underground::Overhead(s);
     s.grounded=isHuman ? (At<unsigned char>(obj,kHumanSupport)==2)
                        : (s.hasGroundBelow && !overhead && s.groundClearance>=underground::kSafeClearanceMin &&
                           s.groundClearance<=underground::kSafeClearanceMax);
@@ -1094,33 +1102,31 @@ UnderWatch& WatchOf(const void* object) noexcept {
     return *oldest;
 }
 
-bool UnderTerrain(const float* p,float* top) noexcept {
-    const float from[3]={p[0],p[1]+kProbeUp,p[2]},to[3]={p[0],p[1]-1.0f,p[2]};
-    float hit[3];
-    if(MapRay(from,to,hit)<0.0f || !(hit[1]>p[1]+kUnder))return false;
-    const float below=GroundClearance(p);
-    *top=hit[1];
-    return below==kNoGround || below>kUnderFloor;
-}
-
 void WatchUnder(const unsigned char* object,const char* what,const unsigned char* human) noexcept {
     const float* p=reinterpret_cast<const float*>(object+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return;
     const ULONGLONG ms=GameMs();
     UnderWatch& w=WatchOf(object);
     if(w.ms && ms-w.ms<kUnderEveryMs)return;   // two rays an object a kUnderEveryMs, not a frame
-    float top=0.0f;
-    bool under=UnderTerrain(p,&top);
-    if(w.under && !under) {
-        // Falling beyond the overhead ray's reach does not mean the object came back up.
-        const float below=GroundClearance(p);
-        under=!(below!=kNoGround && below<=kUnderFloor);
+    if(!StreamWorldRouteReady(p)) {
+        w.ms=0;w.under=false;
+        return;
     }
+    underground::Sample sample{};
+    sample.valid=true;
+    sample.pos[0]=p[0];sample.pos[1]=p[1];sample.pos[2]=p[2];
+    ProbeFloors(sample,w.under);
+    const bool under=underground::UnderTerrain(sample,w.under);
     const float dt=w.ms && ms>w.ms ? static_cast<float>(ms-w.ms)*0.001f : 0.0f,vy=dt>0.0f ? (p[1]-w.y)/dt : 0.0f;
     if(under!=w.under && ms-w.loggedAt>=kUnderLogMs) {
         w.loggedAt=ms;
-        if(under)Log("UNDERGROUND %s %p went under the ground at (%.1f,%.1f,%.1f): the surface %.1f m over it, falling %.1f m/s%s%d",
-                     what,object,p[0],p[1],p[2],top-p[1],-vy,human ? ", support " : "",human ? At<unsigned char>(human,kHumanSupport) : 0);
+        if(under) {
+            const float above=sample.surfaceAboveY-p[1];
+            if(human)Log("UNDERGROUND %s %p went under the ground at (%.1f,%.1f,%.1f): the surface %.1f m over it, falling %.1f m/s, support %d",
+                         what,object,p[0],p[1],p[2],above,-vy,At<unsigned char>(human,kHumanSupport));
+            else Log("UNDERGROUND %s %p went under the ground at (%.1f,%.1f,%.1f): the surface %.1f m over it, falling %.1f m/s",
+                     what,object,p[0],p[1],p[2],above,-vy);
+        }
         else Log("UNDERGROUND %s %p came back up to (%.1f,%.1f,%.1f): %.0f m in %.2f s",what,object,p[0],p[1],p[2],p[1]-w.y,dt);
     }
     w.under=under;w.y=p[1];w.ms=ms;

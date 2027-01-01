@@ -32,6 +32,19 @@ ug::Sample BaseSample(const void* obj,std::uint64_t ms) {
 }  // namespace
 
 int main() {
+    {
+        ug::Sample s{};
+        s.valid=true;s.hasSurfaceAbove=true;s.surfaceAboveY=259.1f;
+        s.hasGroundBelow=true;s.groundClearance=80.f;
+        Check(!ug::UnderTerrain(s,false),"flight under a high roof is not a fall");
+        s.hasGroundBelow=false;
+        Check(ug::UnderTerrain(s,false),"fixed floor overhead with void below");
+        s.hasSurfaceAbove=false;
+        Check(ug::UnderTerrain(s,true),"fall beyond upper ray is not a return");
+        Check(!ug::UnderTerrain(s,false),"open sky alone is not proof");
+        s.valid=false;
+        Check(!ug::UnderTerrain(s,true),"unpublished block invalidates the diagnostic");
+    }
     const int objA=1,objB=2;
     ug::State st{};
 
