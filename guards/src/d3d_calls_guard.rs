@@ -10,7 +10,17 @@ pub fn run(r: &Repo) -> Res {
     for folder in ["src", "autoturret", "common"] {
         for path in r.list(folder, extensions, true)? {
             let src = r.src(&path)?;
-            r.expect(!network.is_match(&src.code), format!("{path}: network API in a local-only plugin"));
+            if path == "src/feedback_send.cpp" {
+                // The user-submitted feedback courier is the sole HTTP owner. It must stay separate from recording.
+                r.expect(!re!(r"(?i)d3d_?calls|wininet|internetopen|urldownload|wsastartup").is_match(&src.code)
+                    && src.mask.matches("WinHttpConnect(").count() == 1
+                    && src.mask.matches("WinHttpOpenRequest(").count() == 1
+                    && src.code.contains(r#"WinHttpConnect(session.h,port ? L"127.0.0.1" : kHost,"#)
+                    && src.code.contains(r#"WinHttpOpenRequest(connection.h,L"POST",kPath,"#),
+                    "feedback: only the explicit feedback POST, no recording access");
+            } else {
+                r.expect(!network.is_match(&src.code), format!("{path}: network API outside the feedback courier"));
+            }
             if path != OWNER {
                 let declarations = match path.as_str() {
                     "src/d3d_calls/record.h" | "src/d3d_calls/record.cpp" =>
