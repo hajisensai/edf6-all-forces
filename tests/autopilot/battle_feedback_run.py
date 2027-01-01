@@ -89,11 +89,15 @@ def validate_active(mods, expected):
             raise ValueError(f'Unexpected active input {name}')
 
 
-def _until(game, gate, seen, seconds, condition, waiting_for):
+def _until(game, gate, seen, seconds, condition, waiting_for, *, transition=False):
     end = time.monotonic() + seconds
     while gate.state == drive.Gate.OPEN and time.monotonic() < end:
         rows = drive.rows(game)[seen:]
         for row in rows:
+            # RUNNING confirms a menu selection before the plugin has bound
+            # the field. A later visit to the same row is a different scene.
+            if not transition and (' CYCLE 1/1 ' in row or ' CYCLE done:' in row):
+                raise RuntimeError(f'Mission left before {waiting_for}')
             if any(bad in row for bad in (*drive.ENTRY_FAILED, ' MUSHROOM QA refused', ' MUSHROOM QA protect:')):
                 raise RuntimeError(f'Game refused {waiting_for}')
         match = condition(rows)
@@ -130,7 +134,7 @@ def _entered(game, gate, read, seen, target):
         return None
 
     entered = _until(game, gate, seen, 150, ready, 'protected mission and rescue aircraft')
-    seen = len(drive.rows(game))
+    # Keep the entry boundary. Advancing it here could swallow a late exit.
     drive.command(game, 'probe mushroom protect', gate)
     _until(game, gate, seen, 15, lambda rows: any(map(protected, rows)), 'local mission armour')
     drive.key(game, 'enter', 350, gate)
@@ -145,7 +149,7 @@ def _transition(game, gate, seen):
         left = any(' CYCLE 1/1 left: Result_Offline skipped' in row for row in rows)
         entered = any(' CYCLE 1/1 entered: the mission runs (row 8)' in row for row in rows)
         return left and entered and any(' CYCLE done: left and entered again 1 times' in row for row in rows)
-    _until(game, gate, seen, 270, back, 'protected return to the combined-arms mission')
+    _until(game, gate, seen, 270, back, 'protected return to the combined-arms mission', transition=True)
     boundary = len(drive.rows(game))
     drive.command(game, 'running\n' + drive.cycle_command(1, 900, False), gate)
     return boundary
@@ -321,9 +325,13 @@ def replay(out: Path):
     scenes, signals = {}, {}
     full = (out/'vehiclecrew.log').read_bytes()
     auto = (out/'autopilot.log').read_bytes()
-    if (data['logs'] != {'vehiclecrew.log': digest(full), 'autopilot.log': digest(auto)} or
-            LOG_LOST in full or full.count(DEPLOYED) != len(SCENES)):
+    logs_intact = (data['logs'] == {'vehiclecrew.log': digest(full), 'autopilot.log': digest(auto)}
+                   and LOG_LOST not in full)
+    if not logs_intact:
         problems.append('full logs missing or changed')
+    deployments = full.count(DEPLOYED)
+    if deployments != len(SCENES):
+        problems.append(f'expected two deployments, observed {deployments}')
     rows = auto.decode('utf-8-sig', errors='replace').splitlines()
     if drive.muted_log_fault(rows):
         problems.append('no evidence of continuous mute')
@@ -331,11 +339,16 @@ def replay(out: Path):
     if len(split) != 1 or any(' CYCLE failed' in row or ' CYCLE refused' in row for row in rows):
         problems.append('missing protected mission transition')
     offset = 0
-    if (data.get('format') != 1 or data.get('settings') != list(SETTINGS) or 'error' in data
-            or type(data.get('driver')) is not int or data['driver'] != 0 or data.get('journal') is not False
-            or data.get('running') is not False or data.get('unrestored') != [] or data.get('before') != data.get('after')
-            or set(data['before']) != set(sources()) | {perfrun.INI_DEST, MAP, *PAIR}):
-        problems.append('driver, settings or restoration failed')
+    restored = (data.get('journal') is False and data.get('running') is False and data.get('unrestored') == []
+                and isinstance(data.get('before'), dict) and data['before'] == data.get('after')
+                and set(data['before']) == set(sources()) | {perfrun.INI_DEST, MAP, *PAIR})
+    if not restored:
+        problems.append('original files or game state not restored')
+    if (data.get('format') != 1 or data.get('settings') != list(SETTINGS)
+            or type(data.get('driver')) is not int or data['driver'] != 0):
+        problems.append('driver or settings failed')
+    if 'error' in data:
+        problems.append('observation aborted')
     if (set(data['inputs']) != set(sources()) | {perfrun.INI_DEST, MAP} or data['content'] <= 0
             or not all(HASH.fullmatch(v or '') for v in [data['engine'], *data['inputs'].values()])
             or data['inputs'][MAP] != data['before'][MAP] or data['before'][AUTOPILOT] is not None):
@@ -380,6 +393,7 @@ def replay(out: Path):
     # These are separate questions. A successful transfer, or a nonblank
     # screenshot, does not prove a swallow, a physics diagnosis or a fix.
     return dict(scope='burrow_and_worm_events', capture_ok=not problems, problems=problems, scenes=scenes,
+                restored=restored, logs_intact=logs_intact, deployments=deployments,
                 measurements=signals, needs_visual_review=True,
                 verified=not problems and all(s['verified'] for s in scenes.values()))
 

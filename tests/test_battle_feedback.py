@@ -203,6 +203,39 @@ class TemporaryGame(unittest.TestCase):
         self.assertEqual(self.entry, 0)
         self.assertIn(check.FLEET, json.loads((self.out/'receipt.json').read_bytes())['unrestored'])
 
+    def test_withdrawal_ends_rescue_wait_and_keeps_restoration_verifiable(self):
+        original = self.entered
+
+        def no_aircraft(game):
+            original(game)
+            self.log.write_bytes(self.log.read_bytes().replace(b'COMBINED_ARMS bound CSAR', b'waiting'))
+
+        with patch.object(self, 'entered', side_effect=no_aircraft):
+            self.assertEqual(self.go(), 1)
+        self.restored()
+        self.assertEqual(self.clock, 90)
+        self.assertFalse(any('MUSHROOM QA' in row for row in self.rows))
+        proof = check.replay(self.out)
+        self.assertTrue(proof['restored'])
+        self.assertTrue(proof['logs_intact'])
+        self.assertEqual(proof['deployments'], 0)
+        self.assertIn('expected two deployments, observed 0', proof['problems'])
+        self.assertFalse(proof['capture_ok'])
+        self.assertFalse(proof['verified'])
+
+    def test_reentry_cannot_supply_previous_rescue_or_armour(self):
+        gate = drive.Gate()
+        self.rows = [' RANGE mode 2 (content id 6) made current',
+                     ' RUNNING: the mission runs (row 8, difficulty 1, mode 2, content id 6)',
+                     ' CYCLE 0/1 entered: the mission runs (row 8)',
+                     ' CYCLE 1/1 leaving: MissionMgr::End(ABORT)',
+                     ' CYCLE 1/1 entered: the mission runs (row 8)']
+        with patch.object(drive, 'command') as command, patch.object(drive, 'key') as key:
+            with self.assertRaisesRegex(RuntimeError, 'Mission left before'):
+                check._entered(str(self.game), gate, lambda: b'COMBINED_ARMS bound CSAR', 0, (8, 6))
+            command.assert_not_called()
+            key.assert_not_called()
+
     def test_protection_is_mandatory(self):
         self.reject_protect = True
         self.assertEqual(self.go(), 1)
