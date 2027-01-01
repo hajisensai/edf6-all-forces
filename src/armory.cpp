@@ -1208,6 +1208,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         latched=AnyHeld(ReadInput(toggleDown,ar::nav::Typing(hub,hubDef)));
         return latched;
     }
+    screenSeen.store((GetTickCount64()<<1)|(openRoomNow ? 1u : 0u));   // every frame it is up, not only as it opened
     hubDef.home=homeOn.load() && !hubDef.lobby;
     if(!hasInput && hubDef.home && arrival==ar::Arrival::none) {
         // Something of the game's over the screen (a dialog, a sub-screen, a transition): 整备 is the screen's picture, so

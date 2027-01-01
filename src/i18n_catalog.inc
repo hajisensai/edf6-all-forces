@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1175
+inline constexpr Entry kPack_en[]={   // en: 1176
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -28,7 +28,6 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0x053663705FACEC5Dull,L"Armored Colonist"},   // 装甲青蛙
     {0x055198426E8EB26Cull,L"Step and Chop Right"},   // 踏步右劈
     {0x0562EDEAFEB9FE62ull,L"The room's mission pack is \"%ls\". It is installed here, but %d of its missions have missing assets and the mission-select hook that locks them is not installed (log: HOOK ported missions=0), so this mission pack cannot be used.\n\nPlease send the log to the author."},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
-    {0x05738B7D4662870Cull,L"    %d more settings, log and version files"},   //     另外 %d 个设置、日志和版本文件
     {0x058A0EC6688FE829ull,L"Leaping Strike"},   // 跃击
     {0x059A2E8F460FE783ull,L"Clear search"},   // 清空搜索
     {0x05E19B40DED97B51ull,L"Cosmonaut Captain"},   // 异星航天员（队长）
@@ -58,6 +57,7 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0x09E4D31D03A6824Dull,L"Select Mission"},   // 选择任务
     {0x09EFE1C0561B7350ull,L"Could not load rescue crew weapons"},   // 救援机组的武器无法载入
     {0x0A15B97A080E9921ull,L"Unknown engine: "},   // 未知的引擎：
+    {0x0A82509E1EB2E7FBull,L"Logs (compressed, %d files)"},   // 日志包（压缩后，%d 份）
     {0x0A9C0902C948BDABull,L"Forward airfield repairs and rearming complete."},   // 前线机场装填与维修完成！
     {0x0ADD6D07B72F77DBull,L"Ally"},   // 友
     {0x0AF471CBB53C40D3ull,L"Target or abilities changed. Select again."},   // 目标或技能列表已变化，请重新选择
@@ -319,7 +319,6 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0x47053CBB2A358368ull,L"Drill transport surfacing"},   // 钻地运兵车正在钻出地面
     {0x475F61D8EA9FF173ull,L"Panel: Sustained Attack"},   // 面板持续攻击
     {0x47C8C8CEADD08028ull,L"Left Sweep"},   // 左手横扫
-    {0x48200FD43A128218ull,L"Logs and settings are sent as they are. They may contain player names, Steam IDs, room details and folder paths on this PC. Only the developers can see them."},   // 日志和设置原样发送，里面可能有玩家名、Steam 编号、房间信息和电脑里的文件夹路径。只有开发者看得到。
     {0x48251B13D8EC8D86ull,L"Imperial UFO"},   // 帝国 UFO（飞）
     {0x4848968D105157E8ull,L"Ranger (Shotgun)"},   // 突击兵（霰弹）
     {0x48E776CBA4FC4FE6ull,L"Ranger (Rocket)"},   // 突击兵（火箭）
@@ -353,6 +352,7 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0x4E4502FC996FD711ull,L"Say something"},   // 说点什么
     {0x4E590C25AF1FD799ull,L"X-Morph Grasshopper Assault Trooper"},   // X-Morph 蚱蜢突击步兵
     {0x4E6B46017D3DBFAEull,L"Unknown hull: "},   // 未知的车体：
+    {0x4E9FA0862349BF4Bull,L"System"},   // 系统
     {0x4EBAE0EFC1ACDC54ull,L"Generator already running"},   // 生成器已在运行
     {0x4EDAC9B27AFA98A7ull,L"EDF4.1 Mothership"},   // EDF4.1 母舰
     {0x4EE7DF7AA55E65B7ull,L"Action 4"},   // 动作四
@@ -421,6 +421,7 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0x5DAC67E64006B186ull,L"Main Cannon: Deploy"},   // 展开主炮
     {0x5DD97F73BBF4AE3Full,L"Squad %d · %d / %d"},   // 第%d小队 · %d / %d 人
     {0x5E2DFDC666FD126Dull,L"Screenshot"},   // 截图
+    {0x5F0766E1298137C4ull,L"The screenshot could not be saved and is not attached"},   // 截图没能保存，这次不附图
     {0x5F69262DE7D29A88ull,L"Helicarrier (Support)"},   // 空中航母（支援呼叫）
     {0x5F7C718FB18D03EBull,L"Flak Tank 603"},   // 高射炮车 603
     {0x5FADC6A77ED88A23ull,L"Disable recognized units"},   // 按已识别的停用
@@ -994,6 +995,7 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0xD7ABED065D5C79D4ull,L"First tank item must be HE or AP"},   // 坦克的第一项是主炮 HE 或 AP
     {0xD7BCD55788DD3CC2ull,L"4.1 Hector HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
     {0xD7CA6D5788E8C966ull,L"4.1 Hector HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD7CB3AC94D4F2E6Bull,L"Direct-link passphrase and addresses: only whether they are set. IP addresses become code names. Other logs and settings are sent as they are and may contain player names, Steam IDs, room details and folder paths. Only the developers see them."},   // 直连暗号和直连地址只写有没有设置，IP 地址换成代号。其余日志和设置原样发送，可能有玩家名、Steam 编号、房间信息和...
     {0xD7CC81CFB220D9DAull,L"My Vehicles"},   // 我召唤的载具
     {0xD8235EE628E694EEull,L"Support vehicle parachuting in with crew aboard"},   // 支援载具正在伞降，机组已在车内
     {0xD871FC265C086167ull,L"Invalid right shoulder: "},   // 右肩装不了：
@@ -1149,7 +1151,6 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0xF9DAEBF92EC9260Cull,L"Host declined support: conditions or resources unavailable"},   // 开房者拒绝了本机支援请求：环境、资源或当前部署条件不满足
     {0xFB0FA9056374CD4Eull,L"Current mission"},   // 当前任务
     {0xFB64A574175001CAull,L"Invalid slot 1: "},   // 第 1 槽装不了：
-    {0xFB701B668EB96DDCull,L"Logs (compressed)"},   // 日志包（压缩后）
     {0xFBB3E7455E1F0AE8ull,L"X-Morph Jaguar S Tank"},   // X-Morph 美洲虎 S 型坦克
     {0xFC02F0AEC4C89D9Bull,L"Unit has no configurable hardpoints"},   // 该单位没有可配置的挂点
     {0xFC33F205B4402202ull,L" (extended weapon tracking unavailable)"},   // （扩展武器记录的补丁没有装上）
@@ -1180,7 +1181,7 @@ inline constexpr Entry kPack_en[]={   // en: 1175
     {0xFFC35BDEA71D655Dull,L"Support Aircraft"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1176
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1205,7 +1206,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0x053663705FACEC5Dull,L"裝甲青蛙"},   // 装甲青蛙
     {0x055198426E8EB26Cull,L"踏步右劈"},   // 踏步右劈
     {0x0562EDEAFEB9FE62ull,L"房間的任務包是「%ls」。本機裝了它，但它有 %d 關缺資源，而鎖住這些關的選關鉤子沒有裝上（日誌 HOOK ported missions=0），所以不能使用這個任務包。\n\n請把日誌發給作者。"},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
-    {0x05738B7D4662870Cull,L"    另外 %d 個設定、記錄和版本檔"},   //     另外 %d 个设置、日志和版本文件
     {0x058A0EC6688FE829ull,L"躍擊"},   // 跃击
     {0x059A2E8F460FE783ull,L"清空搜尋"},   // 清空搜索
     {0x05E19B40DED97B51ull,L"異星航天員（隊長）"},   // 异星航天员（队长）
@@ -1235,6 +1235,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0x09E4D31D03A6824Dull,L"選擇任務"},   // 选择任务
     {0x09EFE1C0561B7350ull,L"救援機組的武器無法載入"},   // 救援机组的武器无法载入
     {0x0A15B97A080E9921ull,L"未知的引擎："},   // 未知的引擎：
+    {0x0A82509E1EB2E7FBull,L"記錄檔（壓縮後，%d 份）"},   // 日志包（压缩后，%d 份）
     {0x0A9C0902C948BDABull,L"前線機場裝填與維修完成！"},   // 前线机场装填与维修完成！
     {0x0ADD6D07B72F77DBull,L"友"},   // 友
     {0x0AF471CBB53C40D3ull,L"目標或技能列表已變化，請重新選擇"},   // 目标或技能列表已变化，请重新选择
@@ -1496,7 +1497,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0x47053CBB2A358368ull,L"鑽地運兵車正在鑽出地面"},   // 钻地运兵车正在钻出地面
     {0x475F61D8EA9FF173ull,L"面板持續攻擊"},   // 面板持续攻击
     {0x47C8C8CEADD08028ull,L"左手橫掃"},   // 左手横扫
-    {0x48200FD43A128218ull,L"記錄檔和設定原樣傳送，裡面可能有玩家名、Steam 編號、房間資訊和電腦裡的資料夾路徑。只有開發者看得到。"},   // 日志和设置原样发送，里面可能有玩家名、Steam 编号、房间信息和电脑里的文件夹路径。只有开发者看得到。
     {0x48251B13D8EC8D86ull,L"帝國 UFO（飛）"},   // 帝国 UFO（飞）
     {0x4848968D105157E8ull,L"突擊兵（霰彈）"},   // 突击兵（霰弹）
     {0x48E776CBA4FC4FE6ull,L"突擊兵（火箭）"},   // 突击兵（火箭）
@@ -1530,6 +1530,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0x4E4502FC996FD711ull,L"說點什麼"},   // 说点什么
     {0x4E590C25AF1FD799ull,L"X-Morph 蚱蜢突擊步兵"},   // X-Morph 蚱蜢突击步兵
     {0x4E6B46017D3DBFAEull,L"未知的車體："},   // 未知的车体：
+    {0x4E9FA0862349BF4Bull,L"系統"},   // 系统
     {0x4EBAE0EFC1ACDC54ull,L"生成器已在執行"},   // 生成器已在运行
     {0x4EDAC9B27AFA98A7ull,L"EDF4.1 母艦"},   // EDF4.1 母舰
     {0x4EE7DF7AA55E65B7ull,L"動作四"},   // 动作四
@@ -1598,6 +1599,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0x5DAC67E64006B186ull,L"展開主砲"},   // 展开主炮
     {0x5DD97F73BBF4AE3Full,L"第%d小隊 · %d / %d 人"},   // 第%d小队 · %d / %d 人
     {0x5E2DFDC666FD126Dull,L"截圖"},   // 截图
+    {0x5F0766E1298137C4ull,L"截圖沒能儲存，這次不附圖"},   // 截图没能保存，这次不附图
     {0x5F69262DE7D29A88ull,L"空中航母（支援呼叫）"},   // 空中航母（支援呼叫）
     {0x5F7C718FB18D03EBull,L"高射炮車 603"},   // 高射炮车 603
     {0x5FADC6A77ED88A23ull,L"按已識別的停用"},   // 按已识别的停用
@@ -2171,6 +2173,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0xD7ABED065D5C79D4ull,L"坦克的第一項是主砲 HE 或 AP"},   // 坦克的第一项是主炮 HE 或 AP
     {0xD7BCD55788DD3CC2ull,L"4.1 赫克託 HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
     {0xD7CA6D5788E8C966ull,L"4.1 赫克託 HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD7CB3AC94D4F2E6Bull,L"直連暗號和直連位址只寫有沒有設定，IP 位址換成代號。其餘記錄和設定原樣傳送，可能有玩家名、Steam 編號、房間資訊和資料夾路徑。只有開發者看得到。"},   // 直连暗号和直连地址只写有没有设置，IP 地址换成代号。其余日志和设置原样发送，可能有玩家名、Steam 编号、房间信息和...
     {0xD7CC81CFB220D9DAull,L"我召喚的載具"},   // 我召唤的载具
     {0xD8235EE628E694EEull,L"支援載具正在傘降，乘員已在車內"},   // 支援载具正在伞降，机组已在车内
     {0xD871FC265C086167ull,L"右肩裝不了："},   // 右肩装不了：
@@ -2326,7 +2329,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0xF9DAEBF92EC9260Cull,L"開房者拒絕了本機支援請求：環境、資源或當前部署條件不滿足"},   // 开房者拒绝了本机支援请求：环境、资源或当前部署条件不满足
     {0xFB0FA9056374CD4Eull,L"當前任務"},   // 当前任务
     {0xFB64A574175001CAull,L"第 1 槽裝不了："},   // 第 1 槽装不了：
-    {0xFB701B668EB96DDCull,L"記錄檔（壓縮後）"},   // 日志包（压缩后）
     {0xFBB3E7455E1F0AE8ull,L"X-Morph 美洲虎 S 型坦克"},   // X-Morph 美洲虎 S 型坦克
     {0xFC02F0AEC4C89D9Bull,L"該單位沒有可配置的掛點"},   // 该单位没有可配置的挂点
     {0xFC33F205B4402202ull,L"（擴充套件武器記錄的補丁沒有裝上）"},   // （扩展武器记录的补丁没有装上）
@@ -2357,7 +2359,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1175
     {0xFFC35BDEA71D655Dull,L"支援飛機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1175
+inline constexpr Entry kPack_ja[]={   // ja: 1176
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2382,7 +2384,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0x053663705FACEC5Dull,L"装甲コロニスト"},   // 装甲青蛙
     {0x055198426E8EB26Cull,L"踏み込み右チョップ"},   // 踏步右劈
     {0x0562EDEAFEB9FE62ull,L"ルームのミッションパックは「%ls」です。このPCにはインストールされていますが、%d ステージでリソースが不足しており、それらをロックするステージ選択フックが組み込まれていません（ログ HOOK ported missions=0）。そのためこのミッションパックは使用できません。\n\nログを作者に送ってください。"},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
-    {0x05738B7D4662870Cull,L"    ほか設定・ログ・バージョン情報 %d 件"},   //     另外 %d 个设置、日志和版本文件
     {0x058A0EC6688FE829ull,L"跳躍攻撃"},   // 跃击
     {0x059A2E8F460FE783ull,L"検索をクリア"},   // 清空搜索
     {0x05E19B40DED97B51ull,L"異星コスモノーツ（隊長）"},   // 异星航天员（队长）
@@ -2412,6 +2413,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0x09E4D31D03A6824Dull,L"ミッション選択"},   // 选择任务
     {0x09EFE1C0561B7350ull,L"救援クルーの武器を読み込めません"},   // 救援机组的武器无法载入
     {0x0A15B97A080E9921ull,L"不明なエンジン："},   // 未知的引擎：
+    {0x0A82509E1EB2E7FBull,L"ログ（圧縮後、%d 件）"},   // 日志包（压缩后，%d 份）
     {0x0A9C0902C948BDABull,L"前線飛行場の装填と整備が完了しました！"},   // 前线机场装填与维修完成！
     {0x0ADD6D07B72F77DBull,L"味方"},   // 友
     {0x0AF471CBB53C40D3ull,L"目標またはスキル一覧が変化しました。選び直してください"},   // 目标或技能列表已变化，请重新选择
@@ -2673,7 +2675,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0x47053CBB2A358368ull,L"地中輸送車が地上に出ます"},   // 钻地运兵车正在钻出地面
     {0x475F61D8EA9FF173ull,L"パネルで継続攻撃"},   // 面板持续攻击
     {0x47C8C8CEADD08028ull,L"左手なぎ払い"},   // 左手横扫
-    {0x48200FD43A128218ull,L"ログと設定はそのまま送られます。プレイヤー名、Steam ID、部屋の情報、PC内のフォルダーのパスが含まれることがあります。見られるのは開発者だけです。"},   // 日志和设置原样发送，里面可能有玩家名、Steam 编号、房间信息和电脑里的文件夹路径。只有开发者看得到。
     {0x48251B13D8EC8D86ull,L"帝国UFO（飛行）"},   // 帝国 UFO（飞）
     {0x4848968D105157E8ull,L"レンジャー（ショットガン）"},   // 突击兵（霰弹）
     {0x48E776CBA4FC4FE6ull,L"レンジャー（ロケット）"},   // 突击兵（火箭）
@@ -2707,6 +2708,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0x4E4502FC996FD711ull,L"メッセージを入力"},   // 说点什么
     {0x4E590C25AF1FD799ull,L"X-Morph グラスホッパー突撃歩兵"},   // X-Morph 蚱蜢突击步兵
     {0x4E6B46017D3DBFAEull,L"不明な車体："},   // 未知的车体：
+    {0x4E9FA0862349BF4Bull,L"システム"},   // 系统
     {0x4EBAE0EFC1ACDC54ull,L"ジェネレーターはすでに実行中です"},   // 生成器已在运行
     {0x4EDAC9B27AFA98A7ull,L"EDF4.1 母艦"},   // EDF4.1 母舰
     {0x4EE7DF7AA55E65B7ull,L"アクション4"},   // 动作四
@@ -2775,6 +2777,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0x5DAC67E64006B186ull,L"主砲を展開"},   // 展开主炮
     {0x5DD97F73BBF4AE3Full,L"第%d分隊 · %d / %d 人"},   // 第%d小队 · %d / %d 人
     {0x5E2DFDC666FD126Dull,L"画像"},   // 截图
+    {0x5F0766E1298137C4ull,L"画像を保存できなかったため、今回は添付しません"},   // 截图没能保存，这次不附图
     {0x5F69262DE7D29A88ull,L"ヘリキャリア（空中母艦）（支援要請）"},   // 空中航母（支援呼叫）
     {0x5F7C718FB18D03EBull,L"高射砲車 603"},   // 高射炮车 603
     {0x5FADC6A77ED88A23ull,L"認識できたものを停止にする"},   // 按已识别的停用
@@ -3348,6 +3351,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0xD7ABED065D5C79D4ull,L"戦車の最初の項目は主砲の HE または AP です"},   // 坦克的第一项是主炮 HE 或 AP
     {0xD7BCD55788DD3CC2ull,L"4.1 ヘクトル HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
     {0xD7CA6D5788E8C966ull,L"4.1 ヘクトル HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD7CB3AC94D4F2E6Bull,L"直接接続の合言葉とアドレスは設定の有無だけ、IPアドレスは記号に置き換えて送ります。ほかのログと設定はそのままで、プレイヤー名、Steam ID、部屋の情報、フォルダーのパスを含むことがあります。見られるのは開発者だけです。"},   // 直连暗号和直连地址只写有没有设置，IP 地址换成代号。其余日志和设置原样发送，可能有玩家名、Steam 编号、房间信息和...
     {0xD7CC81CFB220D9DAull,L"自分が呼ぶビークル"},   // 我召唤的载具
     {0xD8235EE628E694EEull,L"搭乗員を乗せた支援ビークルがパラシュートで降下中"},   // 支援载具正在伞降，机组已在车内
     {0xD871FC265C086167ull,L"右肩に装備できません："},   // 右肩装不了：
@@ -3503,7 +3507,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0xF9DAEBF92EC9260Cull,L"ホストがこのPCの支援要請を拒否しました：環境、リソース、または現在の展開条件を満たしていません"},   // 开房者拒绝了本机支援请求：环境、资源或当前部署条件不满足
     {0xFB0FA9056374CD4Eull,L"現在のミッション"},   // 当前任务
     {0xFB64A574175001CAull,L"スロット1に装備できません："},   // 第 1 槽装不了：
-    {0xFB701B668EB96DDCull,L"ログ（圧縮後）"},   // 日志包（压缩后）
     {0xFBB3E7455E1F0AE8ull,L"X-Morph ジャガー S型戦車"},   // X-Morph 美洲虎 S 型坦克
     {0xFC02F0AEC4C89D9Bull,L"このユニットには設定可能なマウント点がありません"},   // 该单位没有可配置的挂点
     {0xFC33F205B4402202ull,L"（拡張武器記録のパッチが適用されていません）"},   // （扩展武器记录的补丁没有装上）
@@ -3534,4 +3537,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1175
     {0xFFC35BDEA71D655Dull,L"支援航空機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1175},{kPack_zh_TW,1175},{kPack_ja,1175}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1176},{kPack_zh_TW,1176},{kPack_ja,1176}};

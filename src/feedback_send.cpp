@@ -1,9 +1,11 @@
 // 游戏内反馈的后台线程（feedback_send.h）。
-// 日志的选取和目录名照 tools/testhub.py collect()：Plugins/*.log（本次运行的尾部）、Plugins/*.ini、game/*.log、
-// game/ModLoader.ini、Mods/.edf6*.json、versions.txt。不带崩溃转储：游戏还活着，转储由安装器收。
+// 日志的选取和目录名照 tools/testhub.py collect()：Plugins/ 下自家插件的 *.log（本次运行，太长只留尾部）和 *.ini、game/*.log、
+// game/ModLoader.ini、Mods/.edf6*.json、versions.txt；ini 和日志都先打码（feedback_redact.h）。不带崩溃转储：游戏还活着，转储由安装器收。
 #include "feedback_send.h"
+#include "feedback_redact.h"
 #include "feedback_zip.h"
 #include "content_hash.h"
+#include <iterator>
 #include <wincodec.h>
 #include <winhttp.h>
 #include <wrl/client.h>
@@ -27,17 +29,18 @@ std::time_t TimeOf(const FILETIME& t) noexcept {
     const std::uint64_t v=(static_cast<std::uint64_t>(t.dwHighDateTime)<<32)|t.dwLowDateTime;
     return v<116444736000000000ull ? 0 : static_cast<std::time_t>((v-116444736000000000ull)/10000000ull);
 }
-// 正在写的日志也读得到：三种共享都给。最后 `most` 个字节。
-bool ReadTail(const std::wstring& path,std::uint64_t most,std::string* out,std::time_t* modified) {
+// 正在写的日志也读得到：三种共享都给。`from` 起的最后 `most` 个字节；*began：从文件的哪里读起。
+bool ReadTail(const std::wstring& path,std::uint64_t most,std::string* out,std::time_t* modified,std::uint64_t from=0,std::uint64_t* began=nullptr) {
     const Handle f(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
                                FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
     LARGE_INTEGER size{};
     if(f.h==INVALID_HANDLE_VALUE || !GetFileSizeEx(f.h,&size))return false;
     FILETIME t{};
     if(GetFileTime(f.h,nullptr,nullptr,&t))*modified=TimeOf(t);
-    const std::uint64_t total=static_cast<std::uint64_t>(size.QuadPart),take=(std::min)(total,most);
+    const std::uint64_t total=static_cast<std::uint64_t>(size.QuadPart),take=(std::min)(total>from ? total-from : 0,most);
     LARGE_INTEGER at{};
     at.QuadPart=static_cast<LONGLONG>(total-take);
+    if(began)*began=total-take;
     if(!SetFilePointerEx(f.h,at,nullptr,FILE_BEGIN))return false;
     out->resize(static_cast<std::size_t>(take));
     std::size_t have=0;
@@ -49,6 +52,35 @@ bool ReadTail(const std::wstring& path,std::uint64_t most,std::string* out,std::
         have+=got;
     }
     out->resize(have);
+    return true;
+}
+// 一个日志里本次运行的那一段：整个文件里最后一条 `mark` 起（长任务的开头可能比 kLogTail 还早），太长只留结尾并写明。
+// 没有 `mark`（已轮换）：*started=false，整个文件的结尾。
+bool ReadRun(const std::wstring& path,std::string_view mark,std::string* out,std::time_t* modified,bool* started) {
+    constexpr std::size_t kPart=1u<<20,kMost=kLogTail-256;
+    *started=false;
+    const Handle f(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+    LARGE_INTEGER size{};
+    if(f.h==INVALID_HANDLE_VALUE || !GetFileSizeEx(f.h,&size))return false;
+    const std::uint64_t total=static_cast<std::uint64_t>(size.QuadPart);
+    std::uint64_t start=0,at=0;      // part 的第一个字节在文件里的位置
+    std::string part;
+    while(!mark.empty() && at+part.size()<total) {
+        const std::size_t keep=part.size();
+        part.resize(keep+kPart);
+        DWORD got=0;
+        if(!ReadFile(f.h,part.data()+keep,static_cast<DWORD>(kPart),&got,nullptr) || !got)break;
+        part.resize(keep+got);
+        const std::size_t run=RunStart(part,mark);
+        if(run!=std::string::npos && (run || !at)){start=at+run;*started=true;}   // 0：上一段里已经认过的那一行，行首不在这里
+        const std::size_t left=(std::min)(part.size(),static_cast<std::size_t>(512));   // 跨两段的那一行
+        at+=part.size()-left;
+        part.erase(0,part.size()-left);
+    }
+    std::uint64_t began=0;
+    if(!ReadTail(path,kMost,out,modified,start,&began))return false;
+    if(began>start)*out=Tail(*out,kMost,began-start);
     return true;
 }
 struct Found { std::wstring name; std::uint64_t size=0; std::time_t modified=0; };
@@ -182,32 +214,66 @@ std::string Encode(Shot& shot,std::size_t most,bool* jpeg) noexcept {
     }catch(...){return {};}
 }
 
+Shot Shrink(const Shot& shot,unsigned w,unsigned h) {
+    Shot out;
+    if(!shot.w || !shot.h || !w || !h || shot.bgra.size()!=static_cast<std::size_t>(shot.w)*shot.h*4)return out;
+    const double scale=(std::min)({1.0,static_cast<double>(w)/shot.w,static_cast<double>(h)/shot.h});
+    out.w=(std::max)(1u,static_cast<unsigned>(shot.w*scale));out.h=(std::max)(1u,static_cast<unsigned>(shot.h*scale));
+    out.bgra.resize(static_cast<std::size_t>(out.w)*out.h*4);
+    const auto edge=[](unsigned i,unsigned from,unsigned to){return static_cast<unsigned>(static_cast<std::uint64_t>(i)*from/to);};
+    for(unsigned y=0;y<out.h;++y)for(unsigned x=0;x<out.w;++x) {
+        const unsigned x0=edge(x,shot.w,out.w),x1=(std::max)(x0+1,edge(x+1,shot.w,out.w)),y0=edge(y,shot.h,out.h),y1=(std::max)(y0+1,edge(y+1,shot.h,out.h));
+        unsigned sum[3]{};
+        for(unsigned j=y0;j<y1;++j)for(unsigned i=x0;i<x1;++i) {
+            const unsigned char* const p=shot.bgra.data()+(static_cast<std::size_t>(j)*shot.w+i)*4;
+            for(int c=0;c<3;++c)sum[c]+=p[c];
+        }
+        unsigned char* const to=out.bgra.data()+(static_cast<std::size_t>(y)*out.w+x)*4;
+        const unsigned n=(x1-x0)*(y1-y0);
+        for(int c=0;c<3;++c)to[c]=static_cast<unsigned char>((sum[c]+n/2)/n);
+        to[3]=0xFF;
+    }
+    return out;
+}
+
 Logs Collect(const Folders& from,bool (*stop)(void*),void* ctx) {
     Logs out;
-    std::vector<Source> in;
+    std::vector<Source> in,settings;
+    Redactor redact;
     const auto stopped=[&]{return stop(ctx);};
-    const auto add=[&](const std::wstring& folder,const Found& f,const char* dir,bool log) {
+    // 读到并收下了：true。mark：日志里一次运行的第一行，空的整个要；*started：找到了那一行。
+    const auto add=[&](const std::wstring& folder,const std::wstring& name,const char* dir,bool log,const char* mark="",bool* started=nullptr) -> bool {
         Source s;
-        s.name=std::string(dir)+Utf8(f.name);
+        bool found=false;
+        s.name=std::string(dir)+Utf8(name);
         s.log=log;
-        if(ReadTail(folder+L"\\"+f.name,log ? kLogTail : (4u<<20),&s.data,&s.modified))in.push_back(std::move(s));
+        const std::wstring path=folder+L"\\"+name;
+        if(!(log ? ReadRun(path,mark,&s.data,&s.modified,&found) : ReadTail(path,4u<<20,&s.data,&s.modified)))return false;
+        if(started)*started=found;
+        if(log)s.data=redact.Log(s.data);
+        in.push_back(std::move(s));
+        return true;
     };
+    // ini 在前：日志里要找的域名从它来。包里排在日志后面。
+    for(const Found& f:List(from.plugins,L"*.ini")) {
+        if(!OurFile(Utf8(f.name)) || !add(from.plugins,f.name,"Plugins/",false))continue;
+        in.back().data=redact.Ini(in.back().data);
+    }
+    settings.swap(in);
     for(const Found& f:List(from.plugins,L"*.log")) {
         if(stopped())return out;
-        add(from.plugins,f,"Plugins/",true);
-        // 两个插件的日志会轮换：本次运行的开头不在 .log 里，就把上一段也带上；在，就只要这一次运行。
-        if(in.empty() || (_wcsicmp(f.name.c_str(),L"EDF6VehicleCrew.log") && _wcsicmp(f.name.c_str(),L"EDF6AutoTurret.log")))continue;
-        const std::size_t start=RunStart(in.back().data);
-        if(start!=std::string::npos){in.back().data.erase(0,start);continue;}
-        Found before=f;
-        before.name+=L".1";
-        add(from.plugins,before,"Plugins/",true);
+        const std::string name=Utf8(f.name);
+        if(!OurFile(name))continue;
+        const bool ours=!_stricmp(name.c_str(),"EDF6VehicleCrew.log") || !_stricmp(name.c_str(),"EDF6AutoTurret.log");
+        bool started=false;
+        if(!add(from.plugins,f.name,"Plugins/",true,kRunMarks[ours ? 0 : 1],&started) || started)continue;
+        add(from.plugins,f.name+L".1","Plugins/",true,kRunMarks[ours ? 0 : 1]);   // 轮换过：本次运行的开头在上一段里
     }
-    for(const Found& f:List(from.plugins,L"*.ini"))add(from.plugins,f,"Plugins/",false);
-    for(const Found& f:List(from.game,L"*.log"))add(from.game,f,"game/",true);
-    for(const Found& f:List(from.game,L"ModLoader.ini"))add(from.game,f,"game/",false);
+    std::move(settings.begin(),settings.end(),std::back_inserter(in));
+    for(const Found& f:List(from.game,L"*.log"))add(from.game,f.name,"game/",true);
+    for(const Found& f:List(from.game,L"ModLoader.ini"))if(add(from.game,f.name,"game/",false))in.back().data=redact.Ini(in.back().data);
     const std::wstring mods=from.plugins.substr(0,from.plugins.find_last_of(L'\\'));
-    for(const Found& f:List(mods,L".edf6*.json"))if(f.size<(4u<<20))add(mods,f,"Mods/",false);
+    for(const Found& f:List(mods,L".edf6*.json"))if(f.size<(4u<<20))add(mods,f.name,"Mods/",false);
     std::string versions=from.versions+"os: "+WindowsName()+"\r\ntime: "+Stamp(std::time(nullptr))+"\r\n\r\n";
     for(const wchar_t* name:{L"EDF6.exe",L"EDF.dll"})versions+=FileLine(from.game+L"\\"+name,name);
     for(const Found& f:List(from.plugins,L"*.dll")){if(stopped())return out;versions+=FileLine(from.plugins+L"\\"+f.name,L"Mods\\Plugins\\"+f.name);}
@@ -228,7 +294,7 @@ Logs Collect(const Folders& from,bool (*stop)(void*),void* ctx) {
 void Courier::Push(Job job) {
     std::lock_guard<std::mutex> hold(lock_);
     if(stop_.load())return;
-    if(!job.letter)++packing_;
+    if(!job.letter){++packing_;job.draft=draft_.load();}
     jobs_.push_back(std::move(job));
     if(!thread_)thread_=CreateThread(nullptr,0,&Thread,this,0,nullptr);
     if(!thread_ && log_)log_("FEEDBACK the worker thread could not be started");
@@ -253,6 +319,9 @@ void Courier::CancelSend() noexcept {
 }
 void Courier::Forget() {
     std::lock_guard<std::mutex> hold(lock_);
+    ++draft_;
+    jobs_.erase(std::remove_if(jobs_.begin(),jobs_.end(),[](const Job& j){return !j.letter;}),jobs_.end());
+    packing_=0;
     shot_.reset();zip_.reset();
     ready_=Ready{};
 }
@@ -312,24 +381,35 @@ void Courier::Run() noexcept {
         }
         try{DoPack(job);}catch(...){if(log_)log_("FEEDBACK packing failed (out of memory)");}
         std::lock_guard<std::mutex> hold(lock_);
-        --packing_;
+        if(job.draft==draft_.load())--packing_;
     }
 }
 void Courier::DoPack(Job& job) {
+    {   // 换掉的从现在起不算数：这一轮没做成，就是没有，不是还用上一次的
+        std::lock_guard<std::mutex> hold(lock_);
+        if(job.draft!=draft_.load())return;
+        if(job.shot){ready_.shot=false;ready_.shotSize=0;ready_.thumb.reset();shot_.reset();}
+        if(job.logs){ready_.ok=false;ready_.zipSize=0;ready_.items.clear();zip_.reset();}
+    }
     if(job.shot) {
         bool jpeg=false;
+        auto thumb=std::make_shared<const Shot>(Shrink(*job.shot,1000,562));
         auto shot=std::make_shared<const std::string>(Encode(*job.shot,kShotMost,&jpeg));
         job.shot.reset();
         std::lock_guard<std::mutex> hold(lock_);
+        if(job.draft!=draft_.load())return;
         ready_.shot=!shot->empty();
+        if(ready_.shot)ready_.thumb=std::move(thumb);
         ready_.jpeg=jpeg;
         ready_.shotSize=shot->size();
         shot_=std::move(shot);
     }
     if(!job.logs)return;
-    Logs logs=Collect(job.from,[](void* self){return static_cast<Courier*>(self)->stop_.load();},this);
+    struct Now { Courier* self; unsigned draft; } now{this,job.draft};
+    Logs logs=Collect(job.from,[](void* p){const Now& n=*static_cast<Now*>(p);return n.self->stop_.load() || n.self->draft_.load()!=n.draft;},&now);
     const std::string machine=MachineId();
     std::lock_guard<std::mutex> hold(lock_);
+    if(job.draft!=draft_.load())return;
     ready_.ok=logs.ok;
     ready_.zipSize=logs.zip.size();
     ready_.items=std::move(logs.items);

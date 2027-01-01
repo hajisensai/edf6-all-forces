@@ -126,7 +126,9 @@ int wmain(int argc,wchar_t** argv) {
         namespace fb=crew::feedback;
         fb::box::Box b;fb::Ready ready;
         ready.packing=k==0;ready.ok=ready.shot=k!=0;ready.shotSize=3417000;ready.zipSize=912000;ready.machine="0123456789abcdef";
-        for(const char* n:{"Mods/Plugins/EDF6VehicleCrew.log","Mods/Plugins/EDF6AutoTurret.log","Mods/Plugins/EDF6Coop.log","game/ModLoader.log","Mods/Plugins/EDF6VehicleCrew.ini","versions.txt"})ready.items.push_back({n,123456});
+        for(const char* n:{"Mods/Plugins/EDF6VehicleCrew.log","Mods/Plugins/EDF6AutoTurret.log","Mods/Plugins/EDF6Coop.log","game/ModLoader.log","Mods/Plugins/EDF6VehicleCrew.ini","Plugins/EDF6VehicleCrew.outfit41.ini","game/ModLoader.ini","Mods/.edf6_install.json","versions.txt"})if(k)ready.items.push_back({n,123456});
+        b.Files(static_cast<int>(ready.items.size()));b.draft.packing=k==0;b.draft.packed=k!=0;
+        if(k==2){b.focus.id=fb::box::kList;b.listFirst=2;}
         b.hasShot=true;
         if(k) {
             b.kind=1;
@@ -135,7 +137,7 @@ int wmain(int argc,wchar_t** argv) {
         if(k==2){b.draft.phase=fb::Phase::failed;b.draft.last=fb::Reply(429,"");}
         if(k==3){b.draft.phase=fb::Phase::sent;b.draft.last=fb::Reply(201,"{\"id\":4711}");}
         page.view.Clear();page.view.open=true;
-        fb::box::Draw(b,ready,fb::box::About{L"任务中 \x00B7 任务编号 13 \x00B7 联机",L"1.2.3 (abcdef0)",40,true},&page.view.layer[0]);
+        fb::box::Draw(b,ready,fb::box::About{L"任务中 \x00B7 任务编号 13 \x00B7 联机",L"1.2.3 (abcdef0)",L"Windows 10.0.26200",40,true},&page.view.layer[0]);
         const float clear[4]{0.06f,0.09f,0.11f,1};
         ID3D11RenderTargetView* const rt=t.rtv.Get();
         t.context->ClearRenderTargetView(rt,clear);

@@ -76,7 +76,12 @@ int main() {
     CreateDirectoryW(game.c_str(),nullptr);CreateDirectoryW(mods.c_str(),nullptr);CreateDirectoryW(plugins.c_str(),nullptr);
     Put(plugins+L"\\EDF6VehicleCrew.log","x EDF6VehicleCrew 1 loading (build a)\nold run\ny EDF6VehicleCrew 1 loading (build b)\nthis run\n");
     Put(plugins+L"\\EDF6AutoTurret.log","rotated, no start here\n");
-    Put(plugins+L"\\EDF6AutoTurret.log.1","z EDF6AutoTurret 1 loading (build b)\n");
+    Put(plugins+L"\\EDF6AutoTurret.log.1","a EDF6AutoTurret 1 loading (build a)\nold run\nz EDF6AutoTurret 1 loading (build b)\n");
+    // 直连插件：暗号、地址不出门，别人的插件整个不收，横幅之前是以前的运行
+    Put(plugins+L"\\EDF6Coop.ini","[DirectNet]\r\nKey=hunter2\r\nPublicAddress=home.example.org\r\nHostAddress=\r\n");
+    Put(plugins+L"\\EDF6Coop.log","[1] ==== EDF6Coop 1 ====\nold run\n[2] ==== EDF6Coop 1 ====\nplayer from 198.51.100.7:27015 home.example.org\n");
+    Put(plugins+L"\\Other.ini","secret=1\r\n");
+    Put(plugins+L"\\Other.log","other\n");
     Put(plugins+L"\\EDF6VehicleCrew.ini","[EDF6VehicleCrew]\r\nEnabled=1\r\n");
     Put(plugins+L"\\EDF6VehicleCrew.dll",std::string(200,'\0'));
     Put(game+L"\\ModLoader.log","loader\n");
@@ -93,8 +98,24 @@ int main() {
         for(const char* n:{"Plugins/EDF6AutoTurret.log.1","Plugins/EDF6VehicleCrew.ini","game/ModLoader.log","Mods/.edf6_install.json","versions.txt"})
             CHECK(names.find(n)!=std::string::npos);
         CHECK(names.find("Plugins/EDF6VehicleCrew.log=47 ")!=std::string::npos);   // 只有这一次运行的两行
+        CHECK(names.find("Plugins/EDF6AutoTurret.log.1=37 ")!=std::string::npos);  // 上一段也只要最后一次启动起
+        CHECK(names.find("Other")==std::string::npos);
+        // 小文件多半存原样或能在 zip 里直接看到；名字和大小对得上打码后的
+        CHECK(names.find("Plugins/EDF6Coop.ini="+std::to_string(std::strlen("[DirectNet]\r\nKey=<set>\r\nPublicAddress=<set>\r\nHostAddress=<not set>\r\n"))+" ")!=std::string::npos);
+        CHECK(names.find("Plugins/EDF6Coop.log="+std::to_string(std::strlen("[2] ==== EDF6Coop 1 ====\nplayer from <addr2>:27015 <addr1>\n"))+" ")!=std::string::npos);
+        for(const char* word:{"hunter2","198.51.100.7","home.example"})CHECK(l.zip.find(word)==std::string::npos);
     }
     CloseHandle(writing);
+    {   // 一次很长的运行：开头比 12 MiB 还早，也认得出来，不去拿 .log.1；裁掉多少写明
+        std::string big="old\nq EDF6AutoTurret 1 loading (build c)\n";
+        while(big.size()<(14u<<20))big+="a line of this long run, all the same as the others\n";
+        Put(plugins+L"\\EDF6AutoTurret.log",big);
+        const fb::Logs l=fb::Collect(from,[](void*){return false;},nullptr);
+        bool before=false;
+        std::size_t size=0;
+        for(const fb::Item& i:l.items){before=before || i.name=="Plugins/EDF6AutoTurret.log.1";if(i.name=="Plugins/EDF6AutoTurret.log")size=i.size;}
+        CHECK(l.ok && !before && size>(11u<<20) && size<=fb::kLogTail);
+    }
     const auto shot=[](bool noise) {
         auto s=std::make_unique<fb::Shot>();
         s->w=noise ? 2560u : 64u;s->h=noise ? 1440u : 32u;
@@ -103,6 +124,38 @@ int main() {
         if(noise)for(unsigned char& b:s->bgra){r=r*1664525u+1013904223u;b=static_cast<unsigned char>(r>>24);}
         return s;
     };
+    {   // 缩略图：平均、不放大、不透明
+        fb::Shot s;
+        s.w=4;s.h=2;
+        for(int i=0;i<8;++i)for(const int v:{i%4<2 ? 10 : 30,i<4 ? 0 : 100,7,0})s.bgra.push_back(static_cast<unsigned char>(v));
+        const fb::Shot t=fb::Shrink(s,2,2);
+        CHECK(t.w==2 && t.h==1 && t.bgra==(std::vector<unsigned char>{10,50,7,255,30,50,7,255}));
+        CHECK(fb::Shrink(s,99,99).w==4 && fb::Shrink(fb::Shot{},9,9).bgra.empty());
+    }
+    const auto packed=[](fb::Courier& c) {
+        for(int i=0;i<6000 && c.Look().packing;++i)Sleep(10);
+        return c.Look();
+    };
+    {   // 编不出图片：说没有，日志照样备好；之前那张也不再用
+        fb::Courier c(&Say);
+        c.Pack(shot(false),true,from);
+        fb::Ready r=packed(c);
+        CHECK(r.ok && r.shot && r.thumb && r.thumb->w==64);
+        auto broken=shot(false);
+        broken->bgra.pop_back();
+        c.Pack(std::move(broken),false,from);
+        r=packed(c);
+        CHECK(r.ok && !r.shot && !r.shotSize && !r.thumb);
+        // 打到一半不要了：旧结果作废，只有新的
+        c.Pack(shot(true),true,from);
+        c.Forget();
+        CHECK(!c.Look().packing && !c.Look().ok);
+        c.Pack(shot(false),true,from);
+        r=packed(c);
+        CHECK(r.ok && r.shot && r.thumb && r.thumb->w==64);
+        Sleep(300);
+        CHECK(c.Look().thumb==r.thumb);
+    }
     const fb::Letter letter{"5.1 build b","in-game; scene hq","\xE4\xB8\xAD\xE6\x96\x87",true};
     {
         fb::Courier c(&Say);
@@ -172,7 +225,8 @@ int main() {
         }
     }
     for(const wchar_t* f:{L"\\Mods\\Plugins\\EDF6VehicleCrew.log",L"\\Mods\\Plugins\\EDF6AutoTurret.log",L"\\Mods\\Plugins\\EDF6AutoTurret.log.1",
-                          L"\\Mods\\Plugins\\EDF6VehicleCrew.ini",L"\\Mods\\Plugins\\EDF6VehicleCrew.dll",L"\\ModLoader.log",L"\\Mods\\.edf6_install.json"})
+                          L"\\Mods\\Plugins\\EDF6VehicleCrew.ini",L"\\Mods\\Plugins\\EDF6Coop.ini",L"\\Mods\\Plugins\\EDF6Coop.log",
+                          L"\\Mods\\Plugins\\Other.ini",L"\\Mods\\Plugins\\Other.log",L"\\Mods\\Plugins\\EDF6VehicleCrew.dll",L"\\ModLoader.log",L"\\Mods\\.edf6_install.json"})
         DeleteFileW((game+f).c_str());
     RemoveDirectoryW(plugins.c_str());RemoveDirectoryW(mods.c_str());RemoveDirectoryW(game.c_str());
     WSACleanup();

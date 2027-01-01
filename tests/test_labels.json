@@ -5256,8 +5256,15 @@
   },
   "feedback_core": {
    "labels": [
+    "plugin-air",
     "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -5269,8 +5276,15 @@
     "edf5",
     "installer",
     "misc",
+    "plugin-air",
     "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "pylib-model",
     "sim",
     "test-data",

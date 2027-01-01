@@ -10,7 +10,7 @@ namespace ar=crew::armory;
 namespace ui=crew::armory::ui;
 using ar::skin::Rect;
 
-enum Id : int { kKind=1,kKindLast=6,kText=10,kShot,kRetake,kClear,kCancel,kSend };
+enum Id : int { kKind=1,kKindLast=6,kText=10,kShot,kRetake,kClear,kCancel,kSend,kList };
 inline constexpr int kKinds=kKindLast-kKind+1;
 // 框里的词（i18n）和发给服务端的词。
 inline const wchar_t* KindText(int i) noexcept {
@@ -34,6 +34,10 @@ inline constexpr float kWidthEm=(kArea.x1-kArea.x0-2*kPadIn-10.f)/kSize;
 inline constexpr int kRows=static_cast<int>((kArea.y1-kArea.y0-2*kPadIn)/kStep);
 inline constexpr Rect kSendAt{880,912,1130,958},kCancelAt{620,912,864,958},kClearAt{250,912,450,958};
 inline constexpr Rect kShotAt{1170,464,1414,506},kRetakeAt{1426,464,1670,506};
+// 右边的清单：日志包里每一份的名字，放不下就滚。
+inline constexpr float kRowStep=23.f,kRowsTop=578.f;
+inline constexpr int kListRows=6;
+inline constexpr Rect kListAt{1166,kRowsTop+kRowStep*1.5f,1676,kRowsTop+kRowStep*(1.5f+kListRows)};
 inline Rect KindAt(int i) noexcept {
     const float w=(880.f-8.f*(kKinds-1))/kKinds,x=250.f+(w+8.f)*static_cast<float>(i);
     return Rect{x,230,x+w,272};
@@ -44,6 +48,7 @@ struct Event {
     enum class Kind : unsigned char { key,text,wheel,move,press,release } kind=Kind::key;
     Key key=Key::up;
     bool pad=false;          // 手柄来的：方向离开输入框，不移光标
+    bool repeat=false;       // 按住不放的自动重复：移光标、删字、换行照办，发送、关框、按钮不理
     std::wstring text{};
     int wheel=0;
     float x=0,y=0;
@@ -54,13 +59,16 @@ struct Box {
     Editor editor;
     Draft draft;
     bool withShot=true,hasShot=false;
+    bool shotLost=false;     // 截到了，但编不成图片
     int kind=-1,first=0;
+    int files=0,listFirst=0; // 清单有几份、滚到第几份
     ar::focus::Focus focus;
     bool pad=false;
 
     bool Blank() const noexcept { return editor.Blank() && kind<0; }
     bool Typing() const noexcept { return focus.id==kText && draft.Editable(); }
-    void Fresh() noexcept { editor.Clear();draft=Draft{};kind=-1;first=0;withShot=true; }
+    void Fresh() noexcept { editor.Clear();draft=Draft{};kind=-1;first=0;listFirst=0;withShot=true;shotLost=false; }
+    void Files(int n) noexcept { files=n;listFirst=(std::max)(0,(std::min)(listFirst,n-kListRows)); }
 
     void Spots(ar::focus::Spots* out) const noexcept {
         const bool edit=draft.Editable(),sent=draft.phase==Phase::sent;
@@ -68,6 +76,7 @@ struct Box {
         out->Add(kText,kArea,0,edit);
         out->Add(kShot,kShotAt,1,edit && hasShot);
         out->Add(kRetake,kRetakeAt,1,edit);
+        out->Add(kList,kListAt,1,files>kListRows);
         out->Add(kClear,kClearAt,0,edit && !editor.Text().empty());
         out->Add(kCancel,kCancelAt,0);
         out->Add(kSend,kSendAt,0,sent || draft.CanSend(Blank()));
@@ -84,6 +93,7 @@ struct Box {
                 if(Typing()){editor.Insert(e.text);Follow();}
                 break;
             case Event::Kind::wheel:
+                if(kListAt.Contains(e.x,e.y)){listFirst-=e.wheel*3;Files(files);break;}
                 first=(std::max)(0,first-e.wheel*3);
                 Keep();
                 break;
@@ -106,7 +116,7 @@ struct Box {
                 const ar::focus::Spot* const s=all->At(e.x,e.y);
                 const int was=focus.pressed;
                 focus.Let();
-                if(s && s->usable && s->id==was && was!=kText)Press(was,&did);
+                if(s && s->usable && s->id==was && was!=kText && was!=kList)Press(was,&did);
                 break;
             }
             case Event::Kind::key:OnKey(e,*all,&did);break;
@@ -133,9 +143,16 @@ private:
     void OnKey(const Event& e,const ar::focus::Spots& all,Did* did) {
         pad=e.pad;
         const bool typing=Typing() && !e.pad;
+        if(e.repeat && (e.key==Key::escape || e.key==Key::cancel || e.key==Key::send || e.key==Key::confirm || (e.key==Key::enter && !typing)))return;
+        if(focus.id==kList && (e.key==Key::up || e.key==Key::down || e.key==Key::pageUp || e.key==Key::pageDown)) {   // 滚到头了才离开
+            const int was=listFirst,by=e.key==Key::up ? -1 : e.key==Key::down ? 1 : e.key==Key::pageUp ? -kListRows : kListRows;
+            listFirst+=by;
+            Files(files);
+            if(listFirst!=was)return;
+        }
         switch(e.key) {
         case Key::escape:case Key::cancel:did->close=true;return;
-        case Key::send:if(all.Usable(kSend))Press(kSend,did);return;
+        case Key::send:if(draft.phase!=Phase::sent && all.Usable(kSend))Press(kSend,did);return;   // 发成后这个组合不算「再写一条」
         case Key::tab:case Key::backTab: {   // 按表的次序一个个走
             int at=0;
             for(int i=0;i<all.n;++i)if(all.s[i].id==focus.id)at=i;
@@ -145,8 +162,8 @@ private:
             }
             return;
         }
-        case Key::confirm:if(all.Usable(focus.id) && focus.id!=kText)Press(focus.id,did);return;
-        case Key::enter:if(typing)editor.Insert(L"\n");else if(all.Usable(focus.id))Press(focus.id,did);break;
+        case Key::confirm:if(all.Usable(focus.id) && focus.id!=kText && focus.id!=kList)Press(focus.id,did);return;
+        case Key::enter:if(typing)editor.Insert(L"\n");else if(all.Usable(focus.id) && focus.id!=kList)Press(focus.id,did);break;
         case Key::back:if(typing)editor.Backspace();break;
         case Key::del:if(typing)editor.Delete();break;
         case Key::home:if(typing)editor.Home(kWidthEm);break;
@@ -187,7 +204,7 @@ inline void Say(const Outcome& o,wchar_t* out,std::size_t cap) noexcept {
     ar::CopyText(out,cap,s);
 }
 
-struct About { const wchar_t* where=L""; const wchar_t* version=L""; int percent=0; bool caret=true; };
+struct About { const wchar_t* where=L""; const wchar_t* version=L""; const wchar_t* windows=L""; int percent=0; bool caret=true; };
 inline void Draw(const Box& b,const Ready& r,const About& about,ar::Layer* l) {
     using ar::Align;
     l->quads.Box(Rect{-2000.f,-2000.f,ar::skin::kWidth+2000.f,ar::skin::kHeight+2000.f},0x90000000u);
@@ -229,13 +246,16 @@ inline void Draw(const Box& b,const Ready& r,const About& about,ar::Layer* l) {
     s[0]=0;
     switch(b.draft.phase) {
     case Phase::sending:
-        if(b.draft.sendWhenPacked)ar::CopyText(s,std::size(s),EDF_TR(L"正在准备截图和日志……"));
-        else _snwprintf_s(s,_TRUNCATE,EDF_TR(L"正在发送…… %d%%"),about.percent);
+        _snwprintf_s(s,_TRUNCATE,EDF_TR(L"正在发送…… %d%%"),about.percent);
         ink=ar::skin::kText;
         break;
-    case Phase::failed:Say(b.draft.last,s,std::size(s));ink=ui::kBad;break;
+    case Phase::failed:
+        if(b.draft.packing){ar::CopyText(s,std::size(s),EDF_TR(L"正在准备截图和日志……"));break;}
+        Say(b.draft.last,s,std::size(s));ink=ui::kBad;
+        break;
     case Phase::sent:Say(b.draft.last,s,std::size(s));ink=ui::kGood;break;
-    default:if(b.Blank())ar::CopyText(s,std::size(s),EDF_TR(L"先写点什么，或选一个类别，才能发送。"));break;
+    default:if(b.draft.packing)ar::CopyText(s,std::size(s),EDF_TR(L"正在准备截图和日志……"));
+        else if(b.Blank())ar::CopyText(s,std::size(s),EDF_TR(L"先写点什么，或选一个类别，才能发送。"));break;
     }
     l->SayWrapped(s,250,836,ui::kLabel,ink,760,26,2);
     const bool sent=b.draft.phase==Phase::sent;
@@ -245,26 +265,30 @@ inline void Draw(const Box& b,const Ready& r,const About& about,ar::Layer* l) {
     // 右边：截图、将发送的内容
     ui::Section(*l,1170,1670,124,EDF_TR(L"按键那一刻的画面"));
     l->quads.Box(kThumb,0x80000000u);
-    if(!b.hasShot)ui::Say(*l,EDF_TR(L"没有截到画面"),ui::MidX(kThumb),ui::MidY(kThumb),ui::kLabel,ar::skin::kTextDim,Align::centre);
+    if(!b.hasShot || !r.thumb)
+        ui::Say(*l,b.shotLost ? EDF_TR(L"截图没能保存，这次不附图") : !b.hasShot ? EDF_TR(L"没有截到画面") : EDF_TR(L"准备中"),
+                ui::MidX(kThumb),ui::MidY(kThumb),ui::kLabel,b.shotLost ? ui::kAmber : ar::skin::kTextDim,Align::centre,kThumb.W()-20);
     if(b.hasShot)ui::Toggle(*l,kShotAt,EDF_TR(L"附上截图"),b.withShot,b.focus.Of(kShot));
     else ui::Button(*l,kShotAt,EDF_TR(L"附上截图"),ui::Kind::ghost,{},false);
     ui::Button(*l,kRetakeAt,EDF_TR(L"换成现在的画面"),ui::Kind::ghost,b.focus.Of(kRetake),edit,ui::kSmall);
     ui::Section(*l,1170,1670,520,EDF_TR(L"将发送的内容"));
-    float y=578;
+    float y=kRowsTop;
     const auto row=[&](const wchar_t* label,const wchar_t* value) {
         ui::Pair(*l,Rect{1170,y-12,1670,y+12},label,value,ui::kSmall);
-        y+=25;
+        y+=kRowStep;
     };
     if(b.withShot && b.hasShot) {
         if(r.shotSize)SizeText(size,std::size(size),r.shotSize);
-        row(EDF_TR(L"截图"),r.shotSize ? size : EDF_TR(L"准备中"));
+        row(EDF_TR(L"截图"),r.shotSize && !b.draft.packing ? size : EDF_TR(L"准备中"));
     }else row(EDF_TR(L"截图"),EDF_TR(L"不发送"));
     if(r.zipSize)SizeText(size,std::size(size),r.zipSize);
-    row(EDF_TR(L"日志包（压缩后）"),r.zipSize ? size : EDF_TR(L"准备中"));
-    // 包里每一份；写不下的合成一行
-    constexpr int kMost=6;
-    const int n=static_cast<int>(r.items.size()),shown=n>kMost ? kMost-1 : n;
-    for(int i=0;i<shown;++i) {
+    const int n=static_cast<int>(r.items.size());
+    _snwprintf_s(s,_TRUNCATE,EDF_TR(L"日志包（压缩后，%d 份）"),n);
+    row(s,r.zipSize ? size : EDF_TR(L"准备中"));
+    // 包里每一份，放不下的往下滚
+    const int top=(std::max)(0,(std::min)(b.listFirst,n-kListRows));
+    if(b.focus.id==kList && n>kListRows)ui::Frame(*l,kListAt,ar::skin::kCursor,2.f);
+    for(int i=top;i<n && i<top+kListRows;++i) {
         const std::string& name=r.items[static_cast<std::size_t>(i)].name;
         wchar_t wide[128]{};
         MultiByteToWideChar(CP_UTF8,0,name.c_str(),-1,wide,static_cast<int>(std::size(wide))-1);
@@ -272,20 +296,16 @@ inline void Draw(const Box& b,const Ready& r,const About& about,ar::Layer* l) {
         _snwprintf_s(s,_TRUNCATE,L"    %ls",wide);
         row(s,size);
     }
-    if(n>shown) {
-        std::size_t rest=0;
-        for(int i=shown;i<n;++i)rest+=r.items[static_cast<std::size_t>(i)].size;
-        SizeText(size,std::size(size),rest);
-        _snwprintf_s(s,_TRUNCATE,EDF_TR(L"    另外 %d 个设置、日志和版本文件"),n-shown);
-        row(s,size);
-    }
+    ui::ScrollBar(*l,Rect{1672,kListAt.y0+2,1675,kListAt.y1-2},top,kListRows,n);
+    y=kRowsTop+kRowStep*(2+kListRows);
     row(EDF_TR(L"版本"),about.version);
+    row(EDF_TR(L"系统"),about.windows);
     row(EDF_TR(L"所在位置"),about.where);
     wchar_t machine[24]{};
     for(std::size_t i=0;i<12 && i<r.machine.size();++i)machine[i]=static_cast<wchar_t>(r.machine[i]);
     if(machine[0])wcscat_s(machine,L"\x2026");
     row(EDF_TR(L"匿名机器号（限制次数用）"),machine);
-    l->SayWrapped(EDF_TR(L"日志和设置原样发送，里面可能有玩家名、Steam 编号、房间信息和电脑里的文件夹路径。只有开发者看得到。"),
-                  1170,862,ui::kSmall,ar::skin::kTextDim,500,23,4);
+    l->SayWrapped(EDF_TR(L"直连暗号和直连地址只写有没有设置，IP 地址换成代号。其余日志和设置原样发送，可能有玩家名、Steam 编号、房间信息和文件夹路径。只有开发者看得到。"),
+                  1170,860,ui::kSmall,ar::skin::kTextDim,500,22,5);
 }
 }  // namespace crew::feedback::box

@@ -2,6 +2,8 @@
 // tests/test_feedback_core.py：Python 的 zipfile 解得开，机器号与安装器的 machine_hash 一致。
 #include "../src/feedback_zip.h"
 #include "../src/content_hash.h"
+#include "../src/feedback_mouse.h"
+#include "../src/feedback_redact.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -91,21 +93,82 @@ static void States() {
     fb::Draft d;
     CHECK(fb::StartsNew(d,true) && !fb::StartsNew(d,false));
     CHECK(!d.Send(true) && d.phase==fb::Phase::writing);
+    CHECK(!d.CanSend(false));                                // 清单还没有：看不到要发什么，不能发
     d.packing=true;
-    CHECK(!d.Send(false) && d.phase==fb::Phase::sending && !d.Editable());
-    CHECK(d.Packed(true) && !d.Packed(true));                // 包好后发一次
+    CHECK(fb::StartsNew(d,true) && !d.Send(false) && d.phase==fb::Phase::writing);   // 没写字时重开：打到一半的旧包也作废
+    d.Packed(true);
+    CHECK(!d.Send(true) && d.Send(false) && d.phase==fb::Phase::sending && !d.Editable());
     d.Done(fb::Reply(429,""));
     CHECK(d.phase==fb::Phase::failed && d.Editable() && !fb::StartsNew(d,true) && !fb::StartsNew(d,false));
     CHECK(d.Send(false) && !d.Send(false));                  // 直接重发；发送中不能再按
     d.Done(fb::Reply(201,"{\"id\":5}"));
     CHECK(d.phase==fb::Phase::sent && d.last.id==5 && fb::StartsNew(d,false));
-    d=fb::Draft{};d.packing=true;d.Send(false);
-    CHECK(!d.Packed(false) && d.phase==fb::Phase::failed && d.last.result==fb::Result::packFailed);
-    d=fb::Draft{};d.Send(false);d.Done(fb::Failure(12017));
+    d=fb::Draft{};d.packing=true;d.Packed(false);
+    CHECK(!d.CanSend(false) && d.phase==fb::Phase::failed && d.last.result==fb::Result::packFailed);
+    d.packing=true;d.Packed(true);                           // 重开后打成了
+    CHECK(d.CanSend(false) && d.phase==fb::Phase::writing);
+    d.packing=true;
+    CHECK(!d.CanSend(false));                                // 换截图、收新日志的时候先等它
+    d=fb::Draft{};d.Packed(true);d.Send(false);d.Done(fb::Failure(12017));
     CHECK(d.phase==fb::Phase::writing);
 }
+// 鼠标：框开着时游戏的三个函数只改「想要的」；关框照它恢复，要锁就先居中再清（0x11845B0 的次序）。
+static unsigned char freeByte=0,showByte=0,focusByte=1;
+static int centred=0;
+static bool freeWhenCentred=false;
+static void Mouse() {
+    fb::MouseHold m;
+    m.Frame(true);CHECK(!m.Held());                          // 没接上：什么都不动
+    m.Use({&freeByte,&showByte,&focusByte,[]() noexcept {++centred;freeWhenCentred=freeByte!=0;}});
+    m.Set(true);CHECK(freeByte && showByte);
+    m.Show(false);CHECK(freeByte && !showByte);
+    m.Lock(false);CHECK(freeByte && !centred);
+    m.Lock(true);CHECK(!freeByte && !showByte && centred==1);   // 没按住时和原版一样
+    // 任务里打开、关上：期间每帧的 Lock 不动光标，关框先居中再锁
+    m.Frame(true);CHECK(m.Held() && freeByte && showByte && !m.WantFree());
+    m.Lock(true);CHECK(freeByte && showByte && centred==1);
+    m.Frame(false);CHECK(!m.Held() && !freeByte && !showByte && centred==2 && freeWhenCentred);
+    // 任务里打开，期间切到菜单：关框后菜单的鼠标是放开的
+    m.Frame(true);m.Lock(true);m.Set(true);m.Frame(true);m.Frame(false);
+    CHECK(freeByte && showByte && centred==2);
+    // 反过来：菜单里打开，期间进了任务
+    m.Frame(true);m.Set(false);m.Show(false);m.Lock(true);m.Frame(false);
+    CHECK(!freeByte && !showByte && centred==3);
+    // 窗口不在前面：照样恢复，只是不去动别的程序的光标
+    m.Frame(true);focusByte=0;m.Lock(true);m.Frame(false);
+    CHECK(!m.Held() && !freeByte && !showByte && centred==3);
+    focusByte=1;
+}
+static void Redacted() {
+    CHECK(fb::OurFile("EDF6Coop.ini") && fb::OurFile("edf6vehiclecrew.packs.ini") && !fb::OurFile("EDF6CoopX.ini") && !fb::OurFile("EDF6VR.log"));
+    fb::Redactor r;
+    const std::string wide="\xFF\xFE"+[]{const std::wstring w=L"[DirectNet]\r\nKey = \x6697\x53F7 1\r\nHostAddress=Play.Example.net:27015\r\n[CopyArmor]\r\nKey=F6\r\n";
+        return std::string(reinterpret_cast<const char*>(w.data()),w.size()*2);}();
+    CHECK(r.Ini(wide)=="[DirectNet]\r\nKey =<set>\r\nHostAddress=<set>\r\n[CopyArmor]\r\nKey=F6\r\n");
+    CHECK(r.Log("connect to play.example.net:27015 at 203.0.113.9:27015")=="connect to <addr1>:27015 at <addr2>:27015");
+    CHECK(r.Log("again 203.0.113.9")=="again <addr2>");      // 同一个地址同一个代号
+}
 int main(int argc,char** argv) {
-    Text();Form();Logs();Replies();States();
+    if(argc==3 && !std::strcmp(argv[1],"--redact")) {   // <文件>：'\x1E' 分开的几份，"I" 开头是 ini；各自打码后照样分开（Python 版对照）
+        FILE* f=nullptr;
+        if(fopen_s(&f,argv[2],"rb") || !f)return 2;
+        std::string all,out;
+        char part[4096];
+        for(std::size_t n=0;(n=std::fread(part,1,sizeof(part),f))>0;)all.append(part,n);
+        std::fclose(f);
+        fb::Redactor r;
+        for(std::size_t at=0;at<all.size();) {
+            const std::size_t end=(std::min)(all.find('\x1E',at),all.size());
+            const std::string_view one=std::string_view(all).substr(at,end-at);
+            out+=(one.substr(0,1)=="I" ? r.Ini(one.substr(1)) : r.Log(one.substr(1)))+'\x1E';
+            at=end+1;
+        }
+        if(fopen_s(&f,argv[2],"wb") || !f)return 2;
+        std::fwrite(out.data(),1,out.size(),f);
+        std::fclose(f);
+        return 0;
+    }
+    Text();Form();Logs();Replies();States();Mouse();Redacted();
     if(argc>2) {   // <包> <GUID>…：写包，打印每个 GUID 的机器号
         std::vector<fb::Source> in{{"Plugins/EDF6VehicleCrew.log",std::string(100000,'a')+"\n",true,1767225600},
                                    {"Plugins/\xE4\xB8\xAD.ini","k=1\n",false,0},{"empty.txt","",false,0}};

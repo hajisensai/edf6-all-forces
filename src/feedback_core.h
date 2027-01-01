@@ -251,20 +251,21 @@ inline std::string Zip(const std::vector<Entry>& entries) {
     return out;
 }
 
-// 只留最后 `limit` 个字节，从整行开始，头一行写明少了多少。
-inline std::string Tail(std::string_view s,std::size_t limit) {
-    if(s.size()<=limit)return std::string(s);
-    std::size_t from=s.size()-limit;
+// 只留最后 `limit` 个字节，从整行开始，头一行写明少了多少。`earlier`：s 前面已经没读进来的字节。
+inline std::string Tail(std::string_view s,std::size_t limit,std::uint64_t earlier=0) {
+    if(s.size()<=limit && !earlier)return std::string(s);
+    std::size_t from=s.size()<=limit ? 1 : s.size()-limit;
     const std::size_t line=s.find('\n',from-1);
     if(line!=std::string_view::npos && line+1<s.size())from=line+1;
     char head[96];
-    std::snprintf(head,sizeof(head),"[... %zu earlier bytes cut by the in-game feedback ...]\n",from);
+    std::snprintf(head,sizeof(head),"[... %llu earlier bytes cut by the in-game feedback ...]\n",static_cast<unsigned long long>(from+earlier));
     return std::string(head).append(s.substr(from));
 }
-// 本次运行从哪里开始：最后一条「… loading (build」所在行（src/plugin.cpp、autoturret/src/plugin.cpp EML6_Load 的第一行）。
-// 没有：npos（日志已轮换，开头在 .log.1 里）。
-inline std::size_t RunStart(std::string_view s) noexcept {
-    const std::size_t at=s.rfind(" loading (build ");
+// 一次运行的第一行里有什么：本仓库两个插件的 EML6_Load（src/plugin.cpp、autoturret/src/plugin.cpp），EDF6Coop 一家的横幅。
+inline constexpr const char* kRunMarks[]={" loading (build ","==== EDF6"};
+// 本次运行从哪里开始：最后一条带 `mark` 的行。没有：npos（日志已轮换，开头在 .log.1 里）。
+inline std::size_t RunStart(std::string_view s,std::string_view mark=kRunMarks[0]) noexcept {
+    const std::size_t at=s.rfind(mark);
     if(at==std::string_view::npos)return at;
     const std::size_t line=s.rfind('\n',at);
     return line==std::string_view::npos ? 0 : line+1;
@@ -391,35 +392,32 @@ enum class Phase : unsigned char { writing,sending,failed,sent };
 struct Draft {
     Phase phase=Phase::writing;
     bool packing=false;      // 截图 / 日志包还在准备
-    bool sendWhenPacked=false;
+    bool packed=false;       // 包备好了、列在框里了：看得到要发什么才能发
     Outcome last;
     bool Editable() const noexcept { return phase!=Phase::sending && phase!=Phase::sent; }
-    bool CanSend(bool blank) const noexcept { return !blank && Editable(); }
-    // 按了发送。true：现在就交给后台；包还没好就记着，好了再发。
+    bool CanSend(bool blank) const noexcept { return !blank && Editable() && packed && !packing; }
+    // 按了发送。true：交给后台。
     bool Send(bool blank) noexcept {
         if(!CanSend(blank))return false;
         phase=Phase::sending;
         last=Outcome{};
-        sendWhenPacked=packing;
-        return !packing;
-    }
-    // 包好了。true：之前按过发送，现在发。
-    bool Packed(bool ok) noexcept {
-        packing=false;
-        const bool go=sendWhenPacked;
-        sendWhenPacked=false;
-        if(!go)return false;
-        if(!ok){phase=Phase::failed;last.result=Result::packFailed;return false;}
         return true;
+    }
+    void Packed(bool ok) noexcept {
+        packing=false;
+        packed=ok;
+        if(!Editable())return;
+        if(!ok){phase=Phase::failed;last=Outcome{};last.result=Result::packFailed;}
+        else if(last.result==Result::packFailed){phase=Phase::writing;last=Outcome{};}
     }
     void Done(const Outcome& o) noexcept {
         last=o;
         phase=o.result==Result::sent ? Phase::sent : o.result==Result::cancelled ? Phase::writing : Phase::failed;
     }
 };
-// 开始一份新的（打开时）：上一份已发成，或还什么都没写、也没失败过。否则接着写原来那份，截图也留着。
+// 开始一份新的（打开时）：上一份已发成，或还什么都没写、也没失败过（包还没好也一样：旧的作废）。否则接着写原来那份，截图也留着。
 inline bool StartsNew(const Draft& d,bool blank) noexcept {
-    return d.phase==Phase::sent || (blank && d.phase==Phase::writing && !d.packing);
+    return d.phase==Phase::sent || (blank && d.phase==Phase::writing);
 }
 
 }  // namespace crew::feedback
