@@ -5766,6 +5766,15 @@
    ],
    "scripts": []
   },
+  "gpufx_rays_detach": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_rays_geometry": {
    "labels": [
     "plugin-core",
@@ -7790,7 +7799,8 @@
   "mech_worm": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },

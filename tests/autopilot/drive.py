@@ -1341,11 +1341,13 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             cycled = cycled or cycle_outcome(log)
             print(cycle_report(log, cycle[0], cycled))
         # under the gate's lock: no `next` / key / range file of `during` after it (nothing overwrites the quit)
+        quit_started = time.monotonic()
         gate.end(Gate.QUITTING, lambda: quit_game(game, started))
         for _ in range(quit_wait):   # (a game at a few fps takes minutes to leave a mission)
             if not started.alive():
                 break
             time.sleep(1)
+        print(f'quit observation {time.monotonic() - quit_started:.2f} s, process alive={started.alive()}', flush=True)
         log = rows(game)
         mem_rows = [r for r in log if ' MEM ' in r]
         start = next((r for r in log if 'MEM mission start' in r), None)

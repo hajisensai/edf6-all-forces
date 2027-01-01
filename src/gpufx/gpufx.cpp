@@ -26,6 +26,7 @@
 #include "gpufx_glow.h"
 #include "gpufx_wake.h"
 #include "gpufx_gpu.h"
+#include "gpufx_rays.h"
 #include "../mech_worm.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_heat.h"
@@ -208,13 +209,16 @@ std::atomic<bool> installed{false},coverageOffline{false};
 // Game-thread lifetime: the final mission tick must not re-arm a released scene.
 bool sceneReleased=false;
 Renderer renderer;
-ComPtr<ID3D11DeviceContext> worldContext;
+rays::RenderStorage<ComPtr<ID3D11DeviceContext>> worldContextStorage;
+auto& worldContext=worldContextStorage.value;
 bool flipGiven=false;
 const void* currentView=nullptr;
 bool inWorld=false;
-ComPtr<ID3D11Texture2D> observedDepth;
+rays::RenderStorage<ComPtr<ID3D11Texture2D>> observedDepthStorage;
+auto& observedDepth=observedDepthStorage.value;
 unsigned observedFormat=0;
-ComPtr<ID3D11Texture2D> observedIds;    // the opaque pass's fifth target (g_viewXYZ_id, docs/voxel-render-re.md "The blast's mark")
+rays::RenderStorage<ComPtr<ID3D11Texture2D>> observedIdsStorage;
+auto& observedIds=observedIdsStorage.value;    // the opaque pass's fifth target (g_viewXYZ_id, docs/voxel-render-re.md "The blast's mark")
 unsigned observedIdsFormat=0;
 // The GPU particles' frame as this thread has it: the records not yet applied (kept until a Draw ran them), the rest
 // copied from the published frame each view.
@@ -246,7 +250,8 @@ struct NativeBatch {
 };
 std::vector<Instance> nativeInstances;
 std::vector<TrailQuad> nativeTrail;   // the taken-over trail draws' quads (the trail kinds' records index these)
-std::vector<NativeBatch> nativeBatches;
+rays::RenderStorage<std::vector<NativeBatch>> nativeBatchesStorage;
+auto& nativeBatches=nativeBatchesStorage.value;
 // The records coalesced (gpufx_batch.h): one draw per key in a run of additive records, the stock order kept elsewhere.
 Coalescing<NativeBatch> coalescing;
 Submission submission;
@@ -540,7 +545,8 @@ struct FadeReader {
     }
     void Reset() noexcept { for(auto& r:ring)r.Reset();for(bool& p:pending)p=false;known=false;mul=add=0.0f; }
 };
-FadeReader fade;
+rays::RenderStorage<FadeReader> fadeStorage;
+auto& fade=fadeStorage.value;
 
 // The stock lighting a lit takeover draws with (Kind::nativeLit*): what the stock lit draw binds, taken after the first
 // stock lit draw of each world view (that one stays stock). The set 0xA40 binds it to its PS (b0 system, b3 shadow,
@@ -586,7 +592,8 @@ struct LitCapture {
         return l;
     }
 };
-LitCapture litCapture;
+rays::RenderStorage<LitCapture> litCaptureStorage;
+auto& litCapture=litCaptureStorage.value;
 
 // GpuFxNative=2, the A/B picture in one frame: of a taken-over draw, the entries right of the screen's centre are ours,
 // the left ones stay in the stock snapshot (moved to its front, its count cut) for the stock draw, then put back.
@@ -696,7 +703,8 @@ struct StockProfile {
         std::memcpy(draws,d,sizeof(d));std::memcpy(cardsDone,c,sizeof(c));std::memcpy(ms,m,sizeof(m));std::memcpy(pixels,p,sizeof(p));have=true;
     }
 };
-StockProfile stockProfile;
+rays::RenderStorage<StockProfile> stockProfileStorage;
+auto& stockProfile=stockProfileStorage.value;
 
 enum class Source { render, core };
 // One stock particle draw: taken over (its snapshot copied into a batch, the stock draw skipped; true) or left to the
@@ -874,8 +882,10 @@ struct EfsGeom {
     int fetchCount=0;bool wide=false;
     float strip[16]{};
 };
-std::vector<EfsGeom> efsGeoms;
-ComPtr<ID3D11Buffer> efsSystem;   // xgl_system as the stock efs draw binds it (VS / PS b0)
+rays::RenderStorage<std::vector<EfsGeom>> efsGeomsStorage;
+auto& efsGeoms=efsGeomsStorage.value;
+rays::RenderStorage<ComPtr<ID3D11Buffer>> efsSystemStorage;
+auto& efsSystem=efsSystemStorage.value;   // xgl_system as the stock efs draw binds it (VS / PS b0)
 int efsTextureChain=0;            // 1 T+0x10, 2 T+0x08, 3 T+0x10 -> +0x10: the SRV the stock draw binds at ps t0
 struct EfsProbe {
     unsigned calls=0,replaced=0,quads=0,outside=0,refusedRead=0,refusedLit=0,refusedSoft=0,refusedBlend=0,refusedDepth=0,
@@ -1212,9 +1222,12 @@ TrailDrawFn trailExtNext=nullptr,trailLocusNext=nullptr;
 enum TrailWhich { kTrailExt=0,kTrailLocus=1,kTrailEmit=2 };
 // The slot 3 call drawing now (render thread): its texture object, null outside the three.
 const unsigned char* trailTexture=nullptr;
-ComPtr<ID3D11Buffer> trailSystem;            // the stock trail draw's VS b0 (xgl_system, at least 576 bytes)
-ComPtr<ID3D11SamplerState> trailSampler;     // its PS s0
-ComPtr<ID3D11RasterizerState> trailRaster;   // its rasterizer state (null: the D3D default)
+rays::RenderStorage<ComPtr<ID3D11Buffer>> trailSystemStorage;
+auto& trailSystem=trailSystemStorage.value;            // the stock trail draw's VS b0 (xgl_system, at least 576 bytes)
+rays::RenderStorage<ComPtr<ID3D11SamplerState>> trailSamplerStorage;
+auto& trailSampler=trailSamplerStorage.value;     // its PS s0
+rays::RenderStorage<ComPtr<ID3D11RasterizerState>> trailRasterStorage;
+auto& trailRaster=trailRasterStorage.value;   // its rasterizer state (null: the D3D default)
 bool trailCaptured=false;                    // the three above taken from a stock forward draw
 int trailTextureChain=0;                     // 1 T+0x10, 2 T+0x08, 3 T+0x10 -> +0x10 (EfsSrv)
 bool trailWanted=false;                      // a trail draw met with the takeover on: WorldEnd prepares the pipeline
