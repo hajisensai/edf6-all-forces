@@ -14,6 +14,7 @@ falls back to another mission.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import argparse
 import hashlib
 import json
@@ -108,8 +109,7 @@ def stage_render_assets(receipt: Path, mods: Path, targets: list[dict], files: l
                 raise ValueError('both map and stream descriptors are required')
             evidence=manifest_for(home/'MAP',name)
             source=home if 'MAP/AF_FRINGE.PROPS' in active else mods
-            if evidence['profile']['props_hash']!=manifest.fnv((source/'MAP/AF_FRINGE.PROPS').read_bytes()):
-                raise ValueError('unmatched prop library')
+            verify_props((source/'MAP/AF_FRINGE.PROPS').read_bytes(), [dict(map=name, **evidence)])
             target.update(evidence)
     files.extend(changed)
     return dict(receipt=digest(receipt),files=active,active=False,restored=False)
@@ -296,6 +296,19 @@ def observe_worldcover(text: str, observed: dict, required: bool) -> None:
 def names(data: bytes) -> list[str]:
     # BVM strings are UTF-16. AC source uses the same ASCII map paths.
     return list(dict.fromkeys(m.decode('ascii').upper() for m in MAP_PATH.findall(data.replace(b'\0', b''))))
+
+
+def verify_props(data: bytes, targets: list[dict]) -> None:
+    """A matching checksum alone cannot qualify a library from an older SWPR schema."""
+    import streamworld_props
+    problems = streamworld_props.problems(data)
+    if problems:
+        raise ValueError(f'AF_FRINGE.PROPS requires SWPR {streamworld_props.VERSION}: {problems[0]}')
+    fingerprint = manifest.fnv(data)
+    for target in targets:
+        profile = target.get('profile')
+        if profile and profile['kind'] != 5 and profile['props_hash'] != fingerprint:
+            raise ValueError(f"{target['map']}: unmatched prop library")
 
 
 def manifest_for(directory: Path, name: str) -> dict:
@@ -525,6 +538,30 @@ def excursion(game, gate, read, timeout: float) -> dict:
                 first_surface=float(changed[1]),return_surface=float(recovered[1]))
 
 
+@contextmanager
+def probe_environment(enabled, key, value):
+    if not enabled:
+        yield
+        return
+    import os
+    previous = os.environ.get(key)
+    os.environ[key] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
+def window_probe(mode):
+    if mode is None:
+        return nullcontext()
+    import atmosphere_run
+    return atmosphere_run.observation(True, player=mode == 'player')
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('output', nargs='?', type=Path)
@@ -543,6 +580,8 @@ def main() -> int:
     ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 512000, 516000, 600000, 700000, 720000, 728000),
                     default=180000, help='outbound route length in metres, limited to 516 km on each axis')
     ap.add_argument('--battle-angle', type=int, default=0, help='degrees from positive X towards positive Z, 0 to 359')
+    ap.add_argument('--seam-pulses', action='store_true', help='apply controlled bidirectional heat pulses on streamed tile edges')
+    ap.add_argument('--island-dispatch', action='store_true', help='enable native island dispatch for an offline engagement')
     ap.add_argument('--battle-return', action='store_true', help='fly home after the 50 s observation and verify the original squad')
     ap.add_argument('--battle-round-sync', action='store_true',
                     help='also shift one block during natural fire in the existing 50 s observation, no test weapon')
@@ -558,6 +597,8 @@ def main() -> int:
     ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--window-probe', choices=('player', 'secondary'),
+                    help='measure actual player openings or a separate controlled survey')
     ap.add_argument('--render-assets', type=Path, help='temporary version-matched map assets with a hash receipt')
     ap.add_argument('--fleet', type=Path, help='temporarily stage the paired land battleship plugin')
     ap.add_argument('--clear-spawns', type=Path, help='verified local RMPA collision-solving receipt')
@@ -620,6 +661,8 @@ def main() -> int:
         ap.error('--battle-hit needs --battle-crossing')
     if not 0 <= args.battle_angle < 360 or (args.battle_angle and not args.battle_crossing):
         ap.error('--battle-angle needs a battle crossing and an integer heading from 0 to 359')
+    if args.island_dispatch and not args.battle_engagement:
+        ap.error('--island-dispatch needs --battle-engagement')
     if args.battle_return and not args.battle_engagement:
         ap.error('--battle-return needs --battle-engagement')
     if args.battle_round_sync and (not args.battle_return or args.battle_distance < 320000):
@@ -674,7 +717,10 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
-    with gamelease.lease(game, 'Streaming map verification'):
+    with (gamelease.lease(game, 'Streaming map verification'),
+          window_probe(args.window_probe),
+          probe_environment(args.island_dispatch, 'EDF6_SW_ISLANDS', 'dispatch'),
+          probe_environment(args.seam_pulses, 'EDF6_WIND_SEAM', '1')):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         with drive.test_mount(game), tempfile.TemporaryDirectory(prefix='earth-',dir=out) as local_tmp:
@@ -915,6 +961,9 @@ def main() -> int:
                     if not args.crew or args.earth_local or args.worldcover or args.worlddem or os.environ.get('EDF6_RENDER_COVERAGE','') in ('','0'):
                         raise ValueError('renderer assets require a temporary crew and a software capture')
                     result['render_assets'] = stage_render_assets(args.render_assets,mods,targets,files)
+                if (any(t.get('profile', {}).get('kind', 5) != 5 for t in targets)
+                        and not result.get('render_assets', {}).get('files', {}).get('MAP/AF_FRINGE.PROPS')):
+                    verify_props((mods/'MAP/AF_FRINGE.PROPS').read_bytes(), targets)
                 if args.worldcover:
                     result['worldcover'] = stage_worldcover(args.worldcover,mods,files)
                 if args.worlddem:
@@ -934,6 +983,8 @@ def main() -> int:
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
+                result['window_probe_request'] = args.window_probe
+                result['seam_fixture'] = args.seam_pulses
                 if os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0'):
                     from render_coverage import environment_digest
                     expected = drive.ini_text_with((mods/'Plugins/EDF6VehicleCrew.ini').read_bytes(), settings)

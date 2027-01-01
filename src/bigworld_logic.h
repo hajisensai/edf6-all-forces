@@ -26,6 +26,11 @@ constexpr float BattleHalf(unsigned blocks) noexcept {return blocks*kBattleBlock
 constexpr bool BattleBlocks(unsigned blocks) noexcept {return blocks>=kBattleMin && blocks<=kBattleMax;}
 static_assert(BattleHalf(kBattleInner)<131072.f && BattleHalf(kBattleMax)<262144.f && BattleHalf(kBattleMin)>kStreamHalf);
 enum class Map { kStock,kStream,kPlace };
+// More broadphase space is not more walkable ground. Imported 4.1
+// missions without a terrain pool must retain their own movement box.
+constexpr bool KeepMissionBounds(Map kind,bool campaign41) noexcept {
+    return kind==Map::kStock && campaign41;
+}
 struct Box { float half,top; };
 constexpr bool operator==(const Box& a,const Box& b) noexcept { return a.half==b.half && a.top==b.top; }
 // What the map being loaded wants: a streamed one its own whatever the ini says, any other the stock box, or ini BigWorld's cube

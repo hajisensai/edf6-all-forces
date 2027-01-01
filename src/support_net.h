@@ -6,6 +6,7 @@
 namespace crew {
 struct ObjRef;
 namespace support_net {
+constexpr unsigned kDeploymentRows=16;
 constexpr std::uint32_t kMaxUnits=16,kMaxPeers=1024,kMaxTransactions=128;
 constexpr std::uint32_t kExistingVehicle=0xFFFF0001u,kMissionCrewCatalog=1023;
 struct Unit {

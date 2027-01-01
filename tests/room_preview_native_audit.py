@@ -34,6 +34,14 @@ def logic_text() -> str:
 
 
 def audit_code(img: bytes, base: int) -> None:
+    # Empty weapon rows are possible in the class selector (report 120).
+    # Verify each routed caller and both the name pointer and length loop.
+    for site in (0x8853E3, 0x8AC82B, 0x8D6A8F, 0x8F7ABE):
+        check(img[site] == 0xe8 and site+5+struct.unpack_from('<i', img, site+1)[0] == 0x95A330,
+              f'weapon label caller {site:x}')
+    check(img[0x95A3F3:0x95A3FA] == bytes.fromhex('49 8b 50 08 45 84 c9'), 'name pointer at row + 8')
+    check(img[0x95A433:0x95A438] == bytes.fromhex('66 42 39 04 42'), 'weapon name length reads UTF-16')
+    check(img[0x95A442:0x95A445] == bytes.fromhex('48 8b c7'), 'formatter returns the caller-owned string')
     import room_preview_sigs as sigs
     with open(sigs.INC, encoding='utf-8') as f:
         check(f.read() == sigs.render(img), 'room_preview_signatures.inc is EDF.dll\'s code (rerun tools/room_preview_sigs.py)')

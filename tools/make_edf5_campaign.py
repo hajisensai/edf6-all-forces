@@ -375,10 +375,64 @@ class Contents(NamedTuple):
     edf41: int = 0
 
 
+BASE228 = 'MISSION/EDF5_OLD_SCRIPT/M072_2'
+BASE228_FILES = (BASE228 + '/MISSION.BVM', BASE228 + '/MISSION.RMPA')
+
+
+def base228_files(bvm: bytes, points: bytes) -> dict[str, bytes]:
+    """Stock EDF5 Phase 3. Never combine a changed event graph with another route revision."""
+    if (hashlib.sha256(bvm).hexdigest(), hashlib.sha256(points).hexdigest()) != (
+            '17a9918de213f24c66b99c5f8e431a96546464b54e4746143b439b5903ad57dd',
+            '1bc0423b5b72794302db1d0ba6b4d3780b638a6449e1ad16cf8e8435a5b7f19b'):
+        return {}
+    import bvm41
+    import rmpa_legacy
+    import struct
+
+    script = bvm41.parse(bvm)
+    functions = {f.name: f for f in script.funcs}
+    # Leader path completion can lag behind the whole party on the ramp.
+    # Use the original door zone for the briefing and the actual opening,
+    # keeping both the proximity check and the mission's authorization flag.
+    start = functions['Func_2'].code
+    briefing = functions['Func_20'].code
+    if ([(x.op, x.v) for x in start[-7:-3]] != [(0x14, 120), (0x2c, 9300), (0x1a, 'ドア13前'), (0x2c, 9400)]
+            or briefing[-3:-1] != start[-7:-5]):
+        raise ValueError('M072_2: unexpected door wait')
+    briefing[-3:-1] = start[-5:-3]
+    del start[-7:-5]
+    # Signal flag 0
+    # after the sergeant's unlock line and the three aim changes, instead of
+    # waiting for three more replies. Leave the voice chain running once.
+    signal = functions['Func_68'].code
+    unlock = functions['Func_62'].code
+    if [(x.op, x.v) for x in signal[-3:]] != [(0x15, 0), (0x2c, 250), (0x28, 0)]:
+        raise ValueError('M072_2: unexpected lock signal')
+    at = next(i for i, x in enumerate(unlock) if x.v == 'Func_25')
+    unlock[at:at] = signal[-3:-1]
+    del signal[-3:-1]
+
+    route, _ = rmpa_legacy.decode6(points)
+    nodes = route['routes']['list'][0]['wps']
+    last = nodes[next(w for w in nodes if w['name'] == '小隊01ルート1')['links'][0]]
+    area = next(x for group in route['shapes']['list'] for part in group['items']
+                for x in part['items'] if x['name'] == 'ドア13前')['data'][0]
+
+    def height(v: tuple, y: float) -> tuple:
+        return (v[0], struct.pack('>f', y), *v[2:])
+
+    # IG_EDFROOM02, x=155 z=47.5: the flat landing is at 175.08.
+    # Keep the trigger's footprint and include both ramp and landing.
+    last['pos'] = height(last['pos'], 175.08)
+    area['v0'] = height(area['v0'], 180.)
+    return {BASE228_FILES[0]: bvm41.build(script), BASE228_FILES[1]: rmpa_legacy.encode6(route)}
+
+
+
 def managed(rel: str) -> bool:
     """A file this tool writes: FILES, or one of the EDF4.1 story's (only with EDF4.1: its pack's lists and texts,
     its missions' scripts)."""
-    return (rel in FILES or rel in (combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
+    return (rel in FILES or rel in BASE228_FILES or rel in (combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
                                    mushroom_mission.SCRIPT, tide_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
             or rel.upper().startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}')
             or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
@@ -949,6 +1003,12 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
         if len(rows) > 512:
             raise Refused(f'{pack.tag} 有 {len(rows)} 关，超过存档 512 关的容量。')
         out.update(pack_files(game, pack, rows))
+        for row in rows:
+            if available(row) and 'MISSION/' + row['key'] == BASE228:
+                fixed = base228_files(game.read(BASE228, 'MISSION.BVM'), game.read(BASE228, 'MISSION.RMPA'))
+                if fixed:
+                    out.update(fixed)
+                    row['sha'] = {path.rsplit('/', 1)[1]: modfiles.sha256(data) for path, data in fixed.items()}
     for p41 in with41:
         for r in by_pack[p41.pack.group]:
             for name in r['files'] if available(r) else ():   # a placeholder's mission is not installed
@@ -1458,6 +1518,8 @@ def check(root: str) -> bool:
     current = {CONFIG, PACKS_FILE, *TEXTS.values(), ACHIEVEMENT, *(f for p in PACKS if enabled(root) for f in p.files()),
                *(RANGE.files() if range_installed(root) else ()),
                *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f not in (mushroom_mission.SCRIPT, tide_mission.SCRIPT))}
+    if enabled(root) and any(rel in files for rel in BASE228_FILES):
+        current.update(BASE228_FILES)
     if range_installed(root):   # the combined-arms row is the range's own (range_rows): its files come with it
         current |= {combined_arms_mission.SCRIPT, combined_arms_mission.POINTS}
     if range_installed(root) and combined_arms_mission.LAB_KEY in (installed_keys(root, RANGE.list, manifest) or []):

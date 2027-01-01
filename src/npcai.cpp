@@ -2256,15 +2256,16 @@ bool Board(Soldier& s,unsigned char* h,const float* pos,ULONGLONG ms) noexcept {
         // The native riding point is a trigger centre, not necessarily a walkable foot position.
         // Project only within that trigger's vertical reach, never onto a roof or another floor.
         // Stop near enough that arriving anywhere in the stop circle is inside the trigger (npc_logic.h BoardStop).
-        const float above[3]={at[0],at[1]+0.3f,at[2]},below[3]={at[0],at[1]-reach,at[2]};
         float walkAt[3];
-        const bool floor=MapFloorRay(above,below,walkAt)>=0.0f;
-        const float stop=floor ? npc::BoardStop(at[1]-walkAt[1],reach) : 0.0f;
+        const float room=npc::BoardingFloor(at,reach,walkAt,[](const float* a,const float* b,float* hit){
+            return MapFloorRay(a,b,hit);
+        });
+        const float stop=(std::min)(room,npc::kBoardStopMost);
         if(stop<=0.0f) {
             Stand(h); // nextThink already wrote native movement; a rejected entrance must hold, not reuse that intent.
             return true;
         }
-        MoveTo(h,pos,walkAt,stop,ms,1.0f,BoardHull(v,walkAt,npc::BoardRoom(at[1]-walkAt[1],reach)));
+        MoveTo(h,pos,walkAt,stop,ms,1.0f,BoardHull(v,walkAt,room));
         return true;
     }
     auto ctrl=At<unsigned char*>(v,kSelfCtrl);
@@ -5295,6 +5296,21 @@ bool NpcSweepToggle(const void* const* tops,int n) noexcept {
 }
 bool NpcSweepOn() noexcept { return sweep.on; }
 bool NpcBoardingOn() noexcept { return ok && Cfg().customNpcAi && Cfg().npcBoarding && rideOk; }
+void NpcSeatRoster(const void* vehicle,std::uint8_t (&counts)[5]) noexcept {
+    std::memset(counts,0,sizeof(counts));
+    auto* const v=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+    if(!stepobj::Reads(v,kSeatCount+8) || v[kDead])return;
+    const unsigned n=SeatCount(v);
+    for(unsigned i=0;i<n;++i) {
+        auto* const seat=SeatAt(v,i);
+        if(!stepobj::Reads(seat,kSeatRiderCtrl+8) || SeatRider(seat)!=Rider::other)continue;
+        const auto* const h=At<const unsigned char*>(seat,kSeatRider);
+        if(!stepobj::Reads(h,kHumanRiding+8) || !IsSoldierClassLive(h) || h[kDead] || IsAnyPlayer(h) ||
+           At<const void*>(h,kHumanSeat)!=seat || At<const void*>(h,kHumanRiding)!=v)continue;
+        const int cls=SoldierClassIndex(h);
+        ++counts[cls>=0 && cls<4 ? cls : 4];
+    }
+}
 bool NpcBoardable(const void* vehicle) noexcept {
     __try {return Boardable(static_cast<const unsigned char*>(vehicle));} __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }

@@ -585,6 +585,7 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/battle_feedback_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/dxr_residency_audit.py",
     "tests/autopilot/gunpunch_analyze.py",
     "tests/autopilot/gunpunch_run.py",
     "tests/autopilot/launch_log.py",
@@ -4291,6 +4292,7 @@
     "misc",
     "native-codec",
     "plugin-enemy",
+    "plugin-ports",
     "pylib-model",
     "test-data",
     "worldmap"
@@ -5758,6 +5760,15 @@
    "scripts": []
   },
   "gpufx_rays_core": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_rays_detach": {
    "labels": [
     "plugin-core",
     "plugin-hud",
@@ -7538,6 +7549,7 @@
   },
   "map_dig_perf": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -7545,7 +7557,11 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -7628,6 +7644,7 @@
   },
   "map_resources": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -7635,7 +7652,9 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -7790,7 +7809,8 @@
   "mech_worm": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },
@@ -21374,12 +21394,14 @@
     "pylib-model",
     "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tools/selftest.py"
+    "tools/selftest.py",
+    "tools/terrain_check.py"
    ],
    "uses": [
     "_game_read",
@@ -25973,6 +25995,7 @@
   },
   "play_edge_margin_is_the_big_maps": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -25983,7 +26006,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"

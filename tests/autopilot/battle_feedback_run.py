@@ -62,15 +62,30 @@ def sources() -> dict[str, Path]:
             FLEET: build / 'tools/EDF6LandBattleship.dll', AUTOPILOT: Path(perfrun.AUTOPILOT)}
 
 
+def require_streamed_field(mods: Path):
+    """Both scenes need STREAMWORLD live evidence. Do not launch on a plain-only install."""
+    import streamworld
+    import streamworld_manifest as manifest
+
+    name = steel_tide.PLAIN
+    stream = (mods / f'MAP/{name}.STREAM').read_bytes()
+    fringe = (mods / f'MAP/{name}.FRINGE').read_bytes()
+    manifest.inspect(name, fringe)
+    pool = streamworld.pack_stream(streamworld.default_stream(streamworld.pool_count(name)))
+    if stream != manifest.bind_pool(pool, fringe):
+        raise ValueError(f'{name}: streaming pool and terrain profile do not match')
+
+
 def prepare(game: str, mods: Path):
     # We need the installed map to match before either entry. The ant scene
     # deliberately has no battle units. For the second entry restore the
     # version-matched mission and spawn points together under the drive gate.
+    require_streamed_field(mods)
     make_land_battleship.plugin()
     if not steel_airfield.aligned((mods / MAP).read_bytes()):
         raise ValueError('The installed Steel Tide airfield does not match this build')
     stock = rootcpk.Game(game)
-    ants = combined_bench.burrow_scene()
+    ants = combined_bench.burrow_scene(rows=6)
     battle = steel_tide.build(stock)
     if any(set(batch) != set(PAIR) or not all(batch.values()) for batch in (ants, battle)):
         raise ValueError('Expected a mission and its spawn points')
@@ -105,6 +120,10 @@ def _until(game, gate, seen, seconds, condition, waiting_for, *, transition=Fals
             return match
         time.sleep(.25)
     raise RuntimeError(f'Missing {waiting_for}')
+
+
+def live_exit(data):
+    return bool(re.search(rb'MECHWORM release actor=player same=1 alive=1 at=\([^)]+\) measured=1 floor=', data))
 
 
 def protected(row):
@@ -255,6 +274,7 @@ def _capture(game: str, mods: Path, out: Path, record: dict, temp: Path) -> int:
                 entered = _entered(game, gate, read, seen, target)
                 started = time.monotonic()
                 pictures = {}
+                rearmed = False
                 # Only capture this process's client. Do not let a screenshot
                 # or a subsequent write outlive the driver's session.
                 for at in (*shots(name, seconds), seconds*1000):
@@ -265,6 +285,14 @@ def _capture(game: str, mods: Path, out: Path, record: dict, temp: Path) -> int:
                         time.sleep(min(.5, left))
                     else:
                         raise drive.RunEnded('Observation interrupted')
+                    # Only in the ant exposure: a completed worm transit takes
+                    # 80% of the test soldier's HP. Restore armour once after a
+                    # measured live exit. Never fix his position or change battle.
+                    if name == 'burrow' and not rearmed and live_exit(read()):
+                        boundary = len(drive.rows(game))
+                        drive.command(game, 'probe mushroom protect', gate)
+                        _until(game, gate, boundary, 10, lambda rows: any(map(protected, rows)), 'post-exit armour')
+                        rearmed = True
                     if at < seconds*1000:
                         shot = out / f'{name}-{at}.png'
                         with gate.writing():
@@ -284,7 +312,7 @@ def _capture(game: str, mods: Path, out: Path, record: dict, temp: Path) -> int:
                     raise RuntimeError('The mission ended before observation completed')
                 if data.count(DEPLOYED) != 1:
                     raise RuntimeError('Unexpected number of deployments')
-                record['scenes'].append(dict(name=name, entered=entered, mission=hashes,
+                record['scenes'].append(dict(name=name, entered=entered, mission=hashes, rearmed=rearmed,
                                              pictures=pictures, elapsed=time.monotonic()-started))
         except (Exception, SystemExit) as exc:
             record['error'] = str(exc)
@@ -363,9 +391,14 @@ def replay(out: Path):
             if len(split) == 1:
                 block = rows[split[0]+1:] if index else rows[:split[0]]
                 entry = drive.entry_outcome(block, 0)
-                if entry != ('entered', s['entered']) or sum(map(protected, block)) != 1:
+                armour = [row for row in block if protected(row)]
+                rearmed = s.get('rearmed') is True
+                if (entry != ('entered', s['entered']) or len(armour) != 1 + int(rearmed)
+                        or (rearmed and (name != 'burrow' or len({r.split('player=')[1].split()[0] for r in armour}) != 1))):
                     problems.append(f'{name} autopilot receipts disagree')
             evidence = (out / (name + '.log')).read_bytes()
+            if s.get('rearmed') and not live_exit(evidence):
+                problems.append('armour restored without a measured live exit')
             if not full.startswith(evidence, offset):
                 problems.append(f'{name} log is not part of the recorded run')
             offset += len(evidence)

@@ -38,6 +38,8 @@ The [installation manual (Chinese)](docs/manual/install.md) covers every option.
 
 ## Main controls
 
+The table uses keyboard and mouse controls unless a gamepad button is shown. To drive the OBJ279 with a gamepad, take the driver’s seat and push the left stick forward.
+
 | Key | Action |
 |---|---|
 | `M` (gamepad `Back`) | Open the map to command NPCs and call support |

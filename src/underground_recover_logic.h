@@ -70,6 +70,17 @@ inline bool Finite3(const float* p) noexcept {
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
 }
 
+inline bool Overhead(const Sample& in) noexcept {
+    return in.hasSurfaceAbove && std::isfinite(in.surfaceAboveY) && in.surfaceAboveY>in.pos[1]+kUnderOverhead;
+}
+
+// Once below a fixed surface, falling beyond the upper probe's reach
+// cannot prove a return. A lower floor can be arbitrarily far below a
+// flying unit inside a cavern. Its mere presence rules out the void.
+inline bool UnderTerrain(const Sample& in,bool wasUnder) noexcept {
+    return in.valid && !in.hasGroundBelow && (wasUnder || Overhead(in));
+}
+
 inline Decision Step(State& st,const Sample& in,float liftMargin) noexcept {
     Decision out{};
     if(!in.valid || !in.object || !Finite3(in.pos)) {
@@ -85,8 +96,7 @@ inline Decision Step(State& st,const Sample& in,float liftMargin) noexcept {
         st.underSince=0;
         return out;
     }
-    const bool underTerrain=in.hasSurfaceAbove && std::isfinite(in.surfaceAboveY) &&
-                            (in.surfaceAboveY>in.pos[1]+kUnderOverhead);
+    const bool underTerrain=Overhead(in);
     // Record safe standable ground whenever clearly supported and above/on fixed ground.
     if(in.grounded && !underTerrain && in.hasGroundBelow &&
        in.groundClearance>=kSafeClearanceMin && in.groundClearance<=kSafeClearanceMax) {

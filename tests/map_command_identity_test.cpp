@@ -118,6 +118,7 @@ debugspawn::RowState SpawnRowState(int) noexcept { return debugspawn::RowState::
 int PlaceRow(int,const float*,wchar_t*,std::size_t) noexcept { return kDebugSpawnFailed; }
 bool NpcMarked() noexcept { return false; }
 int NpcBoardRoom(const void*,const void*) noexcept { return 1; }
+void NpcSeatRoster(const void*,std::uint8_t (&counts)[5]) noexcept { for(auto& n:counts)n=0; }
 bool NpcBoardable(const void*) noexcept { return true; }
 bool NpcBoardingOn() noexcept { return true; }
 int CycleGuardFormation(const void*) noexcept {return -2;}

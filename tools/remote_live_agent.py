@@ -356,6 +356,14 @@ def epic_services() -> bool:
         return False
 
 
+def field_profiles(game: str) -> list[str]:
+    """Optional assets for battle_feedback_run. Never mix mounted and resting profiles."""
+    return [folder for folder in ('Mods-AllForces', 'Mods')
+            if os.path.isfile(os.path.join(game, folder, '.edf6vc_files.json'))
+            and all(os.path.isfile(os.path.join(game, folder, 'MAP', 'AF_STEELTIDE.' + ext))
+                    for ext in ('MAC', 'MAD', 'STREAM', 'FRINGE'))]
+
+
 def check() -> int:
     sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import gamedir
@@ -376,6 +384,8 @@ def check() -> int:
             (True, f'free on the game drive: {shutil.disk_usage(game or ROOT).free / 2**30:.0f} GB')]
     for ok, text in rows:
         print('OK     ' if ok else 'MISSING', text)
+    if game:
+        print('INFO    Steel Tide streaming files:', ', '.join(field_profiles(game)) or 'incomplete')
     return 0 if all(ok for ok, _ in rows) else 1
 
 

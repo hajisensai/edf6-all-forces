@@ -25,6 +25,29 @@ constexpr unsigned char kRayBytes[8]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C};
 using RayFn=void(__fastcall*)(void*,const float*,char*);
 char hitMarker;
 
+// The chassis normal comes from three support points. 31ADF0 applies
+// 2% of the tilt below 81 degrees, but above that limit the original
+// split adds the entire 81 degrees to 2% of the excess. A joint crossing
+// the limit can rotate the chassis almost upright in one physics step.
+// Correct only the excess fully. Apply the same spring to the bounded
+// angle, keeping the original pivot, yaw, integrator and foot constraints.
+bool InstallTiltLimit() noexcept {
+    constexpr unsigned site=0x31B282;
+    constexpr unsigned char head[]={0xE8,0x2C,0xF6,0xFB,0x00,0xF3,0x0F,0x10,0x0D,0xB2,0x5C,0x48,0x01};
+    constexpr unsigned char stock[]={0x0F,0x57,0xD2,0x0F,0x2F,0xC1,0x76,0x0B,0xF3,0x0F,0x58,0x05,0xE6,0xF6,0x48,0x01,0x0F,0x28,0xD1};
+    constexpr unsigned char scale[]={0xF3,0x0F,0x59,0x05,0x5B,0xDE,0x44,0x01};
+    constexpr unsigned char add[]={0xF3,0x0F,0x58,0xC2,0x41,0x0F,0x57,0xC6,0x0F,0x28,0xD0};
+    constexpr unsigned char split[]={
+        0x0F,0x28,0xD0,       // xmm2 = tilt
+        0xF3,0x0F,0x5D,0xC1,  // xmm0 = min(tilt, limit)
+        0xF3,0x0F,0x5C,0xD0,  // xmm2 = tilt - xmm0
+        0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90};
+    static_assert(sizeof(stock)==sizeof(split));
+    return Matches(site-sizeof(head),head,sizeof(head)) &&
+        Matches(site+sizeof(stock),scale,sizeof(scale)) && Matches(0x31B2B0,add,sizeof(add)) &&
+        edf::PatchCode(image+site,stock,split,sizeof(stock));
+}
+
 // A Deiroi foot receives Havok events even after a contact has lost its
 // manifold. The stock callback checks the cache pointer only *after* reading
 // the cache's property offset. A detached pair has no contact to change.
@@ -69,6 +92,8 @@ void __fastcall FallRay(void* world,const float* in,char* out) {
 }  // namespace
 
 bool InstallEdf41Deiroi() noexcept {
+    const bool tilt=InstallTiltLimit();
+    Log("EDF41DEIROI continuous tilt correction=%d",tilt ? 1 : 0);
     const bool foot=InstallFootContact();
     Log("EDF41DEIROI contact cache validation=%d",foot ? 1 : 0);
     if(!Readable(image+kCallSite-2,7) || std::memcmp(image+kCallSite-2,kSiteBytes,7)!=0 || !Readable(image+kWorldRay,8)
@@ -79,6 +104,6 @@ bool InstallEdf41Deiroi() noexcept {
     bool changed=false;
     const bool ok=RedirectCall(image+kCallSite,image+kWorldRay,reinterpret_cast<void*>(&FallRay),changed);
     Log("EDF41DEIROI falling Deiroi's null-world landing ray %s",ok ? "redirected to the map ray" : "NOT hooked");
-    return ok && foot;
+    return ok && foot && tilt;
 }
 }  // namespace crew

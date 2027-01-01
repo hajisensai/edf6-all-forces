@@ -177,6 +177,78 @@ class Overlay(unittest.TestCase):
     def install(self, **kwargs):
         return sw.install(self.root, say=quiet, **kwargs)
 
+    def test_rebake_rejects_changed_geometry_before_caching(self):
+        import rebuild_navigation as nav
+        maps = SimpleNamespace(read=lambda name: (b'mac', b'mad'), key=lambda name: 'changed')
+        with patch.object(nav, '_worker_maps', return_value=maps), patch.object(nav.mapcache, 'Memo') as memo:
+            memo.return_value.lookup.return_value = None
+            with self.assertRaisesRegex(ValueError, 'changed while queued'):
+                nav._bake(str(self.root), 'NW_DANTI01', 'old')
+            memo.return_value.store.assert_not_called()
+
+    def test_navigation_requires_mount_ownership_even_for_unchanged_bytes(self):
+        name = 'NW_DANTI01'
+        self.install()
+        book = ledger.Ledger(self.root)
+        record = sw._record(name)
+        live = f'MAP/{name}.MAD'
+        for rel in (record, live, sw._backup(name, live)):
+            row = book.files[ledger.key(rel)]
+            with patch.dict(row, owners=['navigation']):
+                with self.assertRaises(ValueError, msg=rel):
+                    sw.navigation_sources(book, name)
+        Path(book.disk(record)).unlink()
+        with self.assertRaises(ValueError):
+            sw.navigation_sources(book, name)
+        del book.files[ledger.key(record)]
+        with self.assertRaises(ValueError):
+            sw.navigation_sources(book, name)
+
+    def test_navigation_before_and_after_mount(self):
+        import nav_geometry
+        import modfiles
+
+        name = 'NW_DANTI01'
+        stock = Maps(self.root)
+        archive = SimpleNamespace(path='Root.cpk', base=0)
+        entry = dict(FileOffset=10, FileSize=10, ExtractSize=10)
+        stock._entry = lambda file: (archive, entry)
+        stock.names = lambda: [name]
+        self.scope.enter_context(patch.object(nav_geometry.rootcpk, 'MapOverlay', return_value=stock))
+        self.scope.enter_context(patch.object(nav_geometry.mapcache, 'stock_sha',
+                                              side_effect=lambda _a, _r, _w, read: sha256(read())))
+
+        def geometry():
+            maps = nav_geometry.Maps(self.root)
+            maps.e6 = SimpleNamespace(fingerprint=lambda file: [10, 42])
+            return maps
+
+        original = geometry()
+        key = original.key(name)
+        pair = (stock.stock[name + '.MAC'], b'city-underlay')
+        self.assertEqual(original.read(name), pair)
+        self.install()
+        for folder in (self.mods, self.root / modfiles.AF_DIR):
+            if folder != self.mods:
+                self.mods.rename(folder)
+            mounted = geometry()
+            self.assertEqual(mounted.key(name), key)
+            self.assertEqual(mounted.read(name), pair)
+            for rel in (sw._record(name), 'MAP/' + name + '.MAC', 'MAP/' + name + '.MAD',
+                        sw._backup(name, 'MAP/' + name + '.MAD')):
+                path = folder / rel
+                data = path.read_bytes()
+                path.write_bytes(b'changed')
+                for fn in (mounted.read, mounted.key):
+                    with self.assertRaises(ValueError, msg=rel):
+                        fn(name)
+                path.write_bytes(data)
+            self.assertEqual(mounted.key(name), key)
+        stock.stock[name + '.MAC'] = b'new archive'
+        for fn in (mounted.read, mounted.key):
+            with self.assertRaises(ValueError):
+                fn(name)
+
     def test_read_only_plan_all_maps_and_aliases(self):
         self.assertEqual(sw.enumerate_maps(self.root), ('AF_STEELTIDE', 'IG_CAVE501', 'IG_HEIGEN601', 'NW_DANTI01'))
         self.assertEqual(set(sw.prepare(self.root, 'IG_CAVE501')), {'MAP/IG_CAVE501.FRINGE'})

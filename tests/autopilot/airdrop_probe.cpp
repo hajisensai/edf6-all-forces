@@ -13,6 +13,7 @@
 // keyboard imports, never the desktop's) until the transporter's init is seen, then stops and names the key.
 #include "airdrop_probe.h"
 #include "edf/memory.h"
+#include "edf/layout.h"
 #include "edf/patch.h"
 #include <intrin.h>
 #include <cstdint>
@@ -204,17 +205,55 @@ bool holding=false,reported=false;
 int vehicleReads=0;
 }  // namespace
 
-bool InstallAirdropProbe(unsigned char* img,LogFn logFn,HoldFn holdFn) noexcept {
+bool InstallAirdropProbe(unsigned char* img,LogFn logFn,HoldFn holdFn,bool keepLanding) noexcept {
     image=img;say=logFn;hold=holdFn;
     if(!edf::Matches(image,kTransporterInit,kInitPrologue,sizeof(kInitPrologue))) {
         say("PROBE Transporter508 init EDF+%#zx not as read: no probe",kTransporterInit);
         return false;
     }
     bool ok=Redirect(kContainerCreateCall,kCreateObject,reinterpret_cast<void*>(&ContainerCreate),"container create");
-    ok=Redirect(kConfigureCall,kConfigure,reinterpret_cast<void*>(&Configure),"configure") && ok;
+    if(!keepLanding)ok=Redirect(kConfigureCall,kConfigure,reinterpret_cast<void*>(&Configure),"configure") && ok;
     ok=Redirect(kReleaseCall,kRelease,reinterpret_cast<void*>(&Release),"release") && ok;
-    ok=Redirect(kVehicleCreateCall,kCreateObject,reinterpret_cast<void*>(&VehicleCreate),"vehicle create") && ok;
+    if(!keepLanding)ok=Redirect(kVehicleCreateCall,kCreateObject,reinterpret_cast<void*>(&VehicleCreate),"vehicle create") && ok;
     return ok;
+}
+
+namespace {
+// SoldierBase slot 5 calls the stock backpack handler once per update.
+// Only change the second input byte for one call, then restore it. Let
+// the game handle release, ammo, animation and the full delivery chain.
+constexpr std::size_t kBackpack=0x5A1D70;
+bool (*tapAllowed)() noexcept=nullptr;
+bool tapped=false;
+using BackpackFn=void(*)(unsigned char*,void*);
+void RangerInput(unsigned char* h,void* step) noexcept {
+    auto original=reinterpret_cast<BackpackFn>(image+kBackpack);
+    if(tapped || !tapAllowed || !h[edf::kHumanPlayer] || h[edf::kDead] ||
+       !edf::At<void*>(h,edf::kHumanPad) || edf::At<int>(h,0x338)!=0 ||
+       (h[edf::kRiderNet+edf::kNetFlags]&1) || !tapAllowed()) {
+        original(h,step);
+        return;
+    }
+    tapped=true;
+    auto* const sub=edf::At<unsigned char*>(h,0x1A00);
+    const auto count=edf::At<std::size_t>(h,0x1A10);
+    if(!sub || count!=2 || edf::At<int>(sub,0x20)!=3 || h[0xD80] ||
+       !(edf::At<unsigned>(h,0x158C)&0x4000u)) {
+        say("PROBE ranger refused: slots=%zu second=%d mask=%x",count,
+            sub && count==2 ? edf::At<int>(sub,0x20) : -1,edf::At<unsigned>(h,0x158C));
+        original(h,step);
+        return;
+    }
+    say("PROBE ranger slot 3 tap threshold=%u",edf::At<unsigned>(sub,0x34));
+    h[0xD80]=1;
+    original(h,step);
+    h[0xD80]=0;
+}
+} // namespace
+
+bool InstallRangerTap(bool (*allowed)() noexcept) noexcept {
+    tapAllowed=allowed;
+    return Redirect(0x59AC65,kBackpack,reinterpret_cast<void*>(&RangerInput),"ranger backpack");
 }
 
 void AirdropProbeMissionStarted() noexcept {missionAt=GetTickCount64();}
@@ -222,7 +261,7 @@ void AirdropProbeMissionStarted() noexcept {missionAt=GetTickCount64();}
 void AirdropProbeTick() noexcept {
     if(!say)return;
     const ULONGLONG now=GetTickCount64();
-    if(missionAt && !transporterSeen && now>=missionAt+kTrialDelayMs && trial<static_cast<int>(_countof(kCallKeys))) {
+    if(hold && missionAt && !transporterSeen && now>=missionAt+kTrialDelayMs && trial<static_cast<int>(_countof(kCallKeys))) {
         if(!trialAt)trialAt=now;
         if(!holding && now>=trialAt) {
             hold(kCallKeys[trial],true);holding=true;trialAt=now+kHoldMs;
@@ -232,7 +271,7 @@ void AirdropProbeTick() noexcept {
         }
     }
     // The transporter comes a little after the tap (the soldier's call animation, the flare): the last input tapped.
-    if(transporterSeen && !reported) {
+    if(hold && transporterSeen && !reported) {
         reported=true;
         const int last=holding ? trial : trial ? trial-1 : 0;
         if(holding){hold(kCallKeys[trial],false);holding=false;}

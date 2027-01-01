@@ -1,4 +1,5 @@
 #include "support_soldier.h"
+#include "support_net.h"
 #include "mission_crew_radar.h"
 #include "preload_set.h"
 #include "support_call.h"
@@ -134,7 +135,8 @@ void RecordFault(SupportSpawnFailure cause) noexcept {
 struct Owned { ObjRef ref; unsigned epoch=0; bool held=false; bool armed=false; bool missionCrew=false; };
 // Mission seats are accounted by the deployment registry. A large formation
 // must never consume the player's separate allotment of support soldiers.
-constexpr unsigned kSupportLimit=96;
+// Every active deployment must be able to own its entire wire plan.
+constexpr unsigned kSupportLimit=support_net::kDeploymentRows*support_net::kMaxUnits;
 constexpr unsigned kOwnedLimit=kSupportLimit+crewradar::kMost;
 struct OwnedTable {
     Owned slots[kOwnedLimit]{};
@@ -425,6 +427,19 @@ void PreloadSupportSoldiers() noexcept {
     }
 }
 bool SupportSoldiersReady() noexcept { return support_native::Gate(true); }
+bool SupportSoldierRoom(unsigned count) noexcept {
+    using namespace support_native;
+    if(!count)return true;
+    unsigned occupied=0;
+    for(auto& entry:owned) {
+        if(entry.ref && !Live(entry))ReleaseWeak(entry);
+        if(entry.ref && !entry.missionCrew)++occupied;
+    }
+    if(count<=kSupportLimit-occupied)return true;
+    failure=SupportSpawnFailure::capacity;
+    Log("SUPPORT no room for whole group: owned=%u requested=%u limit=%u",occupied,count,kSupportLimit);
+    return false;
+}
 bool HoldSupportSoldier(const ObjRef& soldier,bool held) noexcept {
     using namespace support_native;
     if(!soldier || !missionManager || At<void*>(image,kObjectManager)!=missionManager)return false;
@@ -575,6 +590,7 @@ bool SpawnSupportSquad(SupportSquadKind kind,const float* matrices,unsigned coun
     const unsigned expected=kind==SupportSquadKind::rangerSquad ? 4u : kind==SupportSquadKind::rangerPlatoon ? 12u : 0u;
     if(!Gate())return false;
     if(!expected || count!=expected || !matrices || !Readable(matrices,count*64)) {failure=SupportSpawnFailure::transform;return false;}
+    if(!SupportSoldierRoom(count))return false;
     for(unsigned i=0;i<count;++i)if(!Matrix(matrices+16*i)){failure=SupportSpawnFailure::transform;return false;}
     for(unsigned i=0;i<count;++i) {
         const bool leader=i%4==0;

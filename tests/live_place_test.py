@@ -143,6 +143,11 @@ class DriveUpload(unittest.TestCase):
                                        '--place', remote_live.TURRET + '=Plugins/EDF6AutoTurret.dll'])
         self.assertEqual(set(job['sha256']), set(remote_live.BUILT))
 
+    def test_drive_packages_local_map_codec_without_installing_it(self):
+        job = self.package((*remote_live.BUILT, remote_live.NATIVE))
+        self.assertIn(remote_live.NATIVE, job['sha256'])
+        self.assertFalse(any(remote_live.NATIVE in arg for arg in job['args']))
+
     def test_missing_plugin_blocks_transfer(self):
         for missing in remote_live.BUILT:
             with self.subTest(missing), self.assertRaisesRegex(SystemExit, 'build first.*' + missing):

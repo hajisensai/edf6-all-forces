@@ -763,6 +763,27 @@ class Stock(unittest.TestCase):
         state = __import__('make_destruct_data').mad_dig_models(out, {rail})
         self.assertEqual(state, {rail: 'not retiled'})
 
+    def test_stream_slots_are_accounted_separately(self) -> None:
+        import bigmap
+        import streamworld as sw
+        mounted = sw.add_bodies(StockOnly(GAME).read_stock(sw.COLLISION_FILE))
+        problems, stats = mu.verify(mounted)
+        self.assertEqual(problems, [])
+        self.assertEqual(stats['pool_memory'], sw.POOL * hf.memory_of(sw.SAMPLES, sw.SAMPLES))
+        self.assertEqual(stats['memory'], stats['pool_memory'])
+        self.assertGreater(stats['memory'], mu.MEMORY_LIMIT)
+        # The prefix alone is insufficient: a duplicate cannot claim a
+        # second reserved slot and a missing slot invalidates the roster.
+        marc = bigmap.Marc.parse(mounted)
+        tf = hkfile.read(marc.get('collision.hkt'))
+        _, infos = mu._cinfos(tf)
+        infos[infos.count - 1]['name'].set_target(tf.string(sw.body_name(0)))
+        marc.put('collision.hkt', tf.write())
+        errors, bad = mu.verify(marc.build())
+        self.assertTrue(any('duplicate' in message for message in errors))
+        self.assertIn('invalid stream field roster', errors)
+        self.assertLess(bad['pool_memory'], stats['pool_memory'])
+
     def test_stale_underlay_rebuilt(self) -> None:
         """A MAD installed by the old writer (height field dispatch DISTANCE_FIELD, the crash of 01ee82bb) fails
         verify, and building it again replaces its underlay with the current one (not left as 'already underlaid')."""

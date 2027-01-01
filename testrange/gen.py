@@ -1903,6 +1903,23 @@ def check_scenario(game_root: str, plan: Plan) -> list[str]:
     return _scenario_files(game_root, plan)[2]
 
 
+def _check_installed_vehicle(game_root: str, name: str) -> None:
+    import sgo
+    path = os.path.join(game_root, 'Mods', 'OBJECT', name.upper() + '.SGO')
+    with open(path, 'rb') as src:
+        data = src.read()
+    values = sgo.load(data=data)
+    if not isinstance(values, dict) or 'mission_setup' not in values:
+        raise RuntimeError(f'{name}: missing mission_setup in installed SGO')
+    if name in RANGE_AIRFRAMES:
+        import make_jets
+        archive, member = JETS[name].model
+        if tuple(make_jets.model_ref(data)[:2]) != (archive, member):
+            raise RuntimeError(f'{name}: wrong installed airframe')
+        if not os.path.isfile(os.path.join(game_root, 'Mods', *archive[5:].upper().split('/'))):
+            raise RuntimeError(f'{name}: missing installed archive {archive}')
+
+
 def _scenario_files(game_root: str, plan: Plan) -> tuple:
     """write_scenario's / rewrite_scenario's checks, then what they write: (game, the plan without what is missing,
     what was left out, the script, the points)."""
@@ -1911,7 +1928,7 @@ def _scenario_files(game_root: str, plan: Plan) -> tuple:
     if plan.waves.enabled and plan.waves.enemy not in {s for s, _, _ in ENEMIES}:
         raise RuntimeError(f'测试场不认识敌人「{plan.waves.enemy}」（gen.ENEMIES）：脚本创建不存在的 SGO 会让游戏退出')
     game = Game(game_root)
-    plan, skipped = without_missing(game_root, plan)
+    plan, skipped = without_missing(game_root, plan, installed_only=True)
     wave = enemy_row(plan.waves.enemy) if plan.waves.enabled else None
     if wave and not catalog.available(game_root, wave):
         raise RuntimeError(f'敌人「{wave.label}」的文件不在 Mods 里（{wave.rel}）')
@@ -1921,7 +1938,9 @@ def _scenario_files(game_root: str, plan: Plan) -> tuple:
         raise RuntimeError(f'{"、".join(missing)} 不在 Mods/OBJECT（测试场只留当前方案要用的生成载具）：'
                            '先在测试场启动器里用这个方案装一次')
     for sgo_name in spawned(plan) & (DERIVED.keys() | JETS.keys() | {mission_vehicle(x) for x, _ in placements(plan)}):
-        if not has_mission_setup(game, sgo_name):
+        if sgo_name in DERIVED or sgo_name in JETS:
+            _check_installed_vehicle(game_root, sgo_name)
+        elif not has_mission_setup(game, sgo_name):
             raise RuntimeError(f'{sgo_name} 没有 mission_setup，不能由脚本放置（会让游戏崩溃）')
     text, points_file, _, _ = _range_files(game_root, game, plan)
     return game, plan, skipped, text, points_file
@@ -1965,15 +1984,17 @@ def _write_mission(game_root: str, game: Game, mission: str, site: str, text: st
             modfiles.atomic_write(path, data)
 
 
-def without_missing(game_root: str, plan: Plan) -> tuple[Plan, list[str]]:
+def without_missing(game_root: str, plan: Plan, *, installed_only: bool = False) -> tuple[Plan, list[str]]:
     """`plan` without the vehicles whose files the installer writes and this game's Mods does not have (the sedan when
     its build failed, EDF4.1's objects before the installer has run: catalog.available), nor the X-Morph units whose
     model folder this machine has not (pylib/xm_units.py: not deployed), and what was left out, said so. Nothing else
     changes: a range without them is the same range."""
     held = {*plan.vehicles, *plan.friends}
     gone = sorted(s for s in held if s in OPTIONAL_VEHICLES and not catalog.available(game_root, OPTIONAL_VEHICLES[s]))
-    undeployed = sorted(s for s in held if not makeable(s))
-    if plan.air.enabled and not makeable(AIR_ENEMY):
+    # A scenario rewrite consumes the installed files. The authoring kit is
+    # only needed to generate them during installation.
+    undeployed = [] if installed_only else sorted(s for s in held if not makeable(s))
+    if not installed_only and plan.air.enabled and not makeable(AIR_ENEMY):
         plan = replace(plan, air=replace(plan.air, enabled=False))
         if AIR_ENEMY not in undeployed:
             undeployed.append(AIR_ENEMY)

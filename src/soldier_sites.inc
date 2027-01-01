@@ -44,10 +44,16 @@ SOLDIER_PRINT(0x1B5092,"488b01 ff9098020000 8bf0","GetPlayerSoldierType: esi = s
 SOLDIER_PRINT(0x222810,"488b01 ff9098020000 8bf0","BVM native 1005: esi = soldier slot 83")
 
 // ---- the mission result screen 0x8D62B0 (stack arrays of 4 class names at rbp+0x150 and 4 colours at rbp+0x3D0) ----
+SOLDIER_PRINT(0x8D67B8,"e843cdecff 48898550010000","result class name lookup 0x7A3500 and stack store")
+SOLDIER_PRINT(0x8D67D2,"e829cdecff 48898558010000","result class name lookup 0x7A3500 and stack store")
+SOLDIER_PRINT(0x8D67EC,"e80fcdecff 48898560010000","result class name lookup 0x7A3500 and stack store")
 SOLDIER_PRINT(0x8D6806,"e8f5ccecff 48898568010000","result screen: 4th stock class name lookup 0x7A3500, stored to [rbp+0x168]")
 SOLDIER_PRINT(0x8D6917,"488b94c550010000","result screen: weapon class name rdx = [rbp + rax*8 + 0x150]")
 SOLDIER_PRINT(0x8D6960,"0f1084c5d0030000","result screen: weapon class colour xmm0 = [rbp + rax*8 + 0x3D0] (rax = class*2)")
 SOLDIER_PRINT(0x8D72B3,"488b94c550010000","result screen: armor class name rdx = [rbp + rax*8 + 0x150]")
+SOLDIER_PRINT(0x8D7CFE,"e8fdb7ecff 48898510040000","result class name lookup 0x7A3500 and stack store")
+SOLDIER_PRINT(0x8D7D18,"e8e3b7ecff 48898518040000","result class name lookup 0x7A3500 and stack store")
+SOLDIER_PRINT(0x8D7D32,"e8c9b7ecff 48898520040000","result class name lookup 0x7A3500 and stack store")
 SOLDIER_PRINT(0x8D7D4C,"e8afb7ecff 48898528040000","result notify: class name table lookup call 0x7A3500; mov [rbp+0x428],rax")
 SOLDIER_PRINT(0x8D7D5E,"488b94c510040000","result notify: unlock class name rdx = [rbp + rax*8 + 0x410]")
 SOLDIER_PRINT(0x8D7ECB,"0f1084c5f0070000","result notify: unlock class colour xmm0 = [rbp + rax*8 + 0x7F0]")

@@ -130,7 +130,8 @@ bool RequireCoop(const char* action,void* client,Callback cb) {
     if(!problem)return true;
     char reason[512]{};
     WideCharToMultiByte(CP_UTF8,0,problem,-1,reason,sizeof(reason),nullptr,nullptr);
-    Log("ROOM %s refused: matching EDF6Coop required (extension v1, support protocol 2): %s",action,reason);
+    Log("ROOM %s refused: matching EDF6Coop required (extension v%u, room protocol %lld): %s",
+        action,static_cast<unsigned>(EDF6COOP_EXTENSION_VERSION),static_cast<long long>(kAllForcesRoomProtocol),reason);
     Refuse(client,cb);
     showDependencyProblem(problem);
     return false;

@@ -8410,7 +8410,26 @@ def edf5_campaign_build() -> None:
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
-    assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
+    import bvm41
+    import rmpa_legacy
+    import struct
+    script, route = (files[path] for path in e5c.BASE228_FILES)
+    functions = {f.name: f.code for f in bvm41.parse(script).funcs}
+    for name in ('Func_2', 'Func_20'):
+        calls = [x.v for x in functions[name] if x.op == 0x2c]
+        assert 9400 in calls and 9300 not in calls
+    assert any(x.op == 0x2c and x.v == 9050 for x in functions['Func_2'])
+    assert [name for name, seq in functions.items()
+            if any(x.op == 0x2c and x.v == 250 and seq[i-1].op == 0x15 and seq[i-1].v == 0
+                   for i, x in enumerate(seq))] == ['Func_62']
+    assert all(any(x.v == 'AE179_' + str(n).zfill(3) for seq in functions.values() for x in seq)
+               for n in (15, 16, 17, 18))
+    landing = rmpa_legacy.decode6(route)[0]['routes']['list'][0]['wps'][1]
+    assert abs(struct.unpack('>f', landing['pos'][1])[0] - 175.08) < .001
+    assert e5c.base228_files(script, route) == {}
+    changed = next(r for r in p['rows'] if r['key'] == 'EDF5_OLD_SCRIPT/M072_2')
+    assert changed['sha'] == {'MISSION.BVM': e5c.modfiles.sha256(script), 'MISSION.RMPA': e5c.modfiles.sha256(route)}
+    assert set(files) == {*e5c.FILES, *e5c.BASE228_FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
                           *e5c.combined_arms_mission.lab_files(),
                           *(rel for place, plan in big.plans().items() for rel in big.files(place, plan))}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
@@ -14026,6 +14045,32 @@ def edf41_trees_real() -> None:
         print('skip  edf41_trees_real: no EDF4.1 / EDF5 / EDF6 here')
         return
     g41, _g5, g6 = games
+    import edf41_maps
+    import legacy_assets
+    import mdb
+    mountain = bigmap.Marc.parse(map_legacy.mac_from_legacy(_game_read(g41, 'MAP/SK_SANGAKU01.MAC')))
+    trunks = edf41_maps.procedural_tree_models(mountain)
+    assert {'sk_tree10m01a.mdb', 'sk_sugi20ma.mdb'} <= trunks
+    assert 'sk_bush01a.mdb' not in trunks  # no procedural leaf particles
+    only_dead = bigmap.Marc(mountain.version, [(n, d) for n, d in mountain.files if n.endswith('09.trb')])
+    assert only_dead.files and not edf41_maps.procedural_tree_models(only_dead)
+    source = _game_read(g41, 'MAP/SK_SANGAKU01.RAB')
+    before = {f.name: f.stored for f in mdb.rab_read(legacy_assets.convert_archive(source, True)).files}
+    converted = mdb.rab_read(legacy_assets.convert_archive(source, True, rigid_models=trunks))
+    seen = set()
+    for f in converted.files:
+        if f.name.lower() not in trunks:
+            assert f.stored == before[f.name]
+            continue
+        seen.add(f.name.lower())
+        model = mdb.mdb_read(f.data)
+        for ob in model.objects:
+            for me in ob.meshes:
+                assert me.flags == bytes(4)
+                blend = next(e for e in me.elems if e.name == 'BLENDINDICES')
+                assert not any(me.vdata[blend.offset::me.vsize])
+                assert model.materials[me.material].shader in ('snd_BRDF_Map_Common', 'snd_Map_Simple_Clip')
+    assert seen == trunks
     trb41 = dict(map_legacy.parse_marc_lenient(_game_read(g41, 'MAP/NW_KASENJIKI01.MAC'))[1])
     for name, host in (('sk_tree10m01.trb', 'IG_2000MCITY'), ('sk_tree3m01.trb', 'NW_KITAGUNICITY')):
         six = bigmap.Marc.parse(_game_read(g6, f'MAP/{host}.MAC')).get(name)

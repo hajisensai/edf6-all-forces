@@ -74,6 +74,8 @@ struct AirState {
     std::vector<unsigned> records,urgent,nearby,streamed;
     std::size_t cursor=0,nearCursor=0,staticCursor=0,streamCursor=0,retries=0;
     ULONGLONG lastSend=0,lastSort=0,lastReport=0;
+    std::size_t attempts=0,locked=0,positioned=0,matched=0;
+    const char* lastMismatch=nullptr;
     air::ProbeSweep survey;
     std::shared_ptr<const air::Job::Records> frozen;
     bool dirty=false,openingsChanged=false;
@@ -106,9 +108,11 @@ struct AirState {
         }
     }
     bool Inspect(unsigned record,AirSlot& slot,std::size_t& cost) {
+        ++attempts;
         Strong ref;
         const bool placed=map && map->buildings.Find(record);
         if(placed ? !rayIndex.Lock(record,ref) : !StreamPropObject(record,ref.object,ref.control))return false;
+        ++locked;
         unsigned actual=0;
         if(!Record(ref.object,actual) || actual!=record || !Readable(ref.object,0x1f8) ||
            At<Byte>(ref.object,0x188))return false;
@@ -122,7 +126,13 @@ struct AirState {
         Event event{};event.object=ref.object;event.preload=At<Byte*>(ref.object,0x190);event.built=found.built;
         cost+=found.built;
         std::vector<unsigned char> live;
-        if(!Readable(event.preload,0x328) || event.Match(*found.model,false,&live))return false;
+        ++positioned;
+        if(!Readable(event.preload,0x328))return false;
+        if(const char* problem=event.Match(*found.model,false,&live)) {
+            lastMismatch=problem;
+            return false;
+        }
+        ++matched;
         live.resize(found.built);
         const auto id=placed ? std::uint64_t{record}+1 : (kStreamedBuilding|prop.id);
         const AirSlot::Binding binding{ref.control,ref.object,event.preload,At<const Byte*>(ref.object,0x1c0),found.model};
@@ -320,6 +330,9 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
                 ++counts[static_cast<unsigned>(r.check->last)];
                 if(result->scene->openings[r.index].open)++clear;
             }
+            Log("AIR survey slots=%zu visited=%zu locked=%zu positioned=%zu matched=%zu last_mismatch=%s",
+                rayIndex.slots.size(),state.attempts,state.locked,state.positioned,state.matched,
+                state.lastMismatch ? state.lastMismatch : "none");
             Log("AIR buildings: %zu indexed, %zu blocks, %zu openings and fittings, %zu clear of %zu collision candidates",
                 state.slots.size(),result->scene->blocks.size(),result->scene->openings.size(),clear,result->probes.size());
             air::PendingRecords::Counts streams{},damage{};

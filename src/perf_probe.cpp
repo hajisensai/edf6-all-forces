@@ -9,7 +9,7 @@
 #include "havok_post_sample.h"
 #include "streamworld_shift_logic.h"
 
-#include <dxgi.h>
+#include <dxgi1_4.h>
 
 #include <atomic>
 #include <cmath>
@@ -1531,7 +1531,33 @@ int __fastcall DataCountHook(const void* commander) {
 }
 
 // --- The render thread's Present ---
+// Sample the process budget of the presenting adapter; its advertised
+// dedicated capacity cannot show whether a mission released its resources.
+// Never retain a device reference across a scene change or shutdown.
+void SampleVideoMemory(IDXGISwapChain* chain) noexcept {
+    static thread_local ULONGLONG next=0;
+    const auto now=GetTickCount64();
+    if(now<next)return;
+    next=now+5000;
+    IDXGIDevice* device=nullptr;
+    if(!chain || FAILED(chain->GetDevice(IID_PPV_ARGS(&device))) || !device)return;
+    IDXGIAdapter* adapterBase=nullptr;
+    const auto found=device->GetAdapter(&adapterBase);
+    device->Release();
+    if(FAILED(found) || !adapterBase)return;
+    IDXGIAdapter3* adapter=nullptr;
+    const auto result=adapterBase->QueryInterface(IID_PPV_ARGS(&adapter));
+    adapterBase->Release();
+    if(FAILED(result) || !adapter)return;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{},shared{};
+    if(SUCCEEDED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&local)) &&
+       SUCCEEDED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,&shared)))
+        Log("PERF VIDEO usage=%llu budget=%llu nonlocal=%llu nonlocal_budget=%llu",
+            local.CurrentUsage,local.Budget,shared.CurrentUsage,shared.Budget);
+    adapter->Release();
+}
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
+    SampleVideoMemory(chain);
     if(preferred.valid())Prefer(preferred.render,"render");
     const LONGLONG t=Qpc();
     const HRESULT hr=nextPresent(chain,sync,flags);

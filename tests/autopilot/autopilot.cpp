@@ -53,6 +53,7 @@
 #pragma warning(pop)
 #include "edf/memory.h"
 #include "edf/patch.h"
+#include "edf/layout.h"
 #include "airdrop_probe.h"
 #include "building_probe.h"
 #include "wdenergy_probe.h"
@@ -825,14 +826,18 @@ void* MissionMgr() noexcept {return *reinterpret_cast<void**>(image+kMissionMgr)
 
 volatile LONG mushroomRequest=0;
 LONG ReadPackContent(const wchar_t* key) noexcept;
-// Game thread: this mission is the range's row 8, running, inside a cycle that keeps the save.
-bool InRangeEight() noexcept {
+// Game thread: the requested range row is running inside a cycle that protects the save.
+bool InRangeRow(int row) noexcept {
     auto* const gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
     const LONG content=ReadPackContent(L"TestRangeContent");
     const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
     auto* const mgr=MissionMgr();
     return cyclePhase==kCycleStaying && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) &&
-        content>0 && mode>=0 && *reinterpret_cast<int*>(gs+kMissionRow)==8 && FindRangeMode(gs,content)==mode;
+        content>0 && mode>=0 && *reinterpret_cast<int*>(gs+kMissionRow)==row && FindRangeMode(gs,content)==mode;
+}
+bool InRangeEight() noexcept {return InRangeRow(8);}
+bool RangerTapAllowed() noexcept {
+    return cyclePhase==kCycleStaying && !cycleLeft && GetTickCount64()-cycleSince>=25000 && InRangeRow(0);
 }
 void MushroomStep() noexcept {
     if(!mushroomRequest)return;
@@ -857,6 +862,48 @@ void BenchViewStep() noexcept {
     const auto run=m ? reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_BenchViewV1")) : nullptr;
     if(!run){Log("PROBE benchview: EDF6VehicleCrew.dll has no EDF6VehicleCrew_BenchViewV1 (an older build)");return;}
     Log("PROBE benchview handed over accepted=%d (%s)",run(benchviewArgs) ? 1 : 0,benchviewArgs);
+}
+
+volatile LONG plainRequested=0,platoonRequested=0;
+void PlainSampleStep() noexcept {
+    if((!plainRequested && !platoonRequested) || cyclePhase!=kCycleStaying)return;
+    static unsigned stage=0;
+    static ULONGLONG next=0;
+    const auto now=GetTickCount64();
+    if(now-cycleSince<25000 || now<next)return;
+    if(cycleLeft || !InRangeRow(0)) {
+        InterlockedExchange(&plainRequested,0);InterlockedExchange(&platoonRequested,0);
+        Log("PROBE plain refused: requires the first protected offline range:0 scene");
+        return;
+    }
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    using Place=int(*)(unsigned);
+    if(platoonRequested) {
+        const auto group=m ? reinterpret_cast<Place>(GetProcAddress(m,"EDF6VehicleCrew_PlatoonSampleV1")) : nullptr;
+        const int count=group ? group(stage) : -1;
+        Log("PROBE platoon step=%u count=%d",stage,count);
+        if(count!=1 || ++stage>86)InterlockedExchange(&platoonRequested,0);
+        next=now+100;return;
+    }
+    const auto place=m ? reinterpret_cast<Place>(GetProcAddress(m,"EDF6VehicleCrew_PlainSampleV1")) : nullptr;
+    const int result=place?place(stage):-1;
+    Log("PROBE plain step=%u result=%d",stage,result);
+    if(!place || ++stage==54){InterlockedExchange(&plainRequested,0);return;}
+    next=now+(stage==52 ? 5000 : stage==53 ? 16000 : 165);
+}
+
+volatile LONG cruiseRequested=0;
+void CruiseSampleStep() noexcept {
+    if(!cruiseRequested || cyclePhase!=kCycleStaying || GetTickCount64()-cycleSince<25000)return;
+    if(!InterlockedExchange(&cruiseRequested,0))return;
+    if(cycleLeft || !InRangeRow(0)) {
+        Log("PROBE cruise refused: requires the first protected offline range:0 scene");
+        return;
+    }
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    using Launch=unsigned(*)();
+    const auto launch=m ? reinterpret_cast<Launch>(GetProcAddress(m,"EDF6VehicleCrew_CruiseSampleV1")) : nullptr;
+    Log("PROBE cruise launched=%u",launch ? launch() : 0u);
 }
 
 // On the game thread, once a world step (after the step's own mission update).
@@ -921,6 +968,8 @@ void __fastcall WorldStep(void* app) {
     RunningStep();
     MushroomStep();
     BenchViewStep();
+    CruiseSampleStep();
+    PlainSampleStep();
     CycleStep();
     if(autopilot::BuildingShotPending()) {
         auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
@@ -928,7 +977,11 @@ void __fastcall WorldStep(void* app) {
         const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
         const bool offline=gs && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) &&
             ModeContent(gs,mode)==0 && ModeField(gs,mode,kItemOnline)==0;
-        autopilot::BuildingShotStep(offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
+        const bool base228=gs && mgr && ModeContent(gs,mode)==65 && ModeField(gs,mode,kItemOnline)==0 &&
+            *reinterpret_cast<int*>(gs+kMissionRow)==80 && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr);
+        const bool concourse=gs && mgr && ModeContent(gs,mode)==69 && ModeField(gs,mode,kItemOnline)==0 &&
+            *reinterpret_cast<int*>(gs+kMissionRow)==5 && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr);
+        autopilot::BuildingShotStep(concourse ? -105 : base228 ? -228 : offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
     }
 }
 
@@ -1231,6 +1284,17 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"platoon173"))InterlockedExchange(&platoonRequested,1);
+        else if(named && !std::strcmp(what,"plain153"))InterlockedExchange(&plainRequested,1);
+        else if(named && !std::strcmp(what,"cruise"))InterlockedExchange(&cruiseRequested,1);
+        else if(named && !std::strcmp(what,"ranger_live"))
+            Log("PROBE live ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr,true) &&
+                autopilot::InstallRangerTap(&RangerTapAllowed));
+        else if(named && !std::strcmp(what,"airdrop_ranger"))
+            Log("PROBE ranger installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr) &&
+                autopilot::InstallRangerTap(&RangerTapAllowed));
+        else if(named && !std::strcmp(what,"airdrop_observe"))
+            Log("PROBE airdrop observer installed=%d",autopilot::InstallAirdropProbe(image,&Log,nullptr));
         else if(named && !std::strcmp(what,"building")) {
             char stage[12]{};
             bool ok=sscanf_s(text,"%*s %*s %11s",stage,static_cast<unsigned>(sizeof(stage)))==1 &&
@@ -1416,6 +1480,10 @@ DWORD WINAPI Loop(void*) {
                 LogSlot("SetCursorPos",0x1755EC8);LogSlot("GetCursorPos",0x1755F80);
                 LogSlot("GetKeyboardState",0x1756008);LogSlot("GetKeyState",0x1756010);
                 Log("PAD XInputGetState read %ld times",padReads);
+                // Steam 17055427, Renderer_InitDevice and the current DXGI description.
+                Log("DISPLAY windowedArg=%d mode=%d windowed=%d",
+                    std::wcsstr(GetCommandLineW(),L"-windowed") ? 1 : 0,
+                    edf::At<int>(image,0x2136FF0+0x30),edf::At<int>(image,0x2136FF0+0xE0));
             }
             nextMemory=now+1000;
         }

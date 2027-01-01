@@ -43,6 +43,7 @@
 #include "ground_snap.h"
 #include "memory.h"
 #include "plugin_net.h"
+#include "netprobe.h"
 #include "support_soldier.h"    // ReadNativeObjectId
 #include "support_warning.h"    // WarnBarrage
 #include "runeblade_beacon.h"    // the ether barrage's light
@@ -84,7 +85,7 @@ constexpr std::size_t kMark=kCore+0xA34,kPos=kCore+0xB80,kVel=kCore+0xB90,kGravi
 constexpr std::size_t kLife=kCore+0xA08,kAge=kCore+0xAF8;
 // The marks: kMarkBase | slot (slot < kSlots). Every stock AmmoHitSizeAdjust near 1.0 is exactly 1.0 (tools/calls.py
 // THROW_MARK_BASE's scan); the thrown drones' and the gravity gun's weapon marks are under 0x3F801000.
-constexpr std::uint32_t kMarkBase=0x3F801000u,kMarkMask=0xFFFFF000u;
+using barrage::kMarkBase;
 constexpr int kSlots=0x1000;
 constexpr int kMaxShows=6;
 constexpr float kFrame=1.0f/60.0f;
@@ -236,8 +237,9 @@ void TraceCruise(Show& s,const Slot& sl,const unsigned char* b,barrage::FlightEv
 // cluster's carrier put out at its split.
 bool NextPoint(unsigned char* b,float* want,bool missile) noexcept {
     std::uint32_t bits;std::memcpy(&bits,b+kMark,4);
-    if((bits&kMarkMask)!=kMarkBase)return false;
-    const Slot& sl=slots[bits&~kMarkMask];
+    const int slot=barrage::FlightSlot(bits,missile);
+    if(slot<0)return false;
+    const Slot& sl=slots[slot];
     if(sl.show<0)return false;
     Show& s=shows[sl.show];
     if(MissileKind(s.kind)!=missile)return false;
@@ -929,13 +931,32 @@ BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,
     return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);
 }
 
+#ifdef EDF6VehicleCrew_EXPORTS
+// Offline diagnostic on the ordinary launch path. No custom round or
+// collision override: compare approaches along both axes on one map.
+extern "C" __declspec(dllexport) unsigned EDF6VehicleCrew_CruiseSampleV1() noexcept {
+    if(!GetModuleHandleW(L"EDF6Autopilot.dll") || !Cfg().debug || !ConfirmedOfflineSession())return 0;
+    auto* const human=PlayerHuman();
+    if(!human || human[kDead])return 0;
+    const auto* p=reinterpret_cast<const float*>(human+kPosition);
+    const float headings[4][3]={{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
+    unsigned count=0;
+    for(const auto& h:headings) {
+        const float at[3]={p[0]+400.f*h[0],p[1],p[2]+400.f*h[2]};
+        if(BarrageStart(static_cast<int>(Kind::cruise),human,at,h,6000.f,false)==BarrageResult::started)++count;
+    }
+    return count;
+}
+#endif
+
 // MissileBullet01 consumes its recorded hit before calling the motion
 // setter (0x26A8AC before 0x26AB6E). A normal impact therefore cannot be
 // inferred from the last steering update. Called while the round is live.
 void BarrageMissileTerminal(const unsigned char* b,std::size_t hits,bool dead) noexcept {
     const auto bits=At<std::uint32_t>(b,kMark);
-    if((bits&kMarkMask)!=kMarkBase)return;
-    const Slot& sl=slots[bits&~kMarkMask];
+    const int slot=barrage::FlightSlot(bits,true);
+    if(slot<0)return;
+    const Slot& sl=slots[slot];
     if(sl.show<0)return;
     auto& s=shows[sl.show];
     if(s.kind!=Kind::cruise || !s.on)return;

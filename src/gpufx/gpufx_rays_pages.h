@@ -8,7 +8,7 @@
 #include <cstring>
 
 namespace crew::gpufx::rays {
-constexpr unsigned kPageCount=32,kPageFaces=1024,kPageWrites=4,kPageInstances=512;
+constexpr unsigned kPageCount=32,kPageFaces=1024,kPageWrites=4,kPageWriteSlots=4*kPageWrites,kPageInstances=512;
 constexpr unsigned kPageTag=16;
 constexpr unsigned kScreenMask=1,kWorldMask=2,kBoneMask=4,kPageMask=8;
 static_assert(kPageTag+kPageCount*kPageFaces<(1u<<24));
@@ -143,11 +143,16 @@ struct PageCache {
     };
     std::array<Entry,kPageCount> entries{};
     std::array<unsigned,kPageCount> mapping{};
-    std::array<unsigned,kPageWrites> writes{};
+    std::array<unsigned,kPageWriteSlots> writes{};
     PageInfo info{};
     Layer layer;
     std::uint64_t serial=0;
-    bool Select(const Layer& next) noexcept {
+    // Both banks consume one slot-private staging range. Reserve core
+    // pages first, with the same queue pressure as the optional bank.
+    static constexpr unsigned WriteLimit(std::uint64_t behind) noexcept {
+        return behind>=2 ? kPageWrites : behind ? kPageWriteSlots/2 : kPageWriteSlots;
+    }
+    bool Select(const Layer& next,std::uint64_t behind=2) noexcept {
         info.built=0;
         if(next==layer && info.planned==info.active)return true;
         if(next!=layer) {
@@ -175,7 +180,7 @@ struct PageCache {
                 }
             }
         }
-        for(unsigned i=0;i<info.planned && info.built<kPageWrites;++i) {
+        for(unsigned i=0;i<info.planned && info.built<WriteLimit(behind);++i) {
             if(mapping[i]!=missing)continue;
             unsigned oldest=0;
             for(unsigned j=1;j<kPageCount;++j)if(entries[j].used<entries[oldest].used)oldest=j;

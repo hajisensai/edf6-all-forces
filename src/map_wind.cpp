@@ -11,6 +11,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <map>
 #include <utility>
 #if defined(_M_X64) || defined(__SSE2__)
 #include <xmmintrin.h>
@@ -1011,7 +1012,7 @@ struct Solver::State {
         }
     }
     void Sources(const std::vector<Force>& sources,const buildingair::Scene* scene,
-                 std::vector<unsigned char>* received,Diagnostics& stats) {
+                 std::vector<unsigned char>* received,Diagnostics& stats,std::map<unsigned,double>& injected) {
         for(std::size_t index=0;index<sources.size();++index) {
             const auto& f=sources[index];
             const float x=f.point[0]-domain.minX,z=f.point[2]-domain.minZ,h=f.point[1];
@@ -1057,10 +1058,21 @@ struct Solver::State {
                             const auto rho=AirTable().At(datum+floor[(j+1)*row+i+1].ground+layer.h).rho;
                             const double capacity=cp*rho*dx*dz*layer.dy*pore[at];
                             const double imposed=std::abs(double(factor)*f.impulse.heat)*capacity;
-                            const double accepted=std::abs(double(a.heat)-before)*capacity;
-                            stats.sourceJ+=imposed;stats.appliedJ+=accepted;
-                            const double raw=before+double(factor)*f.impulse.heat;
-                            stats.limitedJ+=std::abs(raw-std::clamp(raw,-30.,60.))*capacity;
+                            if(capacity>0.) {
+                                // Store the real signed energy below one float step. Another
+                                // source in this cell must see it before applying the clamp.
+                                const auto slot=(j*domain.nx+i)*kLevels+k;
+                                double& low=injected[slot];
+                                const double previous=low;
+                                const double raw=previous+double(factor)*f.impulse.heat*capacity;
+                                const double add=std::clamp(raw,(-30.-before)*capacity,(60.-before)*capacity);
+                                a.heat=float(before+add/capacity);
+                                const double high=(double(a.heat)-before)*capacity;
+                                low=add-high;
+                                stats.sourceJ+=imposed;
+                                stats.appliedJ+=std::abs(high+(low-previous));
+                                stats.limitedJ+=std::abs(raw-add);
+                            }
                         }
                     }
                 }
@@ -1489,14 +1501,32 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     if(growing)s.Restore(result->stats);
     if(detail)s.Refine(*detail,in,first);
     s.Advect(in,dt,detail!=nullptr);
+    std::map<unsigned,double> injected;
     s.Sources(detail && detail->forces ? *detail->forces : in.forces,in.buildings.get(),
-              detail ? detail->received : nullptr,result->stats);
+              detail ? detail->received : nullptr,result->stats,injected);
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
     if(detail) {
         s.TransportHeat(dt,detail->neighbours);
         if(first ? detail->history!=nullptr : !s.last->grid->remainder.empty())
             s.RecoverHeat(*detail,first,in.rain,*grid,result->stats);
+        // This tick's new low words have not aged. Merge only after the old
+        // ones have cooled, before publication, ventilation or seam exchange.
+        if(!injected.empty()) {
+            auto& tails=grid->remainder;
+            const auto original=tails.size();
+            std::size_t at=0;
+            for(const auto& [slot,energy]:injected) {
+                if(!energy)continue;
+                while(at<original && tails[at].slot<slot)++at;
+                if(at<original && tails[at].slot==slot) {
+                    tails[at].sampleJ+=energy;tails[at].savedJ+=energy;
+                } else tails.push_back({slot,energy,energy});
+            }
+            if(original && tails.size()>original)
+                std::inplace_merge(tails.begin(),tails.begin()+static_cast<std::ptrdiff_t>(original),tails.end(),
+                                   [](const auto& a,const auto& b){return a.slot<b.slot;});
+        }
     }
     s.Store(*grid,result->stats);
     if(detail && detail->neighbours)for(auto& edge:*detail->neighbours)for(unsigned k=0;k<kLevels;++k) {

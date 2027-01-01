@@ -291,8 +291,8 @@ _SNAPSHOTS: dict[str, _Snapshot] = {}
 class Ledger:
     """The ownership ledger of one game directory. Every change is saved at once, merged into the file as it is then."""
 
-    def __init__(self, game_root: str) -> None:
-        self.mods = os.path.join(game_root, 'Mods')
+    def __init__(self, game_root: str, *, mods: str | None = None) -> None:
+        self.mods = mods if mods is not None else os.path.join(game_root, 'Mods')
         self.path = os.path.join(self.mods, MANIFEST)
         self._at: tuple[_Snapshot, int] | None = None   # the ledger as of which `_base` is the file's (_synced)
         self.files: dict[str, dict] = self._read()

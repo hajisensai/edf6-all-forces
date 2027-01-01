@@ -125,9 +125,15 @@ inline Precision CompareRay(const Request& ray,const Hit& full,const Hit& groupe
     const auto last=(std::max)(full.fraction,grouped.fraction);
     result.clear=competing.id==kNoBodyId || (competing.id!=full.id && competing.fraction<=1.f &&
         (double(competing.fraction)-last)*std::sqrt(length2)>result.limit);
+    // On a long cast the fractions can straddle a rounding boundary
+    // even at the very same representable impact. Require identical world
+    // coordinates, no more than two ticks and <2 mm along the entire ray.
+    // Neither a distinct coordinate nor a competing face gets this path.
+    const bool samePoint=result.error==0. && result.fractionGap*std::sqrt(length2)<.002 &&
+        std::nextafter(std::nextafter(full.fraction,grouped.fraction),grouped.fraction)==grouped.fraction;
     result.accepted=result.identity && result.clear && (result.legacy ||
         (fixed && !ray.radius && full.key!=0xFFFFFFFFu && facing!=0. &&
-         result.adjacent && projects && result.error<=result.limit));
+         (result.adjacent || samePoint) && projects && result.error<=result.limit));
     return result;
 }
 } // namespace crew::streamworld::islands::cast

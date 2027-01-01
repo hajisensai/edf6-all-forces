@@ -1,5 +1,6 @@
 #include "building_probe.h"
 #include "edf/memory.h"
+#include "edf/layout.h"
 #include <Windows.h>
 #include <atomic>
 #include <charconv>
@@ -11,20 +12,22 @@
 
 namespace autopilot {
 namespace {
-enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame };
+enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame, containers, inspectContainers, clearContainers, traverse, aisleStart, aisleBefore, aisleFire, aisleAfter, concourseStart, concourseScan };
 std::atomic<float> pointXyzR[4]{};
 std::atomic<Shot> pending{idle};
+std::atomic<ULONGLONG> waitUntil{};
 using Player=unsigned char*(*)();
 using Blast=bool(*)(void*,const float*,float,float);
 using Camera=bool(*)(float*);
 using MapRay=float(*)(const float*,const float*,float*);
-struct Api { Player player; Blast blast; Camera camera; MapRay ray; };
+using Warp=bool(*)(unsigned char*,const float*);
+struct Api { Player player; Blast blast; Camera camera; MapRay ray; Warp warp; };
 using Byte=const unsigned char;
 template<class T> T Read(Byte* p,std::size_t offset) { T value{};std::memcpy(&value,p+offset,sizeof(T));return value; }
 
 // Read the stock draw/physical state on the game thread, independently of the plugin's Fracture result.
 // Map's weak SceneObject table and the placement's part mapping are checked afresh on every sample.
-unsigned Present(Byte* image,unsigned target,void(*log)(const char*,...) noexcept) {
+unsigned Present(Byte* image,unsigned target,void(*log)(const char*,...) noexcept,float* center=nullptr) {
     Byte* map=Read<Byte*>(image,0x20b2990);
     if(!edf::Readable(map,0x158))return 0;
     Byte* slots=Read<Byte*>(map,0x140);
@@ -41,6 +44,7 @@ unsigned Present(Byte* image,unsigned target,void(*log)(const char*,...) noexcep
         Byte* list=ent+Read<int>(ent,4);
         Byte* parts=Read<Byte*>(pre,0x310);
         const auto size=Read<std::size_t>(pre,0x320);
+        if(center)std::memcpy(center,obj+0x90,3*sizeof(float));
         log("BUILDTEST binding record=%u expected=%d registered=%zu",target,n,size);
         if(n<=0 || n>4096 || !edf::Readable(list,static_cast<std::size_t>(n)*4) ||
            size>8192 || !edf::Readable(parts,size*0x120))return 0;
@@ -97,8 +101,8 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
     }
     std::uintptr_t start=0,stamp=0;
     const char* const symbols[]={"?PlayerHuman@crew@@YAPEAEXZ","?Blast@edf41c@crew@@YA_NPEAXPEBMMM@Z",
-                                 "?LastViewProj@crew@@YA_NPEAM@Z","?MapRay@crew@@YAMPEBM0PEAM@Z"};
-    const unsigned char* found[4]{};
+                                 "?LastViewProj@crew@@YA_NPEAM@Z","?MapRay@crew@@YAMPEBM0PEAM@Z","?WarpHuman@crew@@YA_NPEAEPEBM@Z"};
+    const unsigned char* found[5]{};
     std::string line;
     while(std::getline(map,line)) {
         constexpr char preferred[]=" Preferred load address is ";
@@ -112,7 +116,7 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
             continue;
         }
         if(!start || line.compare(0,6," 0001:")!=0)continue;
-        for(unsigned k=0;k<4;++k) {
+        for(unsigned k=0;k<5;++k) {
             if(found[k] || line.find(symbols[k])==std::string::npos)continue;
             std::istringstream fields(line);
             std::string section,name,type;
@@ -125,7 +129,7 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
             if(entry && moduleBase==reinterpret_cast<DWORD64>(mod) && moduleBase+entry->BeginAddress==addr)
                 found[k]=reinterpret_cast<const unsigned char*>(addr);
         }
-        if(found[0] && found[1] && found[2] && found[3])break;
+        if(found[0] && found[1] && found[2] && found[3] && found[4])break;
     }
     if(start!=disk.OptionalHeader.ImageBase || stamp!=pe->FileHeader.TimeDateStamp || !found[0] || !found[1]){
         log("BUILDTEST map: base=%llx/%llx stamp=%llx/%lx PlayerHuman=%d Blast=%d",
@@ -135,17 +139,18 @@ Api Resolve(void(*log)(const char*,...) noexcept) {
         return {};
     }
     return {reinterpret_cast<Player>(found[0]),reinterpret_cast<Blast>(found[1]),reinterpret_cast<Camera>(found[2]),
-            reinterpret_cast<MapRay>(found[3])};
+            reinterpret_cast<MapRay>(found[3]),reinterpret_cast<Warp>(found[4])};
 }
 }
 
 bool ArmBuildingShot(const char* stage) noexcept {
-    Shot s=!std::strcmp(stage,"roof") ? roof : !std::strcmp(stage,"middle") ? middle :
+    Shot s=!std::strcmp(stage,"concourse") ? concourseStart : !std::strcmp(stage,"base228all") ? aisleStart : !std::strcmp(stage,"base228") ? containers : !std::strcmp(stage,"roof") ? roof : !std::strcmp(stage,"middle") ? middle :
            !std::strcmp(stage,"offset") ? offsetSupport : !std::strcmp(stage,"state13") ? inspect13 :
            !std::strcmp(stage,"state66") ? inspect66 : !std::strcmp(stage,"warehouse") ? warehouse :
            !std::strcmp(stage,"weakroof") ? weakRoof : !std::strcmp(stage,"strongroof") ? strongRoof :
            !std::strcmp(stage,"state1775") ? inspect1775 : !std::strcmp(stage,"state10992") ? inspectGround : idle;
     Shot empty=idle;
+    if(s==containers || s==aisleStart || s==concourseStart)waitUntil.store(GetTickCount64()+60000);
     return s!=idle && pending.compare_exchange_strong(empty,s);
 }
 bool ArmBuildingPoint(bool blast,float x,float y,float z,float radius) noexcept {
@@ -159,6 +164,146 @@ bool BuildingShotPending() noexcept { return pending.load()!=idle; }
 void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) noexcept {
     Shot s=pending.exchange(idle);
     if(s==idle)return;
+    if(s==concourseStart || s==concourseScan) {
+        if(s==concourseStart && offlineStoryRow==-1 && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
+        if(offlineStoryRow!=-105){log("BUILDTEST refused outside EDF4.1 M105");return;}
+        static unsigned row=0;
+        static ULONGLONG start=0;
+        static const Api api=Resolve(log);
+        if(!api.ray)return;
+        if(s==concourseStart){row=0;start=GetTickCount64()+12000;}
+        if(!row) {
+            const float top[]={1.5f,1.5f,86.8f},bottom[]={1.5f,-1.5f,86.8f};
+            float floor[3]{};
+            if(!api.player || !api.player() || api.ray(top,bottom,floor)<0) {
+                if(GetTickCount64()<waitUntil.load())pending.store(concourseScan);
+                else log("BUILDTEST concourse no live floor");
+                return;
+            }
+        }
+        if(GetTickCount64()<start){pending.store(concourseScan);return;}
+        // Half-metre edges across the central shopping arcade. A hit
+        // in either direction is enough, including a one-sided wall.
+        for(float height:{.45f,1.2f,2.2f}) {
+            char edges[25]{};
+            for(int i=0;i<24;++i) {
+                const float a[]={-6.f+.5f*i,height,-135.f+.5f*row};
+                unsigned mask=0;
+                for(int axis:{0,2}) {
+                    float b[]={a[0],a[1],a[2]},hit[3]{};
+                    b[axis]+=.5f;
+                    if(api.ray(a,b,hit)>=0 || api.ray(b,a,hit)>=0)mask|=1u<<axis;
+                }
+                edges[i]=static_cast<char>('0'+mask);
+            }
+            log("BUILDTEST concourse row=%u height=%.2f edges=%s",row,height,edges);
+        }
+        if(++row<560)pending.store(concourseScan);
+        return;
+    }
+    if(s>=aisleStart) {
+        // Walk the horizontal one-metre edges in both directions. Only the
+        // isolated offline fixture is allowed to fire at these records.
+        if(s==aisleStart && offlineStoryRow==-1 && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
+        if(offlineStoryRow!=-228){log("BUILDTEST refused outside EDF5 M072_2");return;}
+        static const Api api=Resolve(log);
+        static float boxes[14][3]{};
+        static ULONGLONG next=0;
+        static unsigned row=0;
+        auto* module=reinterpret_cast<Byte*>(GetModuleHandleW(L"EDF.dll"));
+        auto* soldier=api.player ? api.player() : nullptr;
+        if(!soldier && s==aisleStart && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
+        if(!soldier || !module || !api.ray || !api.blast){log("BUILDTEST aisle unavailable");return;}
+        if(s==aisleStart){next=GetTickCount64()+6000;row=0;pending.store(aisleBefore);return;}
+        if(GetTickCount64()<next){pending.store(s);return;}
+        if(s==aisleFire) {
+            const float at[]={boxes[row][0],boxes[row][1]+1.2f,boxes[row][2]};
+            if(!api.blast(soldier,at,9.f,1000.f)){log("BUILDTEST aisle blast refused");return;}
+            if(++row<14){next=GetTickCount64()+250;pending.store(s);}
+            else {next=GetTickCount64()+15000;row=0;pending.store(aisleAfter);}
+            return;
+        }
+        if(!row)for(unsigned k=0;k<14;++k) {
+            Present(module,k+104,log,boxes[k]);
+            const auto* b=boxes[k];
+            if(!(b[0]>95 && b[0]<185 && b[1]>174 && b[1]<176 && b[2]>70 && b[2]<190)) {
+                log("BUILDTEST aisle unexpected placement %u %.3f %.3f %.3f",104+k,b[0],b[1],b[2]);return;
+            }
+            log("BUILDTEST aisle center %u %.3f %.3f %.3f",104+k,b[0],b[1],b[2]);
+        }
+        char mask[97]{};
+        for(int i=0;i<96;++i) {
+            unsigned bits=0;
+            const float a[]={91.5f+float(i),176.2f,66.5f+float(row)};
+            for(int axis:{0,2}) {
+                float b[]={a[0],a[1],a[2]},hit[3]{};
+                b[axis]+=1.f;
+                if(api.ray(a,b,hit)>=0 || api.ray(b,a,hit)>=0)bits|=1u<<axis;
+            }
+            mask[i]=static_cast<char>('0'+bits);
+        }
+        log("BUILDTEST aisle pass=%d row=%u edges=%s",s==aisleBefore?0:1,row,mask);
+        if(++row<128)pending.store(s);
+        else if(s==aisleBefore){row=0;pending.store(aisleFire);}
+        else log("BUILDTEST aisle complete");
+        return;
+    }
+    if(s==containers || s==inspectContainers || s==clearContainers || s==traverse) {
+        if(s==containers && offlineStoryRow==-1 && GetTickCount64()<waitUntil.load()){pending.store(s);return;}
+        if(offlineStoryRow!=-228){log("BUILDTEST refused outside EDF5 M072_2");return;}
+        static const Api check=Resolve(log);
+        static ULONGLONG after=0;
+        if(s!=containers && GetTickCount64()<after){pending.store(s);return;}
+        static ULONGLONG readyAt=0;
+        static bool placed=false;
+        auto* soldier=check.player ? check.player() : nullptr;
+        if(s==containers && GetTickCount64()<waitUntil.load()) {
+            if(soldier && !readyAt)readyAt=GetTickCount64()+6000;
+            if(!soldier || GetTickCount64()<readyAt){pending.store(s);return;}
+        }
+        if(s==containers && soldier && !placed) {
+            const float pos[]={153.f,175.25f,91.f};
+            if(!check.warp || !check.warp(soldier,pos)){log("BUILDTEST base228 cannot place observer");return;}
+            placed=true;readyAt=GetTickCount64()+5000;pending.store(s);return;
+        }
+        readyAt=0;placed=false;
+        if(!soldier || !check.ray || !check.blast){log("BUILDTEST base228 missing test API soldier=%d ray=%d blast=%d",soldier!=nullptr,check.ray!=nullptr,check.blast!=nullptr);return;}
+        static unsigned samples=0;
+        if(s==traverse) {
+            if(!edf::Readable(soldier,edf::kPosition+12))return;
+            const auto* pos=reinterpret_cast<const float*>(soldier+edf::kPosition);
+            log("BUILDTEST walk x=%.3f y=%.3f z=%.3f",pos[0],pos[1],pos[2]);
+            if(++samples<35){after=GetTickCount64()+1000;pending.store(traverse);}
+            return;
+        }
+        auto* module=reinterpret_cast<Byte*>(GetModuleHandleW(L"EDF.dll"));
+        if(!module)return;
+        log("BUILDTEST base228 %s",s==containers?"before":s==inspectContainers?"partial":"after");
+        for(unsigned record=104;record<=117;++record)Present(module,record,log);
+        for(float height:{175.25f,176.2f,176.7f})for(int i=-7;i<=7;++i) {
+            const float start[]={155.f+float(i),height,94.f},end[]={start[0],start[1],124.f};
+            float hit[3]{};
+            const bool blocked=check.ray(start,end,hit)>=0.f;
+            log("BUILDTEST base228 x=%.1f blocked=%d z=%.3f height=%.2f",start[0],blocked,hit[2],height);
+        }
+        if(s==containers) {
+            const float at[]={155.f,176.2f,104.8f};
+            if(!check.blast(soldier,at,9.f,1000.f)){log("BUILDTEST base228 no blast");return;}
+            after=GetTickCount64()+8000;
+            pending.store(inspectContainers);
+        } else if(s==inspectContainers) {
+            // Break both stacked layers in the middle, away from the observer.
+            for(int i=0;i<4;++i) {
+                const float at[]={155.f,178.f,106.f+float(i)*2.5f};
+                if(!check.blast(soldier,at,12.f,8000.f)){log("BUILDTEST base228 incomplete salvo");return;}
+            }
+            after=GetTickCount64()+13000;
+            pending.store(clearContainers);
+        } else {
+            samples=0;after=0;pending.store(traverse);
+        }
+        return;
+    }
     const bool harbour=s==warehouse || s==inspect1775;
     if(offlineStoryRow!=(harbour ? 109 : 14)){log("BUILDTEST refused outside selected offline test map");return;}
     static const Api api=Resolve(log);

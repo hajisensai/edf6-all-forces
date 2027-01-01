@@ -68,7 +68,9 @@ import terrain_check  # noqa: E402
 from modfiles import load_json, sha256  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
-VERSION = 8           # raise when a converter's output changes: installed maps are converted again
+VERSION = 10           # raise when a converter's output changes: installed maps are converted again
+# 10: split non-planar and concave collision pairs before the map is packed
+# 9: preserve procedural leaf rendering on rigid TRB models
 # 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback/feedback-2026-10-17-edf41-maps.md)
 # 3: .trb in EDF6's form, SK trees / bushes / small objects as plant groups
 # 4: optional SHFB multipliers use an explicit identity; all positive leaf layers retained (up to native 15)
@@ -186,6 +188,28 @@ def navigation(mac: bytes, mad: bytes, donor: str, e6: Archives) -> dict[str, by
     return import_navmesh.bake_map_navigation(mac, mad, donor, e6)
 
 
+def procedural_tree_models(mac: bigmap.Marc) -> frozenset[str]:
+    """A TRB trunk must keep its authored skinning. The map conversion
+    normally binds rigid meshes to one bone. That changes the holder type
+    (187000) and selects TreeSkinningModel (17A170), which does not issue
+    TreeModel's 178010 procedural leaf pass. Far cards are independent.
+    """
+    models = set()
+    for name, data in mac.files:
+        if not name.lower().endswith('.trb'):
+            continue
+        tree = sgo.load(data=data)
+        leaves = tree['rules'][2]
+        if not leaves[0] or not leaves[6][0]:
+            continue    # no procedural foliage (dead trees or authored cutouts)
+        for _, choices in tree['rules'][0][0]:
+            for index in choices:
+                if not isinstance(index, int) or not 0 <= index < len(tree['strings']):
+                    raise ValueError(f'{name}: invalid tree model index {index}')
+                models.add(tree['strings'][index].lower() + '.mdb')
+    return frozenset(models)
+
+
 def _geometry(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
     """Map `name`'s files (rel under Mods -> bytes)."""
     donor, weathers = MAPS[name]
@@ -194,7 +218,8 @@ def _geometry(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
     mac.files = [(n, rmpa_legacy.rmpa_from_legacy(d, cables) if n.lower().endswith('.rmpa')
                   else map_legacy.trb_from_legacy(d) if n.lower().endswith('.trb') else d)
                  for n, d in mac.files]
-    rab = legacy_assets.convert(f'MAP/{name}.RAB', e41.read(f'{name}.RAB'), map_part=True)
+    rab = legacy_assets.convert_archive(e41.read(f'{name}.RAB'), map_part=True,
+                                       rigid_models=procedural_tree_models(mac))
     with_wire_textures(mac, rab)
     fmb_bytes = None
     if name in SK_MAPS:

@@ -582,6 +582,8 @@ public:
             const auto D=Transfer(*b.saved,y.savedJ,b.capacity,q);
             ++stats.transferCount;
             stats.exchangedJ+=std::abs(q);
+            if(q>0)stats.forwardJ-=C.full;
+            else stats.reverseJ-=D.full;
             // Verify both independently reconstructed state changes and
             // both legs against the requested debit and credit. Keep the
             // raw display-only imbalance visible as a separate measure.

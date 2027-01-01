@@ -193,6 +193,23 @@ void Shapes() {
 }
 
 void FlightReceipts() {
+    bool everySlot=true;
+    for(int i=0;i<4096;++i) {
+        const auto raw=kMarkBase|static_cast<std::uint32_t>(i);
+        float value;
+        std::memcpy(&value,&raw,4);
+        const float scaled=value*0.1f;
+        std::uint32_t encoded;
+        std::memcpy(&encoded,&scaled,4);
+        everySlot=everySlot && FlightSlot(raw,false)==i && FlightSlot(encoded,true)==i &&
+            FlightSlot(raw,true)==-1 && FlightSlot(encoded,false)==-1;
+    }
+    Check(everySlot,"all 4096 flight slots round trip without cross-class aliases");
+    Check(FlightSlot(0x3DCCE667u,true)==0 && FlightSlot(0x3DCCE668u,true)==1 &&
+          FlightSlot(0x3DCCE66Au,true)==2 && FlightSlot(0x3DCCE66Bu,true)==3,
+          "four live missile constructors preserve distinct identities");
+    Check(FlightSlot(0x3DCCE669u,true)==-1 && FlightSlot(0x3DCCCCCDu,true)==-1 &&
+          FlightSlot(0x7FC00000u,true)==-1,"invalid scaled codes and ordinary missiles stay native");
     LaunchLog launches{};
     launches.Observe(0);
     Check(!launches.prepared && !launches.observed,"a refused launch cannot be reported as fired");

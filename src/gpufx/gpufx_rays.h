@@ -19,6 +19,20 @@ namespace crew::gpufx::rays {
 inline std::atomic<bool> moduleDetaching{false};
 inline void BeginDetach() noexcept {moduleDetaching.store(true,std::memory_order_release);}
 
+// Device references outside Renderer (including the stock capture rings) must
+// never enter a driver from CRT teardown under the loader lock. Only static
+// owners use this storage. Their contents still reset normally on the render
+// thread on device changes, and ordinary destruction runs outside detach.
+template<class T> union RenderStorage {
+    T value;
+    RenderStorage() : value{} {}
+    RenderStorage(const RenderStorage&)=delete;
+    RenderStorage& operator=(const RenderStorage&)=delete;
+    ~RenderStorage() noexcept {
+        if(!moduleDetaching.load(std::memory_order_acquire))value.~T();
+    }
+};
+
 constexpr unsigned kWidth=640,kHeight=360,kCellsX=160,kCellsY=90;
 constexpr unsigned kVisibleTriangles=2*kCellsX*kCellsY,kMaxExtra=32768;
 struct Triangle {

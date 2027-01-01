@@ -31,6 +31,7 @@ struct LocalWeather {
     windflow::Environment ambient;
     std::unique_ptr<boundary::Survey> probeSurvey;
     std::uint64_t playerSurveySerial=0;
+    std::size_t playerWindowCursor=0;
     void MeasureWindow(float now,bool single) noexcept {
         const auto mode=single && ambient.grid && optAir.load(std::memory_order_relaxed) ?
             windflow::runtime::WindowProbeMode() : windflow::WindowMode::off;
@@ -45,10 +46,11 @@ struct LocalWeather {
                 ambient.probe.reset();probeSurvey.reset();
                 const auto& eye=nearField[0];
                 const auto& vents=ambient.windows[0];
-                const auto choice=boundary::PlayerWindow(eye.mask,vents);
+                const auto choice=boundary::PlayerWindow(eye.mask,vents,&playerWindowCursor);
 #ifdef EDF6VehicleCrew_EXPORTS
                 if(playerSurveySerial!=ambient.grid->serial) {
                     playerSurveySerial=ambient.grid->serial;
+                    if(windflow::runtime::VisitWindow())return;
                     Log("WIND player_survey serial=%llu eye=(%.3f,%.3f,%.3f) ready=%u nearby=%zu supported=%u",
                         static_cast<unsigned long long>(playerSurveySerial),eye.pos[0],eye.pos[1],eye.pos[2],
                         eye.weather.ready ? 1u : 0u,vents.jets.size(),choice.jet ? 1u : 0u);

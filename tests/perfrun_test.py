@@ -73,7 +73,7 @@ def scenario_files() -> None:
                     f.write(data)
         gen.installed = lambda game_root: True
         gen.Game = lambda game_root: None
-        gen.without_missing = lambda game_root, plan: (plan, [])
+        gen.without_missing = lambda game_root, plan, *, installed_only=False: (plan, [])
         gen.has_mission_setup = lambda game, name: True
         gen._range_files = lambda game_root, game, plan: ('new script', b'points', [], False)
         real_write, gen._write_mission = gen._write_mission, fake_write
@@ -1135,7 +1135,7 @@ def rewrite_files() -> None:
                     f.write(data)
         gen.installed = lambda game_root: True
         gen.Game = lambda game_root: None
-        gen.without_missing = lambda game_root, plan: (plan, ['left out'])
+        gen.without_missing = lambda game_root, plan, *, installed_only=False: (plan, ['left out'])
         gen.has_mission_setup = lambda game, name: True
         gen._range_files = lambda game_root, game, plan: (next(scripts), b'points', [], False)
         gen._write_mission = fake_write

@@ -15,6 +15,8 @@
 //    0x17DD40) are logged as they attach: where each is and how many bodies it adds.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "bigworld_logic.h"
+#include "campaign.h"
+#include "unlock_ported.h"
 #include "edf41_hitlayer.h"
 #include "world_fit_logic.h"
 #include "edf_layout.h"
@@ -104,6 +106,7 @@ bool Resize(unsigned char* const (&worlds)[2],const bigworld::Box& b) noexcept {
 // What the map loaded last wants (BigWorldForMap): the two rows below say it with what is there, for the tests to hold it against the
 // run's own ini.
 const char* mapKind="none";
+bigworld::Map terrainKind=bigworld::Map::kStock;
 bigworld::Box mapWants{};
 const char* KindName(bigworld::Map m) noexcept { return m==bigworld::Map::kPlace ? "place" : m==bigworld::Map::kStream ? "stream" : "stock"; }
 // `BIGWORLD standing`: one a map load, whatever became of its size, the bounds read back from the worlds themselves (-1: none, or
@@ -198,7 +201,7 @@ float HavokTop() noexcept { return boundsTop.load(std::memory_order_relaxed); }
 namespace {
 void SizeForMap(bigworld::Map kind) noexcept {
     const bigworld::Box box=bigworld::BoxFor(kind,Cfg().bigWorld);
-    mapKind=KindName(kind);mapWants=box;
+    terrainKind=kind;mapKind=KindName(kind);mapWants=box;
     unsigned char* worlds[2]={};
     Worlds(worlds);
     // What the worlds have, not what the plugin last wrote: with none standing, what the next will be built with.
@@ -370,6 +373,10 @@ bool bigworld::GrowBattle(unsigned cells) noexcept {
 void WidenMoveArea() noexcept {
     const float want=HavokHalf()-kMoveMargin;
     if(!(HavokHalf()>bigworld::kStockHalf) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return;
+    if(bigworld::KeepMissionBounds(terrainKind,ported::Edf41Pack(GameContentId(),Cfg().edf41Content))) {
+        Log("BIGWORLD retained EDF4.1 mission move area: no streamed ground");
+        return;
+    }
     const auto p=At<unsigned char*>(image,kMoveArea);
     unsigned char* const m=p ? p-8 : nullptr;
     if(!m || !Readable(m,kMoveMax+16))return;

@@ -757,6 +757,18 @@ struct Runner {
 };
 }
 int main(int argc,char** argv) {
+    if(argc==2 && !std::strcmp(argv[1],"detach")) {
+        // No D3D device needed. A release after BeginDetach can wait for a
+        // driver worker already gone when the CRT destroys the fade ring.
+        struct Reference { int* releases=nullptr; ~Reference(){if(releases)++*releases;} };
+        struct Ring { Reference slots[3]; };
+        int releases=0;
+        { RenderStorage<Ring> live;for(auto& slot:live.value.slots)slot.releases=&releases; }
+        if(releases!=3)return 1;
+        { RenderStorage<Ring> exiting;for(auto& slot:exiting.value.slots)slot.releases=&releases;
+          BeginDetach(); }
+        return releases==3 ? 0 : 2;
+    }
     const bool srvOnly=argc==2 && !std::strcmp(argv[1],"--srv-cache");
     if(srvOnly || (argc==2 && !std::strcmp(argv[1],"core"))) {
         if(!RaySrvCache()){std::puts("WARP HDR SRV cache failed");return 1;}

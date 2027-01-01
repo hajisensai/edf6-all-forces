@@ -146,6 +146,8 @@ void ReloadConfigIfChanged() noexcept {}
 void BodyQualityFrame() noexcept {}
 namespace voxel {
 void VoxelBuildingsWorldOver() noexcept { CityClear(); }        // voxel_runtime.cpp's Clear, of which this is what holds the stock's
+bool fracturePack=true;
+bool HasFracturePack() noexcept { return fracturePack; }
 World& GameWorld() noexcept { static Town t;return t; }
 void BuildingIn(const Placement& p) noexcept { in[p.building]=p; }
 void BuildingOut(BuildingKey k,bool) noexcept { in.erase(k);out.push_back(k); }
@@ -183,6 +185,11 @@ int wmain(int argc,wchar_t** argv) {
     CityOn((std::wstring(argv[1])+L"\\nowhere").c_str());CityLoading(L"TOWN");
     Check(CityWants(0).count==0 && Said("no file")==1,"nor without the installer's file, and it is said");
     CityOn(argv[1]);CityLoading(L"TOWN");
+    fracturePack=false;
+    CityLoading(L"TOWN");
+    Check(!CityWants(0).count && Said("keep authored collision")==1,"a missing fracture material cannot split stock collision");
+    fracturePack=true;
+    CityLoading(L"TOWN");
     const CityModes modes=CityWants(0);
     Check(modes.count==a.Count() && modes.first[1]==1 && modes.first[2]==2,"each part's own mode, as the map has it");
     Check(CityWants(6).count==0 && CityWants(1).count==0,"not for one without voxels, nor one that is no building of theirs");

@@ -216,13 +216,16 @@ unsigned char* VehicleStep(unsigned char* box,const float* m,const wchar_t* sgo,
     void* const mgr=At<void*>(image,kObjectMgr);
     // A player's request of a jet they load before the battle: the loaded jet's path, decided alike on every machine
     // (player_vehicle.cpp); any other container's path as it is.
-    unsigned char* const v=reinterpret_cast<CreateFn>(image+kCreateObject)(mgr,m,PlayerVehicleStepPath(sgo),param);
-    PlayerVehicleMade(v);   // a custom mech's own setup (before the stock step that would apply the request's)
+    VehicleLanding step{};
+    const auto* path=PlayerVehicleStepPath(box,sgo,step);
+    unsigned char* const v=reinterpret_cast<CreateFn>(image+kCreateObject)(mgr,m,path,param);
+    if(Cfg().debug)Log("AIRDROP landing box=%p vehicle=%p ownSetup=%d swapped=%d",box,v,step.ownSetup,path!=sgo);
+    if(step.ownSetup)PlayerVehicleMade(box,v);   // a custom mech's own setup (before the stock step that would apply the request's)
     // An X-Morph APC's squad, let off at its next frame (apc_troops.cpp), owned by the container's requester (PvP: its team).
     ApcTroopsVehicleMade(v,sgo,ContainerRequester(box));
     __try {
         for(auto& d:drops) {
-            if(d.phase!=Phase::falling || sgo!=d.vehicleSgo || !objref::Exists(d.box))continue;
+            if(d.phase!=Phase::falling || d.box.obj!=box || sgo!=d.vehicleSgo || !objref::Exists(d.box))continue;
             const auto spec=SupportVehicleInfo(d.kind);
             const bool same=v && spec && At<const void*>(v,0)==image+spec->vtable;
             const bool setup=same && ApplySupportVehicleSetup(v,d.kind);

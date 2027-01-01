@@ -241,7 +241,7 @@ unsigned char* KeyStore() noexcept {
 }
 std::atomic<bool> installed{false};   // the pages offered (InstallKeyConfig): the store's slots are the keys
 std::atomic<bool> seededLogged{false};
-std::atomic<bool> markWanted{true};   // the ini's NpcMarkKey: 0 the custom Q off, else on with the stock 「标记」's key
+std::atomic<int> markBinding{'Q'};   // retain the requested key across stock key refreshes
 // The ini's keys as LoadConfig read and validated them (OverlayStockKeys from the ini, before the store's go over them):
 // what a slot is seeded with. Index: kFields'.
 std::atomic<int> iniKeys[kFieldCount];
@@ -420,7 +420,8 @@ void InstallTsfDeadlockFix() noexcept {
 
 bool OverlayStockKeys(Config& c,bool fromIni) noexcept {
     if(fromIni) {
-        markWanted.store(c.npcMarkKey!=0);
+        markBinding.store(c.npcMarkKey);
+        c.npcMarkKey=kb::NpcMarkBinding(c.npcMarkKey,'Q',c.vanillaSpot);
         for(int i=0;i<kFieldCount;++i)iniKeys[i].store(Get(c,kFields[i]));
         iniKeysRead.store(true);
     }
@@ -433,8 +434,7 @@ bool OverlayStockKeys(Config& c,bool fromIni) noexcept {
             if(s.owner!=kb::Owner::crew)continue;
             if(const KeyField* f=slotFields.fields[kb::IndexOf(&s)])Set(c,*f,kb::SlotVk(store,s.action));
         }
-        // The Q mark is the stock 「标记」's key (NpcMarkKey 0: the custom Q off, as ever)
-        c.npcMarkKey=markWanted.load() ? kb::SlotVk(store,kb::kSpotAction) : 0;
+        c.npcMarkKey=kb::NpcMarkBinding(markBinding.load(),kb::SlotVk(store,kb::kSpotAction),c.vanillaSpot);
         // Follow the same action the player sees in the stock mech page. Never seed or reset it from a plugin page.
         c.mechJumpKey=kb::SlotVk(store,kb::kMechJumpAction);
         return true;
@@ -461,7 +461,7 @@ void KeyConfigTick() noexcept {
             changed=changed || (f && Get(now,*f)!=kb::SlotVk(store,s.action));
         }
         changed=changed || now.mechJumpKey!=kb::SlotVk(store,kb::kMechJumpAction);
-        changed=changed || now.npcMarkKey!=(markWanted.load() ? kb::SlotVk(store,kb::kSpotAction) : 0);
+        changed=changed || now.npcMarkKey!=kb::NpcMarkBinding(markBinding.load(),kb::SlotVk(store,kb::kSpotAction),now.vanillaSpot);
     } __except(EXCEPTION_EXECUTE_HANDLER){return;}
     if(changed)RepublishStockKeys();
 }

@@ -67,7 +67,7 @@ from __future__ import annotations
 import math
 import struct
 
-from mdb import Mdb, Mesh, VElem, VFMT, cmpl_decompress, mdb_read, mdb_write
+from mdb import MatParam, Material, Mdb, Mesh, VElem, VFMT, cmpl_decompress, mdb_read, mdb_write
 
 LEGACY_VERSION = 0x14
 EDF6_VERSION = 0x20
@@ -105,8 +105,24 @@ def _is_identity(m: list[float]) -> bool:
     return all(abs(m[i] - (1.0 if i % 5 == 0 else 0.0)) < 1e-5 for i in range(16))
 
 
-def _skin_rigid_map_meshes(md: Mdb) -> None:
+def _tree_bark(material: Material) -> None:
+    """The legacy building shaders shade a rigid TreeModel black. Keep its
+    bark and normal maps and bind the parameter map as nonmetallic bark."""
+    if material.shader not in ('snd_Map_Build_Simple', 'snd_Map_Build_Basic_NC'):
+        return
+    slots = {t.kind: t for t in material.textures}
+    material.textures = [slots[key] for key in ('albedo', 'normal', 'param_reflect_XXX_spec_hspec')]
+    material.textures[2].kind = 'param_r_m_xxx_hr'
+    material.shader = 'snd_BRDF_Map_Common'
+    material.params = [MatParam([value] * size + [0.0] * (4 - size), (0, 0), name, 770 if size == 3 else 256)
+                       for name, value, size in (('diffuse', 1.0, 3), ('metallic', 0.0, 1),
+                                                 ('normal_amount', 1.0, 1), ('roughness', 1.0, 1),
+                                                 ('specular_color', 1.0, 3), ('specular_diffuse_blend', 0.5, 1))]
+
+
+def _skin_rigid_map_meshes(md: Mdb, procedural: bool = False) -> None:
     """EDF5's port of EDF4.1 map parts: rigid snd_Map_* meshes -> skinned to their object bone with weight 1."""
+    bark = set()
     for ob in md.objects:
         for me in ob.meshes:
             if me.flags[1] or not 0 <= me.material < len(md.materials):
@@ -122,16 +138,24 @@ def _skin_rigid_map_meshes(md: Mdb) -> None:
                 raise ValueError('rigid map mesh on a bone whose inv_bind is not identity')
             if ob.bone > 255:
                 raise ValueError('object bone index does not fit BLENDINDICES')
-            add = struct.pack('<4f', 1.0, 0.0, 0.0, 0.0) + bytes((ob.bone, 0, 0, 0))
+            # TreeModel supplies one transform, independent of the MDB object
+            # index. EDF6 still fetches the blend attributes in its map shader.
+            index = 0 if procedural else ob.bone
+            add = struct.pack('<4f', 1.0, 0.0, 0.0, 0.0) + bytes((index, 0, 0, 0))
             out = bytearray()
             for v in range(me.nverts):
                 out += me.vdata[v * me.vsize:(v + 1) * me.vsize] + add
             me.elems = me.elems + [VElem(1, me.vsize, 0, 'BLENDWEIGHT'), VElem(21, me.vsize + 16, 0, 'BLENDINDICES')]
             me.vsize += 20
             me.vdata = bytes(out)
-            me.flags = _SKIN_FLAGS
+            if procedural:
+                bark.add(me.material)
+            else:
+                me.flags = _SKIN_FLAGS
             if bone.kind == 1:
                 bone.kind = 2
+    for index in bark:
+        _tree_bark(md.materials[index])
 
 
 def _name_objects(md: Mdb) -> None:
@@ -276,10 +300,11 @@ def _check_mesh(me: Mesh) -> None:
         raise ValueError('skinned flag does not match the blend elements')
 
 
-def mdb_from_legacy(b: bytes, map_part: bool = False) -> bytes:
+def mdb_from_legacy(b: bytes, map_part: bool = False, *, procedural: bool = False) -> bytes:
     """An EDF4.1 / EDF5 MDB (version 0x14, raw or CMPL) as EDF6's version 0x20 (raw, uncompressed). `map_part`: the
     model is a map part (MAP/): rigid snd_Map_* meshes become single-bone skinned ones (EDF4.1 maps; a no-op for
-    EDF5's, already skinned). Raises ValueError on anything this conversion was not derived from (module docstring)."""
+    EDF5's, already skinned). Procedural TRB models retain rigid flags with the map shader layout.
+    Raises ValueError on anything this conversion was not derived from (module docstring)."""
     data = cmpl_decompress(b)
     if len(data) < 8 or data[:4] != b'MDB0':
         raise ValueError('not an MDB0 model')
@@ -304,7 +329,7 @@ def mdb_from_legacy(b: bytes, map_part: bool = False) -> bytes:
             for p in m.params:
                 p.type += 0x100
     if map_part:
-        _skin_rigid_map_meshes(md)
+        _skin_rigid_map_meshes(md, procedural)
     md.version = EDF6_VERSION
     _name_objects(md)
     _unbound_unweighted_object_bones(md)

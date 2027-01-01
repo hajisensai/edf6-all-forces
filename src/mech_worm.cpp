@@ -1,4 +1,4 @@
-// Procedural mechanical sandworm boss for single-player Combined Arms (mech_worm.h, mech_worm_logic.h).
+// Procedural mechanical sandworm boss for Combined Arms (mech_worm.h, mech_worm_logic.h).
 // Driven on the game thread from CombinedArmsTick; published as an Instance snapshot read on the render thread
 // by gpufx_gpu.cpp (mech_worm_gpu.inc). Player projectiles are registered from damagestats.cpp SpawnHook.
 #include "mech_worm.h"
@@ -7,6 +7,10 @@
 #include "streamworld.h"
 #include "origin_shift.h"
 #include "mech_worm_logic.h"
+#include "mech_worm_net.h"
+#include "plugin_net.h"
+#include "command_identity.h"
+#include "online_authority.h"
 #include "edf_layout.h"
 #include "gpufx/gpufx.h"
 #include "gpufx/gpufx_blastmodel.h"
@@ -159,17 +163,40 @@ struct WorldState {
 };
 
 SRWLOCK stateLock=SRWLOCK_INIT;
-std::atomic<bool> activeFlag{false};
+std::atomic<bool> activeFlag{false},replicaOnly{false};
 std::atomic<std::uint64_t> drawnFrames{0};
 WorldState st{};
 Frame published{};
+struct Session {
+    bool online=false,host=false,dirty=false,received=false,ended=false;
+    std::uint32_t origin=0,seq=0,rideSerial=0;
+    ULONGLONG lastSend=0,lastReceive=0;
+    net::Passenger ride{};
+    net::Pose incoming{};
+    ObjRef target{};
+    int targetSlot=-1,pass=-1;
+    bool remote=false;
+    std::uint32_t shots[kMaxMinis]{};
+    unsigned victim[kMaxMinis]{};
+    V laser[kMaxMinis]{};
+
+};
+Session session{};
+static_assert(kMaxMinis==net::kMiniCount);
+
 OriginShiftHook shiftWorm([](const float* off) noexcept {
     AcquireSRWLockExclusive(&stateLock);
+    const V delta{off[0],off[1],off[2]};
+    if(session.ride.phase!=net::Ride::idle)session.ride.position=session.ride.position+delta;
+    if(session.received)session.incoming.Shift(delta);
     if(st.initialized) {
-        const V delta{off[0],off[1],off[2]};
         st.spine.shift(delta);
         for(auto& mini:st.minis)if(mini.alive)mini.spine.shift(delta);
         st.breachTarget=st.breachTarget+delta;
+        st.aim=st.aim+delta;
+        st.safe=st.safe+delta;
+        if(st.hasMouth)st.previousMouth=st.previousMouth+delta;
+        if(st.digStarted)st.lastDig=st.lastDig+delta;
         for(auto& pos:st.segPos)pos=pos+delta;
         for(auto& shot:st.shots)if(shot.round)shot.prev=shot.prev+delta;
         for(unsigned i=0;i<published.count;++i)AddOffset(published.list[i].p,off);
@@ -181,6 +208,7 @@ void SpawnMini(V origin,V forward) noexcept {
     for(MiniWorm& m:st.minis) {
         if(m.alive)continue;
         m.alive=true;
+        session.victim[&m-st.minis]=net::kNoPlayer;
         m.hp=1800.0f;
         m.flash=0.0f;
         m.biteCd=0.0f;
@@ -266,7 +294,7 @@ struct BiteScan {
                 b.hits->add(o,hp*.075f,impact);
                 QueueHitSpark(impact,true);st.shipCd=7;
             }
-        }else if((b.mouth-p).len()<10 && IsPlayerClassSoldier(o) && !At<const void*>(o,kHumanPad) && HumanOnFoot(static_cast<const unsigned char*>(o))){
+        }else if((b.mouth-p).len()<10 && IsPlayerClassSoldier(o) && !IsAnyPlayer(static_cast<const unsigned char*>(o)) && !At<const void*>(o,kHumanPad) && HumanOnFoot(static_cast<const unsigned char*>(o))){
             b.hits->add(o,hp*2,p);
         }
     }
@@ -315,7 +343,8 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
     auto* vehicle=foot?nullptr:At<unsigned char*>(human,kHumanVehicleCtrl-sizeof(void*));
     auto* o=foot?human:vehicle;
     if(t.held && (!alive || !st.driver.Is(human) || !objref::Alive(st.passenger) || !st.passenger.Is(o))){
-        if(alive && foot && st.driver.Is(human))MovePassenger(human,st.safe,false);
+        if(!session.remote && alive && foot && st.driver.Is(human))MovePassenger(human,st.safe,false);
+        if(session.online){session.ride.phase=net::Ride::cancelled;session.ride.position=st.safe;session.dirty=true;}
         if(Cfg().debug)Log("MECHWORM carry cancelled: rider changed or lost");
         t.held=false;t.cooldown=6;st.lethal=false;
     }
@@ -327,7 +356,21 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
         if(!foot && !fitVehicle(o)){
             hits.add(o,maxHp*.075f,mouth);t.cooldown=6;return;
         }
+        net::Passenger ticket{};
+        if(session.online) {
+            unsigned char id[32]{};
+            int slot=-1;
+            if(!PlayerRequesterOf(human,id) || !netref::IsPlayer(id,&slot))return;
+            if(!foot && (!EncodeNetRef(o,ticket.vehicle) || !netref::IsNative(ticket.vehicle)))return;
+            ticket.slot=static_cast<unsigned>(slot);
+        }
         if(!t.take(maxHp))return;
+        if(session.online) {
+            ticket.phase=net::Ride::held;
+            if(!++session.rideSerial)++session.rideSerial;
+            ticket.serial=session.rideSerial;
+            session.ride=ticket;session.dirty=true;
+        }
         st.driver=ObjRef::Of(human);st.passenger=ObjRef::Of(o);st.vehicle=!foot;st.lethal=false;
         if(Cfg().debug)Log("MECHWORM carry actor=%s object=%p",foot?"player":"vehicle",o);
         st.safe=riderPos;st.safe.y=GroundAt(riderPos.x,riderPos.z,riderPos.y)+(!foot?9.f:2.f);
@@ -351,7 +394,19 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
         point=valid?V{exit.x,floor+(foot?2.f:9.f),exit.z}:st.safe;
         st.gate=1;
     }
+    if(session.online) {
+        session.ride.position=point;
+        if(exited){session.ride.phase=net::Ride::released;session.dirty=true;}
+    }
+    // The remote actor is moved and damaged only by its owning client.
+    if(session.remote) {
+        while(t.nextDamage()>0.f){} // Only advance the authoritative pulse counter here.
+        if(session.ride.pulse!=static_cast<unsigned>(t.pulse))session.dirty=true;
+        session.ride.pulse=static_cast<unsigned>(t.pulse);
+        return;
+    }
     if(!MovePassenger(o,point,st.vehicle)){
+        if(session.online){session.ride.phase=net::Ride::cancelled;session.ride.position=st.safe;session.dirty=true;}
         const bool restored=MovePassenger(o,st.safe,st.vehicle);
         t.held=false;t.cooldown=6;exited=true;
         if(Cfg().debug)Log("MECHWORM carry failed restored=%d",restored);
@@ -366,6 +421,7 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
             Log("MECHWORM swallow pulse=%d distance=%.1f amount=%.1f",t.pulse,t.distance,damage);
         }
     }
+    if(session.online)session.ride.pulse=static_cast<unsigned>(t.pulse);
     if(exited && st.lethal){hits.add(o,At<float>(o,kHp)+1,point);st.lethal=false;}
 }
 
@@ -528,6 +584,8 @@ void BuildFrame(Frame& out) noexcept {
 void Reset() noexcept {
     AcquireSRWLockExclusive(&stateLock);
     st=WorldState{};
+    session=Session{};
+    replicaOnly.store(false,std::memory_order_relaxed);
     published.count=0;
     activeFlag.store(false,std::memory_order_release);
     drawnFrames.store(0,std::memory_order_relaxed);
@@ -540,7 +598,7 @@ bool Active() noexcept {
 
 int TransitPulse() noexcept {
     // Read by CombinedArmsTick on this same game thread.
-    return st.transit.held?st.transit.pulse:0;
+    return st.transit.held && !session.remote ? st.transit.pulse : 0;
 }
 
 bool Carries(const void* actor) noexcept {
@@ -574,6 +632,7 @@ void Shot(unsigned char* round) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) { return; }
 
     AcquireSRWLockExclusive(&stateLock);
+    if(replicaOnly.load(std::memory_order_relaxed)){ReleaseSRWLockExclusive(&stateLock);return;}
     TrackedShot& slot=st.shots[st.shotCursor];
     slot.round=round;
     slot.vtbl=vtbl;
@@ -690,6 +749,7 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
             speed=18.0f;
             goal=V{st.spine.head.x+st.dir.x*40.0f,groundY-90.0f,st.spine.head.z+st.dir.z*40.0f};
             if(st.phaseTime>6.0f && !st.transit.held) {
+                session.dirty=true;
                 published.count=0;
                 activeFlag.store(false,std::memory_order_release);
                 ReleaseSRWLockExclusive(&stateLock);
@@ -751,7 +811,16 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
                 std::memcpy(beam.from,&from,12);std::memcpy(beam.to,&end,12);
                 beam.radius=.19f;beam.color[0]=1;beam.color[1]=.07f;beam.color[2]=.01f;
                 beam.env={.22f,.02f,.09f};gpufx::shapes::Spawn(beam);
-                if(foot && hit(from,end,playerPos+V{0,1,0},1.4f)<=1)hits.add(human,80,playerPos);
+                const bool struck=foot && hit(from,end,playerPos+V{0,1,0},1.4f)<=1;
+                if(session.online) {
+                    const auto index=&mw-st.minis;
+                    if(!++session.shots[index])++session.shots[index];
+                    session.laser[index]=mw.dir;
+                    session.victim[index]=struck && session.remote && session.targetSlot>=0 ?
+                        static_cast<unsigned>(session.targetSlot) : net::kNoPlayer;
+                    session.dirty=true;
+                }
+                if(struck && !session.remote)hits.add(human,80,playerPos);
                 mw.biteCd=2.6f;
             }
         }
@@ -763,4 +832,219 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
     ReleaseSRWLockExclusive(&stateLock);
     hits.deliver();
 }
+namespace {
+struct Candidates {
+    int previous=-1;
+    int slot=-1;
+    unsigned char* human=nullptr;
+    void Consider(const void* actor) noexcept {
+        auto* const h=static_cast<unsigned char*>(const_cast<void*>(actor));
+        if(!IsPlayerClassSoldier(h) || !IsAnyPlayer(h) || !Readable(h,kHumanVehicleCtrl+8) || h[kDead])return;
+        unsigned char id[32]{};
+        int candidate=-1;
+        if(!PlayerRequesterOf(h,id) || !netref::IsPlayer(id,&candidate))return;
+        const auto rank=[&](int s){return s>previous ? s : s+netref::kPlayerSlots;};
+        if(!human || rank(candidate)<rank(slot)){slot=candidate;human=h;}
+    }
+    static void Visit(void* ctx,const void* actor,const float*) noexcept {
+        static_cast<Candidates*>(ctx)->Consider(actor);
+    }
+};
+
+void PublishPose(ULONGLONG now) noexcept {
+    if(!st.initialized || (!session.dirty && now-session.lastSend<50))return;
+    if(!session.origin)session.origin=plugin_net::NewOrigin();
+    net::Pose p{};
+    p.origin=session.origin;
+    if(!++session.seq)++session.seq;
+    p.seq=session.seq;
+    p.live=Active();
+    p.spin=st.spinAngle;p.jaw=st.jawOpen;
+    p.stagger=st.health.stagger>0;
+    p.gate=st.gate>0 || (st.transit.held && st.transit.distance>pathLength*.75f);
+    p.spine=st.spine;p.ride=session.ride;
+    for(int i=0;i<segments;i++) {
+        if(st.health.plate[i]>=3200)p.broken|=1u<<i;
+        if(st.health.core[i]>=1600)p.cores|=1u<<i;
+        if(st.hitFlash[i]>0)p.flash|=1u<<i;
+    }
+    for(int i=0;i<kMaxMinis;++i) {
+        const auto& m=st.minis[i];
+        auto& q=p.mini[i];
+        if(!m.alive)continue;
+        q.shot=session.shots[i];q.victim=q.shot?session.victim[i]:net::kNoPlayer;
+        if(q.shot)q.direction=session.laser[i];
+        q.live=true;q.spine=m.spine;q.phase=m.phase;q.flash=m.flash>0;q.bite=m.biteCd;
+    }
+    unsigned char bytes[net::kPayload];
+    const auto size=net::Encode(p,bytes,sizeof(bytes));
+    if(!size)return;
+    // Reliable intake, damage boundaries and terminal events. Every
+    // subsequent snapshot also includes the cumulative pulse count.
+    if(session.dirty)session.dirty=plugin_net::Broadcast(bytes,size)!=plugin_net::PeerCount();
+    else plugin_net::BroadcastState(plugin_net::StateKey(plugin_net::StateStream::wormPose,0),bytes,size);
+    session.lastSend=now;
+}
+
+void ReleaseReplica() noexcept {
+    if(!st.transit.held)return;
+    st.transit.held=false;
+    if(objref::Alive(st.driver) && objref::Alive(st.passenger) && st.driver.Is(PlayerHuman())) {
+        auto* h=const_cast<unsigned char*>(static_cast<const unsigned char*>(st.driver.obj));
+        auto* o=HumanOnFoot(h)?h:At<unsigned char*>(h,kHumanVehicleCtrl-sizeof(void*));
+        if(st.passenger.Is(o) && (!st.vehicle || IsOnlineAuthority(o)))MovePassenger(o,st.safe,st.vehicle);
+    }
+    session.ended=true;
+}
+
+void FollowRide(const net::Passenger& a,unsigned char* human,bool foot,bool alive,HitQueue& hits) noexcept {
+    unsigned char id[32]{};
+    int slot=-1;
+    if(!alive || !PlayerRequesterOf(human,id) || !netref::IsPlayer(id,&slot) ||
+       a.slot!=static_cast<unsigned>(slot) || a.phase==net::Ride::cancelled || a.phase==net::Ride::idle) {
+        ReleaseReplica();return;
+    }
+    if(a.serial!=session.rideSerial) {
+        if(!net::Newer(a.serial,session.rideSerial))return;
+        ReleaseReplica();
+        session.rideSerial=a.serial;session.ended=false;
+        // Never apply a former occupant's terminal record on late join.
+        if(a.phase!=net::Ride::held){session.ended=true;return;}
+    }
+    if(session.ended)return;
+    auto* o=foot?human:At<unsigned char*>(human,kHumanVehicleCtrl-sizeof(void*));
+    unsigned char vehicle[32]{};
+    if(!o || !Readable(o,kHp+4) || foot!=netref::IsNone(a.vehicle) ||
+       (!foot && (!IsOnlineAuthority(o) || !EncodeNetRef(o,vehicle) || std::memcmp(a.vehicle,vehicle,32)))) {
+        ReleaseReplica();session.ended=true;return;
+    }
+    auto& t=st.transit;
+    if(!t.held) {
+        t=Transit{};
+        if(!t.take(At<float>(o,kHpMax))){session.ended=true;return;}
+        st.driver=ObjRef::Of(human);st.passenger=ObjRef::Of(o);st.vehicle=!foot;
+        st.safe=location(o);st.lethal=false;
+        if(Cfg().debug)Log("MECHWORM carry actor=%s object=%p",foot?"player":"vehicle",o);
+    }
+    if(!st.driver.Is(human) || !st.passenger.Is(o) || !objref::Alive(st.passenger) ||
+       !MovePassenger(o,a.position,!foot)) {ReleaseReplica();return;}
+    float hp=At<float>(o,kHp);
+    while(static_cast<unsigned>(t.pulse)<a.pulse) {
+        const float amount=net::ConsumePulse(t,a.pulse,hp,st.lethal);
+        hits.add(o,amount,a.position);
+        if(Cfg().debug)Log("MECHWORM swallow pulse=%d distance=%.1f amount=%.1f",t.pulse,crushAt[t.pulse-1],amount);
+    }
+    if(a.phase==net::Ride::released) {
+        if(st.lethal)hits.add(o,hp+1,a.position);
+        t.held=false;session.ended=true;st.reportExit=Cfg().debug;
+    }
+}
+
+void Replica(unsigned char* human,const float* pos,bool foot,bool alive,ULONGLONG now) noexcept {
+    if(st.reportExit && !GamePaused())ReportExit(human,pos,foot,alive);
+    if(!session.lastReceive || now-session.lastReceive>1500) {
+        session.received=false;
+        ReleaseReplica();
+        activeFlag.store(false,std::memory_order_release);
+        AcquireSRWLockExclusive(&stateLock);
+        published.count=0;
+        ReleaseSRWLockExclusive(&stateLock);
+        return;
+    }
+    if(!session.received)return;
+    session.received=false;
+    const auto& p=session.incoming;
+    HitQueue hits{};
+    FollowRide(p.ride,human,foot,alive,hits);
+    unsigned char local[32]{};
+    int slot=-1;
+    if(alive && foot && PlayerRequesterOf(human,local))netref::IsPlayer(local,&slot);
+    for(int i=0;i<kMaxMinis;++i) {
+        const auto& m=p.mini[i];
+        if(!m.live || !net::Newer(m.shot,session.shots[i]))continue;
+        session.shots[i]=m.shot;
+        if(m.bite<2.1f || !p.live)continue;
+        const V from=m.spine.head+m.direction*1.12f;
+        const V end=from+m.direction*110;
+        gpufx::shapes::Beam beam{};
+        std::memcpy(beam.from,&from,12);std::memcpy(beam.to,&end,12);
+        beam.radius=.19f;beam.color[0]=1;beam.color[1]=.07f;beam.color[2]=.01f;
+        beam.env={.22f,.02f,.09f};gpufx::shapes::Spawn(beam);
+        if(slot>=0 && m.victim==static_cast<unsigned>(slot))hits.add(human,80,location(human));
+    }
+    AcquireSRWLockExclusive(&stateLock);
+    st.initialized=true;st.spine=p.spine;st.spinAngle=p.spin;st.jawOpen=p.jaw;
+    st.gate=p.gate?1.f:0.f;st.health.stagger=p.stagger?1.f:0.f;
+    for(int i=0;i<segments;++i) {
+        if(st.hitFlash[i]<=0 && (p.flash&(1u<<i))) {
+            const bool broke=((p.broken&(1u<<i)) && st.health.plate[i]<3200.f) ||
+                             ((p.cores&(1u<<i)) && st.health.core[i]<1600.f);
+            QueueHitSpark(st.spine.at(segmentCentre(i)),broke);
+        }
+        st.health.plate[i]=(p.broken&(1u<<i))?3200.f:0.f;
+        st.health.core[i]=(p.cores&(1u<<i))?1600.f:0.f;
+        st.hitFlash[i]=(p.flash&(1u<<i))?.18f:0.f;
+    }
+    for(int i=0;i<kMaxMinis;++i) {
+        auto& m=st.minis[i];
+        const auto& q=p.mini[i];
+        m.alive=q.live;
+        if(!m.alive)continue;
+        m.spine=q.spine;m.phase=q.phase;m.flash=q.flash?.18f:0.f;m.biteCd=q.bite;
+    }
+    if(p.live)BuildFrame(published);
+    else published.count=0;
+    activeFlag.store(p.live,std::memory_order_release);
+    ReleaseSRWLockExclusive(&stateLock);
+    hits.deliver();
+}
+} // namespace
+
+bool IsPose(const void* data,std::size_t size) noexcept {return net::Packet(data,size);}
+void Receive(const void* data,std::size_t size) noexcept {
+    if(!plugin_net::Ready() || plugin_net::Host())return;
+    net::Pose p{};
+    if(!net::Decode(data,size,p))return;
+    if(session.online && session.host)OnlineReset();
+    if(!net::AcceptPose(session.origin,session.seq,p))return;
+    if(!session.online)Reset();
+    session.online=true;session.origin=p.origin;session.seq=p.seq;
+    session.lastReceive=GetTickCount64();session.incoming=p;session.received=true;
+}
+void OnlineReset() noexcept {
+    if(!session.online)return;
+    if(!session.host)ReleaseReplica();
+    Reset();
+}
+void OnlineTick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
+    if(!plugin_net::Ready()){OnlineReset();return;}
+    const bool host=plugin_net::Host();
+    if(session.online && session.host!=host)OnlineReset();
+    if(!session.online){Reset();session.online=true;session.host=host;}
+    const auto now=GetTickCount64();
+    if(!host){
+        replicaOnly.store(true,std::memory_order_relaxed);
+        Replica(human,pos,foot,alive,now);return;
+    }
+    if(!st.transit.held && (session.pass!=st.passes || !objref::Alive(session.target))) {
+        Candidates choice{};
+        choice.previous=session.targetSlot;
+        choice.Consider(human);
+        VisitEnemiesOf(1,Candidates::Visit,&choice);
+        session.target=choice.human ? ObjRef::Of(choice.human) : ObjRef{};
+        session.targetSlot=choice.slot;session.pass=st.passes;
+    }
+    auto* target=human;
+    if(objref::Alive(session.target))target=const_cast<unsigned char*>(static_cast<const unsigned char*>(session.target.obj));
+    session.remote=target!=human;
+    if(session.remote) {
+        foot=HumanOnFoot(target);alive=!target[kDead] && At<float>(target,kHp)>0;
+        const auto* actor=foot?target:At<const unsigned char*>(target,kHumanVehicleCtrl-sizeof(void*));
+        if(actor && Readable(actor,kPosition+12))pos=reinterpret_cast<const float*>(actor+kPosition);
+        else alive=false;
+    }
+    Tick(target,pos,foot,alive);
+    PublishPose(now);
+}
+
 }  // namespace crew::worm

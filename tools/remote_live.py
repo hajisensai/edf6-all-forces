@@ -332,8 +332,11 @@ def job_files(script: str, *, installed: bool = False) -> list[str]:
     built = (AUTOPILOT,) if installed else BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
     if script == FIELD_CHECK:
         built = BUILT + ('build/tools/EDF6LandBattleship.dll', NATIVE)
-    elif script not in PLAIN:
-        built += tuple(f for f in (*PERF_BUILT, MAP, NATIVE) if f not in built and os.path.isfile(os.path.join(ROOT, f)))
+    else:
+        # A drive job may also prepare/verify the map archive locally.
+        # Include the optional CMPL accelerator without placing it in Mods.
+        optional = (NATIVE,) if script in PLAIN else (*PERF_BUILT, MAP, NATIVE)
+        built += tuple(f for f in optional if f not in built and os.path.isfile(os.path.join(ROOT, f)))
     missing = [f for f in built if not os.path.isfile(os.path.join(ROOT, f))]
     if missing:
         raise SystemExit(f'remote_live: build first, missing: {missing}')

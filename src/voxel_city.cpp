@@ -206,7 +206,12 @@ void CityLoading(const wchar_t* map) noexcept {
         const std::lock_guard<std::mutex> own(loadLock);
         if(file) {
             const Stock::Rows rows=file->MapOf(map);
-            if(rows.begin()!=rows.end()) {
+            // This decision precedes construction of the native bodies. If
+            // the cut-face material is absent, Own() cannot take over later.
+            // Preserve native compound bodies and their collapse as a unit.
+            if(rows.begin()!=rows.end() && !HasFracturePack()) {
+                Log("VOXEL CITY missing fracture pack: keep authored collision map=%ls",map);
+            } else if(rows.begin()!=rows.end()) {
                 auto l=std::make_shared<Loaded>();
                 l->stock=file;l->map=map;
                 for(const Stock::Row& r:rows)l->rows.emplace(r.record,r);

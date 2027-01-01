@@ -72,6 +72,33 @@ class RenderAssetReceipt(unittest.TestCase):
 
 
 class AirEvidence(unittest.TestCase):
+    def test_directional_seam_requires_both_measured_legs(self):
+        from streamworld_fringe_analyze import seam_receipts
+        from atmosphere_run import SEAM_DETAIL
+        record = dict.fromkeys(SEAM_DETAIL, 0.)
+        record.update(steps=5, seam_pairs=2, seam_precision=2, seam_J=4., seam_error_J=0.,
+                      seam_debit_J=4., seam_credit_J=4., seam_forward_J=4., seam_reverse_J=0.)
+        reverse = dict(record, seam_forward_J=0., seam_reverse_J=4.)
+        self.assertTrue(seam_receipts([])['errors'])
+        self.assertTrue(seam_receipts([record])['errors'])
+        self.assertFalse(seam_receipts([record, reverse])['errors'])
+        for bad in (dict(reverse, seam_credit_J=3.9), dict(reverse, seam_reverse_J=5.),
+                    dict(reverse, seam_precision=1), dict(reverse, seam_forward_J=float('nan'))):
+            self.assertTrue(seam_receipts([record, bad])['errors'])
+
+    def test_requested_window_coverage_cannot_pass_without_readbacks(self):
+        for mode in ('player', 'secondary'):
+            report = dict(targets=[], entries=[], window_probe_request=mode)
+            lifecycle(report, '')
+            self.assertIn(f'no verified {mode} window GPU comparison', report['lifecycle_problems'])
+
+    def test_props_rejects_matching_but_obsolete_library(self):
+        import streamworld_props as props
+        data = props.HEAD.pack(props.MAGIC, props.VERSION - 1, 0, 0, 0, 0, 0, 0)
+        target = dict(map='A', profile=dict(kind=1, props_hash=tour.manifest.fnv(data)))
+        with self.assertRaisesRegex(ValueError, 'requires SWPR'):
+            tour.verify_props(data, [target])
+
     def test_measured_rooms_and_flow_are_distinct(self):
         from atmosphere_run import summary
         rows = AIR.splitlines()
@@ -146,6 +173,9 @@ class AirEvidence(unittest.TestCase):
         self.assertTrue(player_window_evidence(good))
         self.assertFalse(window_gpu_evidence(good))
         self.assertEqual(good['player_window']['matched_serials'], 2)
+        self.assertEqual(good['player_window']['matched_centers'], 1)
+        other = summary(first+[second.replace('building=12', 'building=13')])['player_window']
+        self.assertEqual((other['matched_centers'], other['matched_buildings']), (2, 2))
         self.assertFalse(player_window_evidence(summary([base, sample, second])))
         self.assertFalse(player_window_evidence(summary(first+[sample])))
         for bad in ('source=offline_secondary', 'masked=1', 'player_domains=2', 'ready=0', 'control=nan',

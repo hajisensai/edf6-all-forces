@@ -437,6 +437,8 @@ int main(int argc,char** argv){
         if(mode==9)Check(depNotice.find(L"读不出版本")!=std::wstring::npos && depNotice.find(L"升级到 2.11.0")!=std::wstring::npos,
                          "an EDF6Coop that says no version is told to upgrade too");
         Check(crew::lastLog.find("matching EDF6Coop required")!=std::string::npos,"dependency failure logged explicitly");
+        Check(crew::lastLog.find("extension v"+std::to_string(EDF6COOP_EXTENSION_VERSION)+", room protocol "+
+              std::to_string(crew::kAllForcesRoomProtocol)+")")!=std::string::npos,"log the actual ABI and room protocol");
     }
     dependencyMode=0;Check(!EDF6AF_RoomIsolationReady(),"AF loaded before Coop refuses until dependency appears");
     dependencyMode=5;Check(EDF6AF_RoomIsolationReady(),"late Coop load is re-evaluated without cached refusal");

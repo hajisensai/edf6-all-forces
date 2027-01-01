@@ -555,6 +555,48 @@ def pair_triangles(t: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.nd
     return np.array(prims, dtype=np.int64).reshape(-1, 4), np.array(vals, dtype=np.uint16)
 
 
+def _collision_quads(parts):
+    """A compressed mesh quad is one planar convex contact surface.
+
+    Both tilers propose pairs using adjacency and material. Splitting a
+    folded pair back into its original triangles is essential: decoding
+    either shape returns the same soup, but Havok can miss a ray against
+    the folded quad. Check both diagonals before packing the section.
+    """
+    out = []
+    for verts, prims, vals in parts:
+        paired = np.flatnonzero(prims[:, 2] != prims[:, 3])
+        if not len(paired):
+            out.append((verts, prims, vals))
+            continue
+        points = verts[prims[paired]]
+        edges = np.roll(points, -1, axis=1) - points
+        normals = np.cross(edges, np.roll(edges, -1, axis=1))
+        lengths = np.linalg.norm(normals, axis=2)
+        # Every corner must turn the same way. Bound both angular
+        # disagreement and the absolute distance to the opposite plane.
+        dots = (normals * normals[:, :1]).sum(axis=2)
+        flat = (lengths > 1e-10) & (dots >= .999999 * lengths * lengths[:, :1])
+        heights = np.abs((normals * np.roll(edges, 1, axis=1)).sum(axis=2))
+        safe = np.all(flat & (heights <= .0005 * lengths), axis=1)
+        split = paired[~safe]
+        if not len(split):
+            out.append((verts, prims, vals))
+            continue
+        copies = np.ones(len(prims), dtype=np.int64)
+        copies[split] = 2
+        idx = np.repeat(np.arange(len(prims)), copies)
+        expanded = prims[idx]
+        first = split + np.arange(len(split))
+        expanded[first, 3] = prims[split, 2]
+        expanded[first + 1, 1:3] = prims[split, 2:4]
+        for start in range(0, len(expanded), MAX_PRIMS):
+            rows = slice(start, start + MAX_PRIMS)
+            used, local = np.unique(expanded[rows], return_inverse=True)
+            out.append((verts[used], local.reshape(-1, 4), vals[idx[rows]]))
+    return out
+
+
 def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None, quads: bool = False
                ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """A triangle soup (n, 3, 3) cut by median splits until each part holds <= MAX_PRIMS primitives and <= MAX_VERTS
@@ -562,12 +604,13 @@ def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None, quads: bool =
     carried to its primitive. A triangle is a primitive of its own (c repeated as d); with `quads`, triangles of the same
     value sharing an edge are joined into quads (pair_triangles), so a part holds up to 2 * MAX_PRIMS triangles."""
     vals = np.zeros(len(tris), dtype=np.uint16) if values is None else np.asarray(values, dtype=np.uint16)
+    parts = None
     if len(tris) >= 64 and isinstance(tris, np.ndarray):
         import install_tiles
-        native = install_tiles.tiles(tris, vals, quads)
-        if native is not None:
-            return native
-    return _soup_tiles_py(tris, vals, quads)
+        parts = install_tiles.tiles(tris, vals, quads)
+    if parts is None:
+        parts = _soup_tiles_py(tris, vals, quads)
+    return _collision_quads(parts) if quads else parts
 
 
 def _soup_tiles_py(tris, vals, quads):

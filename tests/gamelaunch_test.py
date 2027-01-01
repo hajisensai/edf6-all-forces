@@ -177,6 +177,11 @@ MAIN = (0xABC, 200, gamelaunch.WINDOW_CLASS, 'EarthDefenceForce 6 for PC')
 
 
 class LaunchTest(unittest.TestCase):
+    def test_interactive_launch_preserves_the_players_display_mode(self):
+        world = FakeWorld([([LAUNCHER, OURS], [MAIN])])
+        world.run()
+        self.assertEqual(world.popen.call_args.args[0], [os.path.join(GAME, 'LaunchGame.exe')])
+
     def test_starts_launchgame_from_the_folder_and_returns_at_the_window(self):
         shown = []
         world = FakeWorld([([LAUNCHER], []), ([LAUNCHER, OURS], []), ([OURS], [MAIN])], launcher_exits_at=2)
@@ -190,7 +195,7 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(shown, [0xABC])
         self.assertEqual(world.abandoned, [])
         args, kwargs = world.popen.call_args
-        self.assertEqual(args[0], [os.path.join(GAME, 'LaunchGame.exe')])
+        self.assertEqual(args[0], [os.path.join(GAME, 'LaunchGame.exe'), '-windowed'])
         self.assertEqual(kwargs['cwd'], GAME)
         self.assertEqual(kwargs['env']['SteamAppId'], '2291060')
         self.assertEqual(kwargs['stdout'], subprocess.DEVNULL)

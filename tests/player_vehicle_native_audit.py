@@ -44,7 +44,7 @@ def audit_source() -> None:
     check('RedirectCall(image+kConfigureCall,image+kConfigure' in pv and 'kConfigureCall=0x5E5687' in pv and 'kConfigure=0x5E8B40' in pv,
           'the transporter configure call (0x5E5687 -> 0x5E8B40) is the one redirected')
     step = body(air, 'unsigned char* VehicleStep(')
-    check('PlayerVehicleStepPath(sgo)' in step and step.index('PlayerVehicleStepPath(sgo)') < step.index('for(auto& d:drops)'),
+    check('PlayerVehicleStepPath(box,sgo,step)' in step and step.index('PlayerVehicleStepPath(box,sgo,step)') < step.index('for(auto& d:drops)'),
           "the container's vehicle step asks for the path before its CreateObject; the airdrops still match the original")
     check(mission.index('PreloadSupportVariants();') < mission.index('PreloadPlayerVehicles();'),
           'the mission preloads the loaded jets after the support variants')
@@ -56,6 +56,13 @@ def audit_source() -> None:
     check(hook.index('if(twin<0') < min(hook.index('engine.Decide('), hook.index('engine.Count(')),
           'stock vehicle requests never enter either local or remote custom-equipment sequences')
     landing = body(pv, 'const wchar_t* PlayerVehicleStepPath(')
+    check('p.box!=box || p.path!=sgo' in landing and 'd.box.obj!=box' in step,
+          'a shared path never identifies another landing or support drop')
+    check('VehicleLanding step{};' in step and 'if(step.ownSetup)PlayerVehicleMade(box,v)' in step and
+          'mechBox' not in pv and 'return step.path;' in landing,
+          'reentrant creation has its own path buffer and setup selection')
+    check(hook.index('entry.box==box') < hook.index('TwinOfPath'),
+          'all reconfigurations revoke the old container decision first')
     check(landing.index('if(twin<0)return sgo;') < landing.index('for(auto& p:pending)') < landing.index('engine.Land('),
           'stock paths bypass pending lookup even if a destroyed container left a matching address')
     check('if(InSession())SendMsg(m);' in hook and 'engine.Decide(' in hook and 'engine.Count(' in hook,

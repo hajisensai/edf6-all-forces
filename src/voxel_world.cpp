@@ -219,10 +219,16 @@ World& GameWorld() noexcept { static GameWorldSide& s=*new GameWorldSide;return 
 void WorldMoved() noexcept { playersOf=~0ull;GameWorld().Frame(); }
 Wire& GameWire() noexcept { static GameWireSide& s=*new GameWireSide;return s; }
 
+bool HasFracturePack() noexcept {
+    return mappacks::PackNumber(mappacks::Kind::kModel,kFractureModel)>=0;
+}
 void AskFracture() noexcept {
-    if(fractureLease>=0)return;
+    if(fractureLease!=-1)return;
     const mappacks::Name name{mappacks::Kind::kModel,kFractureModel};
-    if(mappacks::PackNumber(name.kind,name.name)<0)Log("VOXEL FRACTURE no map pack has %ls: no building breaks into cells",kFractureModel);
+    if(!HasFracturePack()) {
+        fractureLease=-2; // missing for this scene, retry on the next map
+        Log("VOXEL FRACTURE no map pack has %ls: no building breaks into cells",kFractureModel);
+    }
     else fractureLease=mappacks::Ensure(&name,1);
 }
 void DropFracture() noexcept {

@@ -1025,6 +1025,24 @@ void MapSelectionCards(void* drawer,void* ctx,Text* text,float s,float rowH,cons
             Label(text,lines,at,(q.x0+q.x1)*0.5f,line1,1,scale,kMapOrderDim,L"+%d",over+1);
             continue;
         }
+        if(hover && !u.squadNumber) {
+            // The same stack membership as GroupCards, including non-adjacent matches.
+            unsigned totals[5]{};
+            for(int j=0;j<n;++j) {
+                const auto& member=c.unit[index[j]];
+                if(member.squadNumber || member.owner!=u.owner || !mapcmd::SameKind(u.name,member.name))continue;
+                for(int k=0;k<5;++k)totals[k]+=member.npcSeats[k];
+            }
+            constexpr const char* classes[]={"RANGER","WING DIVER","FENCER","AIR RAIDER","NPC"};
+            wchar_t roster[160]{};
+            for(int k=0;k<5;++k)if(totals[k]) {
+                wchar_t label[40]{};
+                hudtext::WordTo(classes[k],label,_countof(label));
+                const auto used=std::wcslen(roster);
+                _snwprintf_s(roster+used,_countof(roster)-used,_TRUNCATE,L"  %ls ×%u",label,totals[k]);
+            }
+            if(roster[0])MapTipSet(c,q.x0,q.y0,q.x1,q.y1,L"%ls%ls",Tr(Tx::seats),roster);
+        }
         if(compact && (u.owner==kCmdOwnerHeli || u.owner==kCmdOwnerJet) && u.high>=0) {
             const float cx=nameRight-4.0f*s;
             const float* rgba=dim ? kMapLocked : u.high ? kMapOrder : kAmber;

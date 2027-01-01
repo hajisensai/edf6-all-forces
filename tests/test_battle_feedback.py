@@ -20,6 +20,45 @@ import perfrun
 import remote_live
 
 
+class FieldPreflight(unittest.TestCase):
+    def test_laptop_inventory_never_combines_profiles(self):
+        import remote_live_agent
+        with tempfile.TemporaryDirectory() as game:
+            active, resting = (Path(game, profile) for profile in ('Mods', 'Mods-AllForces'))
+            for root in (active, resting):
+                (root / 'MAP').mkdir(parents=True)
+                (root / '.edf6vc_files.json').touch()
+            for ext in ('MAC', 'MAD', 'STREAM'):
+                (active / 'MAP' / ('AF_STEELTIDE.' + ext)).touch()
+            (resting / 'MAP/AF_STEELTIDE.FRINGE').touch()
+            self.assertEqual(remote_live_agent.field_profiles(game), [])
+            (active / 'MAP/AF_STEELTIDE.FRINGE').touch()
+            self.assertEqual(remote_live_agent.field_profiles(game), ['Mods'])
+
+    def test_missing_or_mismatched_stream_fails_before_launch(self):
+        import streamworld
+        import streamworld_manifest as manifest
+        name = check.steel_tide.PLAIN
+        with tempfile.TemporaryDirectory() as temp:
+            mods = Path(temp)
+            (mods / 'MAP').mkdir()
+            with self.assertRaisesRegex(FileNotFoundError, 'AF_STEELTIDE.STREAM'):
+                check.prepare(temp, mods)
+            points = [1., 2.]
+            profile = SimpleNamespace(kind=1, seed=42, streamed_core=True, sea=0.,
+                                      x0=0, x1=100, z0=0, z1=100, cols=2, rows=2,
+                                      west=points, east=points, north=points, south=points, core=points * 2)
+            fringe = manifest.pack(name, profile)
+            (mods / f'MAP/{name}.FRINGE').write_bytes(fringe)
+            path = mods / f'MAP/{name}.STREAM'
+            pool = streamworld.pack_stream(streamworld.default_stream(streamworld.STEEL_POOL))
+            path.write_bytes(pool)
+            with self.assertRaisesRegex(ValueError, 'do not match'):
+                check.require_streamed_field(mods)
+            path.write_bytes(manifest.bind_pool(pool, fringe))
+            check.require_streamed_field(mods)
+
+
 class TemporaryGame(unittest.TestCase):
     def setUp(self):
         self.context = contextlib.ExitStack()
@@ -148,6 +187,26 @@ class TemporaryGame(unittest.TestCase):
         self.assertFalse(Path(drive.placed_dir(str(self.game))).exists())
         for name, data in self.original.items():
             self.assertEqual((self.mods/name).read_bytes(), data)
+
+    def test_ant_armour_refresh_only_after_live_exit(self):
+        def encounter(*args):
+            self.key(*args)
+            if self.entry == 0:
+                with self.log.open('ab') as f:
+                    f.write(b'MECHWORM spawned at (240, -32, -725)\nMECHWORM carry actor=player object=A5\n'
+                            b'MECHWORM swallow pulse=1 distance=0.8 amount=300.0\n'
+                            b'MECHWORM release actor=player same=1 alive=1 at=(0.0,2.0,-300) measured=1 floor=0.0\n')
+        with patch.object(drive, 'key', encounter):
+            self.assertEqual(self.go(), 0)
+        receipt = self.out / 'receipt.json'
+        record = json.loads(receipt.read_bytes())
+        self.assertEqual([s['rearmed'] for s in record['scenes']], [True, False])
+        record['scenes'][1]['rearmed'] = True
+        receipt.write_text(json.dumps(record))
+        self.assertFalse(check.replay(self.out)['verified'])
+        for tag in (b'alive=0', b'same=0', b'measured=0'):
+            raw = b'MECHWORM release actor=player same=1 alive=1 at=(0,2,0) measured=1 floor=0'
+            self.assertFalse(check.live_exit(raw.replace(tag[:-1]+b'1', tag)))
 
     def test_one_launch_real_placement_and_replay(self):
         self.assertEqual(self.go(), 0)

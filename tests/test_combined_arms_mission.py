@@ -15,6 +15,17 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_burrow_deploys_without_generated_fleet_groups(self):
+        import combined_bench
+        scene = combined_bench.burrow_scene()
+        script = scene[ca.SCRIPT].decode('utf-8-sig')
+        self.assertEqual(script.count('CreateEnemy('), 6)
+        self.assertEqual(script.count('void Main()'), 1)
+        self.assertLess(script.index('Object rescue ='), script.index('while (rescue.IsAlive()'))
+        self.assertLess(script.index('while (rescue.IsAlive()'), script.index('Counterattack();'))
+        self.assertNotRegex(script, r'@|UpdateFleet|screen[0-9]')
+        self.assertTrue(scene[ca.POINTS])
+
     def test_preview_only_overrides_geographic_coordinates(self):
         from types import SimpleNamespace
         import steel_preview as preview

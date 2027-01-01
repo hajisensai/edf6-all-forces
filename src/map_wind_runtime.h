@@ -18,5 +18,6 @@ bool BlockedByHall(const float* listener,const float* source) noexcept;
 bool SharesAir(const float* listener,const float* cell) noexcept;
 void View(const float* eye,unsigned slot,Environment& env) noexcept;
 WindowMode WindowProbeMode() noexcept;
+bool VisitWindow() noexcept;
 std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe* prior,const Jet* player);
 } // namespace crew::windflow::runtime

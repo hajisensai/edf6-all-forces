@@ -4268,6 +4268,7 @@ if(TARGET gpufx_dxr_shaders)
   target_compile_definitions(gpufx_rays_test PRIVATE EDF6_RAYS_TEST=1)
 endif()
 add_dependencies(offline_checks gpufx_rays_test)
+add_test(NAME gpufx_rays_detach COMMAND gpufx_rays_test detach)
 foreach(part IN ITEMS core actors geometry startup)
   add_test(NAME gpufx_rays_${part} COMMAND gpufx_rays_test ${part})
   # Exercise cancellation and simultaneous cold eye creation without

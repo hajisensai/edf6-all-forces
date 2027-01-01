@@ -21,7 +21,7 @@ void Log(const char*,...) noexcept { ++logLines; }
 }
 namespace {
 using namespace crew;
-alignas(16) unsigned char objects[32][0x2100]{},controls[32][16]{};
+alignas(16) unsigned char objects[272][0x2100]{},controls[272][16]{};
 int made=0,deleted=0,preloads=0,failAt=-1,checks=0;
 const wchar_t* lastPath=nullptr;
 bool wrong=false,initGood=true,registerGood=true;
@@ -162,6 +162,14 @@ int main() {
     for(int i=0;i<12;++i)Check(At<LONG>(controls[i],12)==1,"mission reset releases each retained weak once");
     Check(!DeleteSupportSoldier(squad.members[0]),"stale mission handle rejected");
     Check(!SupportSoldierHeld(squad.members[0].obj) && !HoldSupportSoldier(squad.members[0],true),"mission reset clears holds and ownership");
+    Setup();
+    for(unsigned i=0;i<86;++i)Check(SpawnSupportSoldier(poses[0],&one),"live support before the old capacity cliff");
+    Check(SpawnSupportSquad(SupportSquadKind::rangerPlatoon,poses[0],12,&squad) && made==98 && !deleted,
+          "report 173: the eleventh member can cross the former 96-person boundary");
+    for(unsigned i=98;i<support_native::kSupportLimit-2;++i)Check(SpawnSupportSoldier(poses[0],&one),"fill ownership pool");
+    const int beforeFull=made;
+    Check(!SpawnSupportSquad(SupportSquadKind::rangerSquad,poses[0],4,&squad) && made==beforeFull && !deleted &&
+          SupportSoldierLastFailure()==SupportSpawnFailure::capacity,"short capacity refuses a group before any constructor");
     Setup();failAt=2;Check(!SpawnSupportSquad(SupportSquadKind::rangerSquad,poses[0],4,&squad),"partial batch fails");
     Check(deleted==2 && squad.count==0 && SupportSoldierLastFailure()==SupportSpawnFailure::create,"partial batch rolls back all members");
     Setup();wrong=true;Check(!SpawnSupportSoldier(poses[0],&one) && deleted==1,"wrong class is deleted");

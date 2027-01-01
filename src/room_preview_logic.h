@@ -15,6 +15,21 @@
 
 namespace crew::roompreview {
 
+// 0xD8A90 can leave the caller's zero-initialised row empty when the
+// selected weapon is not in the current table. 0x95A330 assumes a valid
+// display name in all three branches, including rank and upgrade text.
+// Format an empty slot through the same constructor, never mutate the row.
+template<class Format>
+inline void* WeaponLabel(const unsigned char* row,Format format) {
+    const wchar_t* name=nullptr;
+    if(row)std::memcpy(&name,row+8,sizeof name);
+    if(name)return format(row);
+    alignas(16) unsigned char blank[0x40]{};
+    name=L"";
+    std::memcpy(blank+8,&name,sizeof name);
+    return format(blank);
+}
+
 // --- The menu model of a soldier kind ---
 // The player class numbers (CONFIG.SGO SoldierInit[class][0]): the Desc's +0x20 and +0x4C, the msg 3 / 5 payloads.
 inline constexpr int kRangerClass=0,kWingDiverClass=1,kAirRaiderClass=2,kFencerClass=3;

@@ -174,11 +174,18 @@ struct WindowChoice {
 };
 // A diagnostic on the real primary grid needs a supported, unmasked
 // receiving cell, not just an opening intersecting a workgroup bound.
-// Scan all active jets; this selection never filters the uploaded list.
-inline WindowChoice PlayerWindow(const Mask& mask,const windflow::Ventilation& vents) noexcept {
+// Rotate the observation, never the uploaded list. A persistent strong
+// jet must not hide every weaker window in the primary field. Use the
+// best receiving cell of each jet, skipping masked or distant jets.
+inline WindowChoice PlayerWindow(const Mask& mask,const windflow::Ventilation& vents,
+                                 std::size_t* cursor=nullptr) noexcept {
     WindowChoice choice{};
     float best=0;
-    for(const auto& j:vents.jets) {
+    const auto count=vents.jets.size();
+    const auto first=cursor && *cursor<count ? *cursor : 0;
+    for(std::size_t n=0;n<count;++n) {
+        const auto index=(first+n)%count;
+        const auto& j=vents.jets[index];
         const float nx=j.normal[0],nz=j.normal[2];
         if(!(j.halfWidth>0 && j.halfHeight>0 && j.reach>=1.f && std::abs(j.speed)>.0001f) ||
            !std::isfinite(j.center[0]+j.center[1]+j.center[2]+j.halfWidth+j.halfHeight+nx+nz+j.speed))continue;
@@ -195,6 +202,7 @@ inline WindowChoice PlayerWindow(const Mask& mask,const windflow::Ventilation& v
             const float score=std::abs(j.speed)*WindowFactor(mask,j,x,y,z);
             if(score>best){best=score;choice={&j,{x,y,z}};}
         }
+        if(cursor && choice.jet){*cursor=(index+1)%count;return choice;}
     }
     return choice;
 }

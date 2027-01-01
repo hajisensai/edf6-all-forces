@@ -376,6 +376,17 @@ void ObliqueWindows() {
     auto choice=gpufx::boundary::PlayerWindow(*mask,local.local);
     Check(choice.jet==&local.local.jets.back() && choice.cell[0]==25 && choice.cell[1]==3 && choice.cell[2]==4,
           "the actual primary eye can observe an off-centre cell past 4096 distant openings");
+    auto sequence=local.local;
+    auto weak=here;weak.speed=.25f;weak.center[0]-=3;
+    sequence.jets.push_back(weak);
+    std::size_t cursor=0;
+    for(unsigned i=0;i<6;++i)
+        Check(gpufx::boundary::PlayerWindow(*mask,sequence,&cursor).jet==&sequence.jets[4096+i%2],
+              "rotate observable jets despite unequal strength and distant candidates");
+    sequence.jets.clear();
+    Check(!gpufx::boundary::PlayerWindow(*mask,sequence,&cursor).jet,"empty survey between views");
+    sequence.jets.push_back(here);
+    Check(gpufx::boundary::PlayerWindow(*mask,sequence,&cursor).jet==&sequence.jets.front(),"cursor after removal");
     local.target=*choice.jet;std::copy_n(choice.cell,3,local.cell);
     response=gpufx::boundary::Response(local);
     Check(response.auditable && response.contributing==1 && response.gain==.25f && response.target==4.f,
