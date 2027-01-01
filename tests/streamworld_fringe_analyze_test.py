@@ -72,6 +72,12 @@ class RenderAssetReceipt(unittest.TestCase):
 
 
 class AirEvidence(unittest.TestCase):
+    def test_requested_window_coverage_cannot_pass_without_readbacks(self):
+        for mode in ('player', 'secondary'):
+            report = dict(targets=[], entries=[], window_probe_request=mode)
+            lifecycle(report, '')
+            self.assertIn(f'no verified {mode} window GPU comparison', report['lifecycle_problems'])
+
     def test_props_rejects_matching_but_obsolete_library(self):
         import streamworld_props as props
         data = props.HEAD.pack(props.MAGIC, props.VERSION - 1, 0, 0, 0, 0, 0, 0)

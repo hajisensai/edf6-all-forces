@@ -14,6 +14,7 @@ falls back to another mission.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import argparse
 import hashlib
 import json
@@ -537,6 +538,13 @@ def excursion(game, gate, read, timeout: float) -> dict:
                 first_surface=float(changed[1]),return_surface=float(recovered[1]))
 
 
+def window_probe(mode):
+    if mode is None:
+        return nullcontext()
+    import atmosphere_run
+    return atmosphere_run.observation(True, player=mode == 'player')
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('output', nargs='?', type=Path)
@@ -570,6 +578,8 @@ def main() -> int:
     ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--window-probe', choices=('player', 'secondary'),
+                    help='measure actual player openings or a separate controlled survey')
     ap.add_argument('--render-assets', type=Path, help='temporary version-matched map assets with a hash receipt')
     ap.add_argument('--fleet', type=Path, help='temporarily stage the paired land battleship plugin')
     ap.add_argument('--clear-spawns', type=Path, help='verified local RMPA collision-solving receipt')
@@ -686,7 +696,7 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
-    with gamelease.lease(game, 'Streaming map verification'):
+    with gamelease.lease(game, 'Streaming map verification'), window_probe(args.window_probe):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         with drive.test_mount(game), tempfile.TemporaryDirectory(prefix='earth-',dir=out) as local_tmp:
@@ -949,6 +959,7 @@ def main() -> int:
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
+                result['window_probe_request'] = args.window_probe
                 if os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0'):
                     from render_coverage import environment_digest
                     expected = drive.ini_text_with((mods/'Plugins/EDF6VehicleCrew.ini').read_bytes(), settings)

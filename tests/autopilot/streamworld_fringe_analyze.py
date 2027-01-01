@@ -310,6 +310,12 @@ def lifecycle(result: dict, text: str) -> bool:
         elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
             problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}, "
                             f"expected {slots}/{slots}, observed {span['released']}")
+    requested = result.get('window_probe_request')
+    if requested is not None:
+        evidence = {'player': atmosphere_run.player_window_evidence,
+                    'secondary': atmosphere_run.window_gpu_evidence}.get(requested)
+        if not evidence or not any(evidence(entry) for entry in result['entries']):
+            problems.append(f'no verified {requested} window GPU comparison')
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (
         problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)
