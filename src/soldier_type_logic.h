@@ -89,7 +89,7 @@ constexpr std::int32_t kResultNameFallbackDisp=0x150,kResultColourFallbackDisp=0
 constexpr std::int32_t kResultNotifyNameFallbackDisp=0x410,kResultNotifyColourFallbackDisp=0x7F0;
 constexpr std::size_t kResultSiteSize=8;
 // Result screen lookups return pointers into the current language table.
-// Keep the two names alive across scene teardown. A missing key on a new
+// Keep all six names alive across scene teardown. A missing key on a new
 // screen must not leave the previous table's pointer in a native stub.
 struct ResultLabel {
     wchar_t text[128]{};
@@ -103,6 +103,14 @@ struct ResultLabel {
             }
         }
         text[0]=letter;text[1]=0;
+    }
+};
+struct StockResultLabels {
+    ResultLabel labels[4]{};
+    template<class Read> const wchar_t* Copy(unsigned slot,const wchar_t* value,Read readable) noexcept {
+        if(slot>=4)return L"?";
+        labels[slot].Set(value,L"RWAF"[slot],readable);
+        return labels[slot].text;
     }
 };
 struct ResultColours { float rgba[2][4]; };

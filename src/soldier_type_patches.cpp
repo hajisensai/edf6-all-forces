@@ -134,10 +134,15 @@ st::ResultLabel resultLabels[2]={{L"V"},{L"S"}};
 const wchar_t* const resultNames[2]={resultLabels[0].text,resultLabels[1].text};
 alignas(16) constexpr st::ResultColours kResultColours=st::MakeResultColours();
 
+// The stock armor code also walks the four returned pointers without a
+// null check (8D72E3). Keep separate storage per entry: all four pointers
+// are saved on the stack before the first item is formatted.
+st::StockResultLabels stockResult;
+template<unsigned Slot>
 const wchar_t* __fastcall ResultNameLookupHook(void* table,const wchar_t* key) noexcept {
     const auto lookup=reinterpret_cast<TextLookupFn>(image+st::kResultTextLookup);
-    const wchar_t* const stock=lookup(table,key);
-    for(int k=0;k<2;++k) {
+    const auto stock=stockResult.Copy(Slot,lookup(table,key),[](const wchar_t* c){return Readable(c,sizeof(*c));});
+    if constexpr(Slot==3)for(int k=0;k<2;++k) {
         const wchar_t* const nameKey=SoldierClassNameKey(st::kVehicler+k);
         const wchar_t* const text=nameKey ? lookup(table,nameKey) : nullptr;
         resultLabels[k].Set(text,k==0 ? L'V' : L'S',[](const wchar_t* c){return Readable(c,sizeof(*c));});
@@ -151,9 +156,17 @@ bool InstallResultScreen() noexcept {
        || !Print(st::kResultColourSite,tag) || !Print(st::kResultArmorNameSite,tag)
        || !Print(st::kResultNotifyNameCall,tag) || !Print(st::kResultNotifyNameSite,tag)
        || !Print(st::kResultNotifyColourSite,tag))return false;
+    struct Lookup {std::size_t site;TextLookupFn hook;};
+    const Lookup lookups[]={
+        {0x8D67B8,ResultNameLookupHook<0>},{0x8D67D2,ResultNameLookupHook<1>},
+        {0x8D67EC,ResultNameLookupHook<2>},{st::kResultNameCall,ResultNameLookupHook<3>},
+        {0x8D7CFE,ResultNameLookupHook<0>},{0x8D7D18,ResultNameLookupHook<1>},
+        {0x8D7D32,ResultNameLookupHook<2>},{st::kResultNotifyNameCall,ResultNameLookupHook<3>}};
+    for(const auto& item:lookups)if(!Print(item.site,tag))return false;
     bool changed=false;
-    for(const std::size_t callSite:{st::kResultNameCall,st::kResultNotifyNameCall}) {
-        if(!RedirectCall(image+callSite,image+st::kResultTextLookup,reinterpret_cast<void*>(&ResultNameLookupHook),changed)) {
+    for(const auto& item:lookups) {
+        const auto callSite=item.site;
+        if(!RedirectCall(image+callSite,image+st::kResultTextLookup,reinterpret_cast<void*>(item.hook),changed)) {
             Log("ZWTYPE the result screen class name lookup at EDF.dll+0x%zX was not redirected: %s off",callSite,tag);
             return false;
         }
