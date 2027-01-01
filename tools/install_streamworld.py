@@ -443,14 +443,19 @@ def _inventory(book, name: str, files, writers):
         writers[marker] = writer
 
 
-def _receipt(book, name):
+def _validated_record(book, name):
     path = _record(name)
     if not _STEM.fullmatch(name) or not book.written_by(OWNER, path):
         raise ValueError(f'{path}: missing or changed streaming receipt')
-    data = json.loads(Path(book.disk(path)).read_bytes())
-    if data.get('version') != VERSION or data.get('name') != name:
+    raw = Path(book.disk(path)).read_bytes()
+    if sha256(raw) != book.files[ledger.key(path)]['sha']:
+        raise ValueError(f'{path}: streaming receipt changed during read')
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get('version') != VERSION or data.get('name') != name:
         raise ValueError(f'{path}: incompatible streaming receipt')
     rows = data['files']
+    if not isinstance(rows, dict) or any(not isinstance(row, dict) for row in rows.values()):
+        raise ValueError(f'{path}: invalid streaming file records')
     inventories = _inventories()
     _check_set(name, rows.keys() - set(inventories.values()), legacy=True)
     for rel, row in rows.items():
@@ -459,7 +464,11 @@ def _receipt(book, name):
             raise ValueError(f'{path}: invalid owner for {rel}')
         if not rel.startswith('MAP/') and inventories.get(owner) != rel:
             raise ValueError(f'{path}: invalid inventory path')
-    return rows
+    return data
+
+
+def _receipt(book, name):
+    return _validated_record(book, name)['files']
 
 
 def _plan(book, name, files):
@@ -632,6 +641,47 @@ def _rows_intact(book: ledger.Ledger, name: str, rows: dict[str, dict]) -> bool:
             if book.state(backup) != ledger.CURRENT or book.files[ledger.key(backup)]['sha'] != row['before']:
                 return False
     return True
+
+
+def navigation_sources(book: ledger.Ledger, name: str) -> dict[str, tuple[str | None, str | None]]:
+    """Mounted geometry only. None selects stock, otherwise use the verified undo file."""
+    record = _record(name)
+    if not book.owners(record) and not Path(book.disk(record)).exists():
+        for ext in ('FRINGE', 'STREAM', 'MAC', 'MAD'):
+            rel = f'MAP/{name}.{ext}'
+            if OWNER in book.owners(rel) or (ext == 'FRINGE' and Path(book.disk(rel)).exists()):
+                raise ValueError(f'{name}: missing streaming receipt')
+        return {}
+    receipt = _validated_record(book, name)
+    rows = receipt['files']
+    # A package inventory can also be updated by later installation stages.
+    # Only the activation files and the geometry determine this input.
+    paths = {f'MAP/{name}.{ext}' for ext in ('MAC', 'MAD', 'FRINGE', 'STREAM')}
+    geometry = {rel: rows[rel] for rel in paths & rows.keys()}
+    if book.owners(record) != [OWNER] or not _rows_intact(book, name, geometry):
+        raise ValueError(f'{name}: changed streaming resources or ownership')
+    sources = receipt.get('sources')
+    result = {}
+    for ext in ('MAC', 'MAD'):
+        rel = f'MAP/{name}.{ext}'
+        if rel not in rows:  # indoor fringe leaves both geometry files alone
+            continue
+        row = rows[rel]
+        digest = sources.get(ext) if isinstance(sources, dict) else None
+        if 'sources' not in receipt and 'recipe' not in receipt:
+            # First-generation receipts record the undo hash only. Stock
+            # members still use the current CPK size and CRC in the key.
+            digest = row['before']
+        elif not digest:
+            raise ValueError(f'{rel}: missing original geometry fingerprint')
+        path = None
+        if row['owner'] != OWNER:
+            backup = _backup(name, rel)
+            if book.owners(backup) != [OWNER] or digest != row['before']:
+                raise ValueError(f'{rel}: invalid original geometry backup')
+            path = book.disk(backup)
+        result[ext] = path, digest
+    return result
 
 
 def _common_current(book: ledger.Ledger, common: dict[str, bytes]) -> bool:
@@ -976,24 +1026,9 @@ def _destruct_matches(root: str, book: ledger.Ledger, dd_inputs, overrides: dict
     return isinstance(hit, bytes) and sha256(hit) == want_sha
 
 
-def _nav_matches(book: ledger.Ledger, nav_maps, nav_recipe: str, name: str,
-                 rows: dict[str, dict], sources: dict[str, str | None]) -> bool:
+def _nav_matches(book: ledger.Ledger, nav_maps, nav_recipe: str, name: str) -> bool:
     import rebuild_navigation as rnav
-    donor = nav_maps.donor(name)
-    inputs: dict[str, object] = {}
-    for ext in ('MAC', 'MAD'):
-        file = f'{name}.{ext}'
-        rel = f'MAP/{file}'
-        row = rows.get(rel)
-        if row is not None:
-            inputs[file] = row['before'] if row['before'] is not None else nav_maps.e6.fingerprint(file)
-        else:
-            inputs[file] = nav_maps._fingerprint(file)
-    for suffix in ('NAVMESH.HKT', 'NAVMESH_H.HKT'):
-        file = f'{donor}.{suffix}'
-        inputs[file] = nav_maps.e6.fingerprint(file)
-    geo_key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-    key = sha256((nav_recipe + geo_key).encode())
+    key = rnav._input_key(nav_maps, name, nav_recipe)
     return rnav._current(book, name, key)
 
 
@@ -1207,7 +1242,7 @@ def prepare_incremental(game_dir, *, planned: str, cache, root41: str | None,
         try:
             if (not _underlay_matches(root, book, ctx.maps, name, rows, sources, base_for_underlay)
                     or not _destruct_matches(root, book, dd_inputs, dd_overrides, name, rows, sources)
-                    or not _nav_matches(book, nav_maps, nav_recipe, name, rows, sources)):
+                    or not _nav_matches(book, nav_maps, nav_recipe, name)):
                 dirty.append(name)
                 continue
         except Exception:

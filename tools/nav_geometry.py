@@ -10,8 +10,10 @@ import hashlib
 import json
 import os
 from functools import cached_property
+from pathlib import Path
 
 import ledger
+import mapcache
 import modfiles
 import rootcpk
 
@@ -48,32 +50,53 @@ class Maps:
         self._stem(name)
         return 'IG_HEIGEN601'
 
-    def _read(self, file: str) -> bytes:
-        data = self.maps.read(file)
-        if not data:
-            raise ValueError(f'MAP/{file}: missing or empty map geometry')
-        return data
+    @cached_property
+    def _book(self) -> ledger.Ledger:
+        return ledger.Ledger(self.game, mods=os.path.dirname(self.maps.mods))
+
+    def _sources(self, stem: str):
+        from install_streamworld import navigation_sources
+        mounted = navigation_sources(self._book, stem)
+        for ext in ('MAC', 'MAD'):
+            file = f'{stem}.{ext}'
+            if ext in mounted:
+                path, expected = mounted[ext]
+            else:
+                live = os.path.join(self.maps.mods, file)
+                path = live if os.path.isfile(live) else None
+                expected = None
+            yield file, path, expected
 
     def read(self, name: str) -> tuple[bytes, bytes]:
-        stem = self._stem(name)
-        return self._read(f'{stem}.MAC'), self._read(f'{stem}.MAD')
+        pair = []
+        for file, path, expected in self._sources(self._stem(name)):
+            data = Path(path).read_bytes() if path else self.maps.read_stock(file)
+            if not data or (expected and modfiles.sha256(data) != expected):
+                raise ValueError(f'MAP/{file}: missing or changed map geometry')
+            pair.append(data)
+        return pair[0], pair[1]
 
-    def _fingerprint(self, file: str) -> str | list[int]:
-        path = os.path.join(self.maps.mods, file)
-        if os.path.isfile(path):
-            digest = ledger.disk_sha(os.path.dirname(self.maps.mods), path)
-            if digest is None:
-                raise ValueError(f'MAP/{file}: geometry disappeared during bake')
+    def _fingerprint(self, file: str, path: str | None, expected: str | None) -> str | list[int]:
+        if path:
+            digest = ledger.disk_sha(self._book.mods, path)
+            if not digest or (expected and digest != expected):
+                raise ValueError(f'MAP/{file}: geometry changed during bake')
             return digest
-        # A CPK member's uncompressed size and CRC, as for EDF4.1 conversion. No need
-        # to unpack a stock map to discover a cache hit.
+        if expected:
+            got = self.maps._entry(file)
+            if got is None:
+                raise ValueError(f'MAP/{file}: missing stock geometry')
+            c, entry = got
+            where = [c.base + int(entry['FileOffset']), int(entry['FileSize']), int(entry['ExtractSize'])]
+            if mapcache.stock_sha(c.path, f'MAP/{file}', where, lambda: self.maps.read_stock(file)) != expected:
+                raise ValueError(f'MAP/{file}: stock geometry changed since streaming installation')
         return self.e6.fingerprint(file)
 
     def key(self, name: str) -> str:
         """Content identity. The caller versions the baker and its settings separately."""
         stem = self._stem(name)
         donor = self.donor(stem)
-        inputs = {f'{stem}.{ext}': self._fingerprint(f'{stem}.{ext}') for ext in ('MAC', 'MAD')}
+        inputs = {file: self._fingerprint(file, path, expected) for file, path, expected in self._sources(stem)}
         for suffix in ('NAVMESH.HKT', 'NAVMESH_H.HKT'):
             file = f'{donor}.{suffix}'
             inputs[file] = self.e6.fingerprint(file)

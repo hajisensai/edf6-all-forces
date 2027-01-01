@@ -115,12 +115,16 @@ def _dedicated(led: ledger.Ledger) -> tuple[set[str], list[str]]:
     return {name}, faults
 
 
+def _input_key(maps: nav_geometry.Maps, name: str, recipe: str) -> str:
+    return modfiles.sha256((recipe + maps.key(name)).encode())
+
+
 def _inputs(maps: nav_geometry.Maps, dedicated: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
     names = [name for name in maps.names() if name.upper() not in dedicated]
     if not names:
         return {}
     recipe = json.dumps(mapcache.context('rebuild_navigation', 'rebuild_navigation'), sort_keys=True)
-    return {name: modfiles.sha256((recipe + maps.key(name)).encode()) for name in names}
+    return {name: _input_key(maps, name, recipe) for name in names}
 
 
 @lru_cache(maxsize=1)
@@ -144,6 +148,9 @@ def _bake(game: str, name: str, key: str, max_threads: int = 3) -> tuple[str, di
         return name, cached
     maps = _worker_maps(game)
     mac, mad = maps.read(name)
+    recipe = json.dumps(mapcache.context('rebuild_navigation', 'rebuild_navigation'), sort_keys=True)
+    if _input_key(maps, name, recipe) != key:
+        raise ValueError(f'{name}: navigation input changed while queued')
     files = import_navmesh.bake_map_navigation(mac, mad, maps.donor(name), maps.e6, max_threads=max_threads)
     memo.store(name, ctx, {}, files, trimmed=False)
     return name, files
