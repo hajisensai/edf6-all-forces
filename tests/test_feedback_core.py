@@ -1,10 +1,12 @@
 """The in-game feedback's machine id and log pack (src/feedback_core.h) against the installer's own (tools/testhub.py)."""
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 import testhub
 
@@ -26,6 +28,53 @@ class FeedbackCore(unittest.TestCase):
                 self.assertEqual(z.read('Plugins/EDF6VehicleCrew.log'), b'a' * 100000 + b'\n')
                 self.assertEqual(z.read('Plugins/中.ini'), b'k=1\n')
                 self.assertEqual(z.read('empty.txt'), b'')
+
+    def test_same_redaction(self):
+        ini = ('\ufeff[DirectNet]\r\n; Key=old one\r\nkey = hunter2\r\nPublicAddress=home.example.org:27015\r\nHostAddress=\r\n'
+               '[CopyArmor]\r\nKey=F6\r\nNote=10.1.2.3\r\n')
+        logs = [
+            'peer 203.0.113.9:27015 and 203.0.113.9, HOME.example.org up, x.home.example.org no-home.example.org',
+            'version 1.2.3.4, build 6.7.8.9 v1.2.3.4 \u7248\u672c 1.2.3.4 1.2.3.4.5 300.1.1.1 at 21:25:07.303 2026-10-01 21:25:07',
+            'driver 1.2.3.4:80 (10.0.0.1) [192.168.1.5] 10.0.0.1-10.0.0.9 a-10.0.0.1 127.0.0.1:5 0.0.0.0',
+            '[2001:db8::1]:27015 2001:DB8::1 fe80::1%12 ::1 :: ::ffff:192.0.2.1 2001:db8:0:0:0:0:0:9 peer:2001:db8::1. 1:2:3:4:5:6:7',
+            'crew::feedback std::abc a::b dead::beef src/plugin.cpp:412 file.h:12 relay.example.net:443 https://api.example.com/x id 00:1A:2B:3C:4D:5E',
+            'AA:BB:CC:DD:EE:FF:00:11 12:34 EDF6.exe:1234 1.5.15-12p 31.0.15.5222 ip=198.51.100.7,198.51.100.8;\xff',
+        ]
+        data = [b'I' + ini.encode(), b'I' + b'\xff\xfe' + '[directnet]\nKey=\u6697\u53f7\nHostAddress=198.51.100.7'.encode('utf-16-le')]
+        data += [b'L' + line.encode('latin-1' if '\xff' in line else 'utf-8') + b'\n' for line in logs]
+        mask = testhub.Redactor()
+        want = [mask.ini(d[1:]) if d[:1] == b'I' else mask.log(d[1:]) for d in data]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'in.bin')
+            with open(path, 'wb') as f:
+                f.write(b'\x1e'.join(data))
+            self.assertEqual(subprocess.run([EXE, '--redact', path], timeout=60).returncode, 0)
+            with open(path, 'rb') as f:
+                got = f.read().split(b'\x1e')[:-1]
+        self.assertEqual(got, want)
+        text = b'\n'.join(got)
+        for gone in (b'hunter2', b'old one', '\u6697\u53f7'.encode(), b'203.0.113', b'198.51.100', b'2001:', b'2001:DB8', b'192.0.2.1',
+                     b'10.0.0.1)', b'relay.example', b'home.example.org:', b'fe80'):
+            self.assertNotIn(gone, text)
+        for kept in (b'Key=F6', b'; Key=<set>', b'HostAddress=<not set>', b'version 1.2.3.4, build 6.7.8.9 v1.2.3.4', b'1.2.3.4.5',
+                     b'21:25:07.303 2026-10-01 21:25:07', b'127.0.0.1:5 0.0.0.0', b' ::1 :: ', b'crew::feedback std::abc a::b',
+                     b'src/plugin.cpp:412 file.h:12', b'https://api.example.com/x', b'00:1A:2B:3C:4D:5E', b'1.5.15-12p', b'EDF6.exe:1234'):
+            self.assertIn(kept, text)
+
+    def test_the_installer_sends_no_secrets(self):
+        with tempfile.TemporaryDirectory() as game, mock.patch.dict(os.environ, {'LOCALAPPDATA': game, 'PROGRAMDATA': game}):
+            plugins = os.path.join(game, 'Mods', 'Plugins')
+            os.makedirs(plugins)
+            for name, data in (('EDF6Coop.ini', b'\xff\xfe' + '[DirectNet]\r\nKey=hunter2\r\nPublicAddress=home.example.org\r\n'.encode('utf-16-le')),
+                               ('EDF6Coop.log', b'from 198.51.100.7:27015 home.example.org\n'),
+                               ('Other.ini', b'secret=1\n'), ('Other.log', b'other\n')):
+                with open(os.path.join(plugins, name), 'wb') as f:
+                    f.write(data)
+            data, names = testhub.collect(game)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                self.assertEqual(z.read('Plugins/EDF6Coop.ini'), b'[DirectNet]\r\nKey=<set>\r\nPublicAddress=<set>\r\n')
+                self.assertEqual(z.read('Plugins/EDF6Coop.log'), b'from <addr2>:27015 <addr1>\n')
+            self.assertFalse([n for n in names if 'Other' in n], names)
 
     def test_limits_match_the_installer(self):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', 'feedback_core.h'),
