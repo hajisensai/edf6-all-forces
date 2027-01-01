@@ -186,6 +186,24 @@ class Overlay(unittest.TestCase):
                 nav._bake(str(self.root), 'NW_DANTI01', 'old')
             memo.return_value.store.assert_not_called()
 
+    def test_navigation_requires_mount_ownership_even_for_unchanged_bytes(self):
+        name = 'NW_DANTI01'
+        self.install()
+        book = ledger.Ledger(self.root)
+        record = sw._record(name)
+        live = f'MAP/{name}.MAD'
+        for rel in (record, live, sw._backup(name, live)):
+            row = book.files[ledger.key(rel)]
+            with patch.dict(row, owners=['navigation']):
+                with self.assertRaises(ValueError, msg=rel):
+                    sw.navigation_sources(book, name)
+        Path(book.disk(record)).unlink()
+        with self.assertRaises(ValueError):
+            sw.navigation_sources(book, name)
+        del book.files[ledger.key(record)]
+        with self.assertRaises(ValueError):
+            sw.navigation_sources(book, name)
+
     def test_navigation_before_and_after_mount(self):
         import nav_geometry
         import modfiles
